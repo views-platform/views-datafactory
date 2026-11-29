@@ -284,7 +284,24 @@ mkdir -p /srv/views-data
 ln -sf ~/views-datafactory/data/assembled/grid.zarr /srv/views-data/grid.zarr
 ln -sf ~/views-datafactory/data/compiled/dataframe.parquet /srv/views-data/dataframe.parquet
 ln -sf ~/views-datafactory/data/status.html /srv/views-data/status.html
+
+# The reference tables get no link. Create the directory and hand it to the
+# service account, which writes the files there directly.
+install -d -o views-deploy -g views-deploy /srv/views-data/reference
 ```
+
+The three files above are pipeline outputs that the pipeline also reads back
+from under `data/` — the ADR-041 export-skip gate reads the zarr store — so
+they are written there and linked into the served directory.
+
+The reference tables are different: nothing reads them back, and
+`export_reference_data.py` takes `--output-dir`, so it writes straight to the
+served path and no link exists to go stale. This follows Nygard's argument in
+*Release It!* §17.4: a symlink is "the most common workaround" for a path the
+program did not make configurable, and where the path *is* configurable there
+is nothing to work around. `verify_server_hardening.py` checks every name in
+`SERVED_LINKS` and `SERVED_DIRS`, so a forgotten step fails a check rather
+than being discovered by a consumer.
 
 **Important:** Caddy runs as user `caddy`, so it must be able to traverse
 the symlink path. If data lives under `/root/`, you need:
@@ -1138,6 +1155,7 @@ chown views-deploy:views-deploy /home/views-deploy/.views-deploy-tag
 ln -sf /home/views-deploy/views-datafactory/data/assembled/grid.zarr /srv/views-data/grid.zarr
 ln -sf /home/views-deploy/views-datafactory/data/compiled/dataframe.parquet /srv/views-data/dataframe.parquet
 ln -sf /home/views-deploy/views-datafactory/data/status.html /srv/views-data/status.html
+install -d -o views-deploy -g views-deploy /srv/views-data/reference
 
 # Caddy runs as the 'caddy' user. To follow the symlinks, it must be
 # able to traverse /home/views-deploy/ (execute permission on directory).
