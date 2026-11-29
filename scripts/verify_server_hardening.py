@@ -29,6 +29,21 @@ DEPLOY_TAG = SERVICE_HOME / ".views-deploy-tag"
 PROFILE = SERVICE_HOME / ".profile"
 SYMLINK_DIR = Path("/srv/views-data")
 
+# Pipeline outputs served through a symlink in SYMLINK_DIR, because the
+# pipeline also reads them back from under data/ (the ADR-041 skip gate reads
+# the zarr store), so they cannot simply be written to the served path.
+SERVED_LINKS = (
+    "grid.zarr",
+    "dataframe.parquet",
+)
+
+# Served directories the producing script writes into directly, needing no
+# link. Nygard's argument in Release It! §17.4 is that a symlink is the
+# workaround for an output path that was not made configurable; where the
+# path *is* configurable, there is nothing to work around. These must exist
+# and be owned by the service account, since the pipeline writes them.
+SERVED_DIRS = ("reference",)
+
 passed = 0
 failed = 0
 
@@ -193,31 +208,41 @@ def main() -> int:
     print()
 
     # ── 7. Symlinks ──
+    # Everything Caddy serves is a symlink from SYMLINK_DIR into the service
+    # account's data directory; the deployment guide creates them. Each one is
+    # checked here so a missing link is a failed check rather than something
+    # an operator is meant to remember.
     print("7. Data serving symlinks")
-    zarr_link = SYMLINK_DIR / "grid.zarr"
-    parquet_link = SYMLINK_DIR / "dataframe.parquet"
+    for name in SERVED_LINKS:
+        link = SYMLINK_DIR / name
+        if link.is_symlink():
+            target = os.readlink(link)
+            check(
+                f"{name} symlink → service user",
+                SERVICE_USER in target,
+                target,
+            )
+        else:
+            check(f"{name} symlink exists", False)
 
-    if zarr_link.is_symlink():
-        target = os.readlink(zarr_link)
-        points_to_service = SERVICE_USER in target
-        check(
-            "grid.zarr symlink → service user",
-            points_to_service,
-            target,
-        )
-    else:
-        check("grid.zarr symlink exists", False)
-
-    if parquet_link.is_symlink():
-        target = os.readlink(parquet_link)
-        points_to_service = SERVICE_USER in target
-        check(
-            "dataframe.parquet symlink → service user",
-            points_to_service,
-            target,
-        )
-    else:
-        check("dataframe.parquet symlink exists", False)
+    for name in SERVED_DIRS:
+        served = SYMLINK_DIR / name
+        if served.is_dir() and not served.is_symlink():
+            owner = pwd.getpwuid(served.stat().st_uid).pw_name
+            check(
+                f"{name}/ writable by service user",
+                owner == SERVICE_USER,
+                f"owned by {owner}",
+            )
+        elif served.is_symlink():
+            check(
+                f"{name}/ is a real directory, not a link",
+                False,
+                "a link here means the producing script was not pointed at "
+                "the served path",
+            )
+        else:
+            check(f"{name}/ exists", False)
 
     # Caddy traversal
     if SERVICE_HOME.exists():
