@@ -22,6 +22,7 @@ Task-oriented how-to guides. Pick by what you're trying to do.
 
 | Guide | One line | Audience |
 |-------|----------|----------|
+| [getting_a_change_to_consumers.md](getting_a_change_to_consumers.md) | Why a merge is not a deploy, and the nine steps from PR to a consumer seeing it | Operators |
 | [server_quickref.md](server_quickref.md) | One-page cheat sheet for the production server | Operators |
 | [server_operations.md](server_operations.md) | Runbook: pipeline, locks, heartbeat, incident response | Operators |
 - [`monitoring.md`](monitoring.md) — what watches this system and what each thing does **not** watch: the heartbeat (did the pipeline run?), the Better Stack monitor (is the data reachable?), and the freshness workflow (is what we serve current?). Setup of record for ADR-051, including what to configure if the plan is ever upgraded.

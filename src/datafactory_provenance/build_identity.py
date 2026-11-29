@@ -10,6 +10,21 @@ and will not" reuse a component that is not given a release number. Under
 ADR-054 the artifact consumers reuse is the store, not the wheel, so the
 store is what needs the number.
 
+There are two ways identity reaches a store, and they differ in what can
+honestly be claimed:
+
+``resolve_build_identity`` is called by the run that is writing the data. The
+checkout it reports genuinely is the producer, so every field is observed.
+``build_identity_source`` is ``"export"``.
+
+``stamped_build_identity`` is applied to a store that already exists. The
+current checkout is *not* the producer — a store exported on 22 November by
+v1.19.0 may be stamped on 1 December with the box checked out at v1.21.0 — so
+reporting the checkout would write a false release number. It therefore
+reports only what the operator states, verified against this repository's
+tags, and leaves unobservable fields None. ``build_identity_source`` is
+``"stamped"``.
+
 Nothing here raises. A metadata nicety must never fail a seven-hour pipeline
 run, so every failure degrades to a recorded reason.
 """
@@ -19,14 +34,6 @@ from __future__ import annotations
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
-
-# How the identity reached the artifact. "export" means it was written by the
-# run that built the data, which is the only fully trustworthy case.
-# "stamped" means it was applied to a store that already existed, so it
-# asserts a link the pipeline did not itself observe. Consumers can tell them
-# apart, which is the point of recording it.
-IdentitySource = Literal["export", "stamped"]
 
 _GIT_TIMEOUT_SECONDS = 10
 
@@ -59,16 +66,29 @@ def _package_version() -> str | None:
         return None
 
 
-def resolve_build_identity(
-    repo_dir: Path,
-    source: IdentitySource,
-) -> dict[str, object]:
-    """Describe the build that is writing or stamping an artifact.
+def _empty_identity(source: str) -> dict[str, object]:
+    """The field set, with nothing claimed yet."""
+    return {
+        "build_tag": None,
+        "build_commit": None,
+        "build_tree_dirty": None,
+        "build_package_version": None,
+        "build_identity_source": source,
+        "build_identity_resolved_at": datetime.now(UTC).isoformat(),
+        "build_identity_detail": None,
+    }
+
+
+def resolve_build_identity(repo_dir: Path) -> dict[str, object]:
+    """Describe the build that is writing an artifact, as it writes it.
+
+    Only the export path may call this. The running checkout is reported as
+    the producer, which is true exactly when the caller is the run that
+    builds the data. For a store that already exists, call
+    ``stamped_build_identity`` instead.
 
     Args:
         repo_dir: The checkout the pipeline is running from.
-        source: "export" when called by the run that built the data,
-            "stamped" when applied to a store that already existed.
 
     Returns:
         A dict safe to merge into zarr ``.zattrs``. Always contains
@@ -76,20 +96,11 @@ def resolve_build_identity(
         the rest are None when they cannot be determined, with the
         reason in ``build_identity_detail``.
     """
-    identity: dict[str, object] = {
-        "build_tag": None,
-        "build_commit": None,
-        "build_tree_dirty": None,
-        "build_package_version": _package_version(),
-        "build_identity_source": source,
-        "build_identity_resolved_at": datetime.now(UTC).isoformat(),
-        "build_identity_detail": None,
-    }
+    identity = _empty_identity("export")
+    identity["build_package_version"] = _package_version()
 
     if not (repo_dir / ".git").exists():
-        identity["build_identity_detail"] = (
-            f"not a git checkout: {repo_dir}"
-        )
+        identity["build_identity_detail"] = f"not a git checkout: {repo_dir}"
         return identity
 
     identity["build_commit"] = _git(repo_dir, "rev-parse", "HEAD")
@@ -113,4 +124,53 @@ def resolve_build_identity(
             "HEAD is not exactly a tag; this is not a tagged release"
         )
 
+    return identity
+
+
+def stamped_build_identity(
+    repo_dir: Path,
+    built_by: str | None,
+) -> dict[str, object]:
+    """Describe the build that produced a store that already exists.
+
+    The current checkout is not the producer and is never reported. Only
+    ``built_by`` is, and only after this repository confirms such a tag
+    exists — which is what catches a typo. ``build_tree_dirty`` and
+    ``build_package_version`` stay None because a past build's working tree
+    and installed wheel cannot be observed now.
+
+    Args:
+        repo_dir: A checkout of this repository, used only to look the tag up.
+        built_by: The release tag the operator states produced the store, or
+            None when it is genuinely not known.
+
+    Returns:
+        A dict safe to merge into zarr ``.zattrs``. ``build_tag`` is the
+        stated tag, or None when it was not stated or does not exist here;
+        ``build_identity_detail`` always says which of those happened.
+    """
+    identity = _empty_identity("stamped")
+
+    if built_by is None:
+        identity["build_identity_detail"] = (
+            "stamped after export; the release that produced this store was "
+            "not recorded and is not known"
+        )
+        return identity
+
+    commit = _git(repo_dir, "rev-list", "-n", "1", f"refs/tags/{built_by}")
+    if commit is None:
+        identity["build_identity_detail"] = (
+            f"stamped after export; the stated release {built_by!r} is not a "
+            f"tag in this repository, so it was not recorded"
+        )
+        return identity
+
+    identity["build_tag"] = built_by
+    identity["build_commit"] = commit
+    identity["build_identity_detail"] = (
+        f"stamped after export; the operator stated that {built_by} produced "
+        f"this store, and that tag exists here. The producing run's working "
+        f"tree and installed package version were not observed"
+    )
     return identity

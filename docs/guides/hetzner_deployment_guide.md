@@ -284,7 +284,17 @@ mkdir -p /srv/views-data
 ln -sf ~/views-datafactory/data/assembled/grid.zarr /srv/views-data/grid.zarr
 ln -sf ~/views-datafactory/data/compiled/dataframe.parquet /srv/views-data/dataframe.parquet
 ln -sf ~/views-datafactory/data/status.html /srv/views-data/status.html
+
+# The reference tables (country and admin codes, region cell lists). -n so a
+# later re-run replaces the link rather than creating one inside it.
+ln -sfn ~/views-datafactory/data/reference /srv/views-data/reference
 ```
+
+`data/reference` is written by `export_reference_data.py`, not by the
+pipeline, so the link dangles until that script has been run once. Harmless
+while it dangles — Caddy returns 404 — and `verify_server_hardening.py`
+checks every link in `SERVED_LINKS`, so a forgotten one fails a check rather
+than being discovered by a consumer.
 
 **Important:** Caddy runs as user `caddy`, so it must be able to traverse
 the symlink path. If data lives under `/root/`, you need:
@@ -1138,6 +1148,7 @@ chown views-deploy:views-deploy /home/views-deploy/.views-deploy-tag
 ln -sf /home/views-deploy/views-datafactory/data/assembled/grid.zarr /srv/views-data/grid.zarr
 ln -sf /home/views-deploy/views-datafactory/data/compiled/dataframe.parquet /srv/views-data/dataframe.parquet
 ln -sf /home/views-deploy/views-datafactory/data/status.html /srv/views-data/status.html
+ln -sfn /home/views-deploy/views-datafactory/data/reference /srv/views-data/reference
 
 # Caddy runs as the 'caddy' user. To follow the symlinks, it must be
 # able to traverse /home/views-deploy/ (execute permission on directory).

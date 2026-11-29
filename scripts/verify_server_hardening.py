@@ -29,6 +29,14 @@ DEPLOY_TAG = SERVICE_HOME / ".views-deploy-tag"
 PROFILE = SERVICE_HOME / ".profile"
 SYMLINK_DIR = Path("/srv/views-data")
 
+# What Caddy serves, each as a symlink in SYMLINK_DIR. Add a name here when
+# the deployment guide adds a link, so the two cannot drift apart.
+SERVED_LINKS = (
+    "grid.zarr",
+    "dataframe.parquet",
+    "reference",
+)
+
 passed = 0
 failed = 0
 
@@ -193,31 +201,22 @@ def main() -> int:
     print()
 
     # ── 7. Symlinks ──
+    # Everything Caddy serves is a symlink from SYMLINK_DIR into the service
+    # account's data directory; the deployment guide creates them. Each one is
+    # checked here so a missing link is a failed check rather than something
+    # an operator is meant to remember.
     print("7. Data serving symlinks")
-    zarr_link = SYMLINK_DIR / "grid.zarr"
-    parquet_link = SYMLINK_DIR / "dataframe.parquet"
-
-    if zarr_link.is_symlink():
-        target = os.readlink(zarr_link)
-        points_to_service = SERVICE_USER in target
-        check(
-            "grid.zarr symlink → service user",
-            points_to_service,
-            target,
-        )
-    else:
-        check("grid.zarr symlink exists", False)
-
-    if parquet_link.is_symlink():
-        target = os.readlink(parquet_link)
-        points_to_service = SERVICE_USER in target
-        check(
-            "dataframe.parquet symlink → service user",
-            points_to_service,
-            target,
-        )
-    else:
-        check("dataframe.parquet symlink exists", False)
+    for name in SERVED_LINKS:
+        link = SYMLINK_DIR / name
+        if link.is_symlink():
+            target = os.readlink(link)
+            check(
+                f"{name} symlink → service user",
+                SERVICE_USER in target,
+                target,
+            )
+        else:
+            check(f"{name} symlink exists", False)
 
     # Caddy traversal
     if SERVICE_HOME.exists():

@@ -9,19 +9,30 @@ carries no identity until then.
 This script adds it to a store in place, without re-exporting — a five-hour
 operation that would also replace the data consumers are currently reading.
 
+**You must say which release built the store.** This script will not read it
+off the current checkout. The box is checked out at whatever release is
+deployed *today*, which is not the release that ran the export: a store
+exported on 2026-11-22 was built by v1.19.0, and stamping it while the box
+sits at v1.21.0 would write "v1.21.0 built this" — false, and a consumer
+would believe it. The tag is verified to exist here, which catches a typo.
+
+If you do not know which release built it, pass ``--built-by-unknown``. The
+store then records that the producing release is unknown, which is true and
+is more use than a plausible wrong tag.
+
 The result is marked ``build_identity_source: "stamped"`` rather than
-``"export"``, because it asserts a link this run did not observe: it reports
-the checkout as it is *now*, not necessarily the one that built the store.
-A consumer can tell the two apart, which is the point of recording it.
+``"export"``, so a consumer can tell an asserted identity from an observed
+one. ``build_tree_dirty`` and ``build_package_version`` stay null, because a
+past build's working tree and installed wheel cannot be observed now.
 
 Safe to run against a live store: ``.zattrs`` gains keys and loses none.
 Every reader in this repository reads named keys with ``.get()``, and the
 ADR-041 export-skip gate reads only ``source_digest``, which is untouched.
 
 Usage:
-    uv run python scripts/stamp_build_identity.py
-    uv run python scripts/stamp_build_identity.py --store data/assembled/grid.zarr
-    uv run python scripts/stamp_build_identity.py --dry-run
+    uv run python scripts/stamp_build_identity.py --built-by v1.19.0 --dry-run
+    uv run python scripts/stamp_build_identity.py --built-by v1.19.0
+    uv run python scripts/stamp_build_identity.py --built-by-unknown
 """
 
 from __future__ import annotations
@@ -31,7 +42,7 @@ import json
 import sys
 from pathlib import Path
 
-from datafactory_provenance.build_identity import resolve_build_identity
+from datafactory_provenance.build_identity import stamped_build_identity
 
 DEFAULT_STORE = Path("data/assembled/grid.zarr")
 REPO_DIR = Path(__file__).resolve().parent.parent
@@ -39,6 +50,20 @@ REPO_DIR = Path(__file__).resolve().parent.parent
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument(
+        "--built-by",
+        metavar="TAG",
+        help=(
+            "the release tag that produced this store — NOT the one deployed "
+            "now; check the deploy log for the run that wrote it"
+        ),
+    )
+    which.add_argument(
+        "--built-by-unknown",
+        action="store_true",
+        help="record that the producing release is not known",
+    )
     parser.add_argument(
         "--store",
         type=Path,
@@ -63,17 +88,20 @@ def main() -> int:
         print(f"ERROR: cannot read {zattrs_path}: {exc}", file=sys.stderr)
         return 1
 
-    identity = resolve_build_identity(REPO_DIR, "stamped")
+    identity = stamped_build_identity(REPO_DIR, args.built_by)
 
-    if identity["build_tag"] is None:
+    # A stated tag that does not exist here is a typo, not a thing to record.
+    if args.built_by is not None and identity["build_tag"] is None:
         print(
-            "WARNING: this checkout is not on an exact tag, so the stamp "
-            "will not name a release.\n"
-            f"         {identity['build_identity_detail']}",
+            f"ERROR: {args.built_by!r} is not a tag in this repository.\n"
+            f"       {identity['build_identity_detail']}\n"
+            f"       Run 'git tag --list' to see the releases that exist.",
             file=sys.stderr,
         )
+        return 1
 
     print(f"Store:  {args.store}")
+    print(f"Existing export_timestamp: {attrs.get('export_timestamp', '—')}")
     print(f"Existing keys: {len(attrs)}")
     for key, value in identity.items():
         was = attrs.get(key, "—")

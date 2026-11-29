@@ -315,7 +315,7 @@ def main() -> int:
         # to have used the same build (#648). Resolved from the
         # checkout this run is executing from; never raises.
         attrs.update(
-            resolve_build_identity(Path(__file__).resolve().parent.parent, "export"),
+            resolve_build_identity(Path(__file__).resolve().parent.parent),
         )
 
         # Freshness indicator (D-03): consumers can check when data

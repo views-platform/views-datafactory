@@ -214,9 +214,17 @@ sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv 
 ```
 
 ```bash
-# 2. Serve — one symlink, same pattern as the zarr store
+# 2. Serve — one symlink, same pattern as the three already served
 sudo ln -sfn /home/views-deploy/views-datafactory/data/reference /srv/views-data/reference
 ```
+
+This is not a new mechanism. `/srv/views-data` holds nothing but symlinks
+into the service account's `data/` directory, and `grid.zarr`,
+`dataframe.parquet` and `status.html` have been served that way since the
+original deployment. `reference` is the fourth. It is in
+`hetzner_deployment_guide.md` with the other three, so a fresh deploy creates
+it, and in `SERVED_LINKS` in `verify_server_hardening.py`, so a missing link
+fails a check rather than being found by a consumer.
 
 ```bash
 # 3. Verify from your laptop — no package, not even Python
@@ -267,14 +275,25 @@ cost real work on 2026-11-25 (#648) and is tracked in #620 and #656.
 an export, and the pipeline exports on the 21st. To put it on the store that
 is being served today, without a five-hour re-export:
 
+**You have to say which release built it, and it is not the one deployed
+now.** Check `export_timestamp` on the store, then find the tag that was
+deployed on that date. The store served as of 2026-11-29 was exported
+2026-11-22; v1.19.0 was tagged 2026-11-20 and v1.20.0 on 2026-11-24, so
+v1.19.0 ran that export. Substitute accordingly if the store has changed.
+
+```bash
+# Read the export date off the store
+curl -s -n http://204.168.219.108/grid.zarr/.zattrs | python3 -m json.tool | grep export_timestamp
+```
+
 ```bash
 # Look first — this changes nothing
-sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/stamp_build_identity.py --dry-run'
+sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/stamp_build_identity.py --built-by v1.19.0 --dry-run'
 ```
 
 ```bash
 # Then write
-sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/stamp_build_identity.py'
+sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/stamp_build_identity.py --built-by v1.19.0'
 ```
 
 ```bash
@@ -287,14 +306,20 @@ named keys, and the ADR-041 export-skip gate reads only `source_digest`,
 which is untouched — verified by running the gate against a stamped store
 and against a deliberately broken one.
 
-A stamp is marked `build_identity_source: "stamped"` rather than `"export"`,
-because it reports the checkout **as it is now**, not provably the one that
-built the store. Values written during an export say `"export"` and are the
-trustworthy ones. Consumers can tell them apart.
+The script will not read the release off the current checkout. That was its
+first design and it was wrong: the box is checked out at whatever is deployed
+today, so stamping the 2026-11-22 store on 1 December would have written the
+December release as its producer. False, and a consumer reading a tag
+believes the tag. It now records only what you state, after confirming such a
+tag exists here — which catches a typo — and `--built-by-unknown` writes
+`build_tag: null` with the reason, for a store whose producer is genuinely
+not known.
 
-If the checkout is not on an exact tag, `build_tag` is `null` and
-`build_identity_detail` says why. It does not guess at the nearest tag — a
-near tag would read as the release and would be wrong.
+A stamp is marked `build_identity_source: "stamped"` rather than `"export"`,
+and leaves `build_tree_dirty` and `build_package_version` null, because a
+past build's working tree and installed wheel cannot be observed now. Values
+written during an export say `"export"` and carry every field, because there
+the running checkout really is the producer. Consumers can tell them apart.
 
 ## Check health
 
