@@ -29,13 +29,20 @@ DEPLOY_TAG = SERVICE_HOME / ".views-deploy-tag"
 PROFILE = SERVICE_HOME / ".profile"
 SYMLINK_DIR = Path("/srv/views-data")
 
-# What Caddy serves, each as a symlink in SYMLINK_DIR. Add a name here when
-# the deployment guide adds a link, so the two cannot drift apart.
+# Pipeline outputs served through a symlink in SYMLINK_DIR, because the
+# pipeline also reads them back from under data/ (the ADR-041 skip gate reads
+# the zarr store), so they cannot simply be written to the served path.
 SERVED_LINKS = (
     "grid.zarr",
     "dataframe.parquet",
-    "reference",
 )
+
+# Served directories the producing script writes into directly, needing no
+# link. Nygard's argument in Release It! §17.4 is that a symlink is the
+# workaround for an output path that was not made configurable; where the
+# path *is* configurable, there is nothing to work around. These must exist
+# and be owned by the service account, since the pipeline writes them.
+SERVED_DIRS = ("reference",)
 
 passed = 0
 failed = 0
@@ -217,6 +224,25 @@ def main() -> int:
             )
         else:
             check(f"{name} symlink exists", False)
+
+    for name in SERVED_DIRS:
+        served = SYMLINK_DIR / name
+        if served.is_dir() and not served.is_symlink():
+            owner = pwd.getpwuid(served.stat().st_uid).pw_name
+            check(
+                f"{name}/ writable by service user",
+                owner == SERVICE_USER,
+                f"owned by {owner}",
+            )
+        elif served.is_symlink():
+            check(
+                f"{name}/ is a real directory, not a link",
+                False,
+                "a link here means the producing script was not pointed at "
+                "the served path",
+            )
+        else:
+            check(f"{name}/ exists", False)
 
     # Caddy traversal
     if SERVICE_HOME.exists():

@@ -209,27 +209,37 @@ CSV, not parquet, on purpose: these are keys, and their job is to be readable
 by anything — including `grep`.
 
 ```bash
-# 1. Generate (needs data/raw/gaul_admin, written by harvest_gaul.py)
-sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/export_reference_data.py'
+# 1. Once only — create the served directory, owned by the service account
+sudo install -d -o views-deploy -g views-deploy /srv/views-data/reference
 ```
 
 ```bash
-# 2. Serve — one symlink, same pattern as the three already served
-sudo ln -sfn /home/views-deploy/views-datafactory/data/reference /srv/views-data/reference
+# 2. Generate straight into it (needs data/raw/gaul_admin, from harvest_gaul.py)
+sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/export_reference_data.py --output-dir /srv/views-data/reference'
 ```
-
-This is not a new mechanism. `/srv/views-data` holds nothing but symlinks
-into the service account's `data/` directory, and `grid.zarr`,
-`dataframe.parquet` and `status.html` have been served that way since the
-original deployment. `reference` is the fourth. It is in
-`hetzner_deployment_guide.md` with the other three, so a fresh deploy creates
-it, and in `SERVED_LINKS` in `verify_server_hardening.py`, so a missing link
-fails a check rather than being found by a consumer.
 
 ```bash
 # 3. Verify from your laptop — no package, not even Python
 curl -s -n http://204.168.219.108/reference/gaul0_countries.csv | grep -E '^223,'
 ```
+
+**No symlink.** `grid.zarr`, `dataframe.parquet` and `status.html` are served
+through links because the pipeline reads them back from under `data/` — the
+ADR-041 export-skip gate reads the zarr store — so they must live there.
+Nothing reads the reference tables back, and the script takes `--output-dir`,
+so it writes to the served path and there is no link to go stale.
+
+That is Nygard's own argument. *Release It!* §17.4, under "Configuration":
+"If you make the log file locations configurable, the administrator can just
+set the right property to locate the files. If you don't make the location
+configurable, then they'll probably relocate the files anyway... On UNIX
+systems, symlinks are the most common workaround." A workaround for a
+non-configurable path. This path is configurable, so there is nothing to work
+around.
+
+`verify_server_hardening.py` checks that `/srv/views-data/reference` exists,
+is a real directory and is owned by the service account — see `SERVED_DIRS`.
+A forgotten step fails a check instead of being found by a consumer.
 
 That last command must print `223,Afghanistan,AFG`. If it prints nothing, the
 symlink or the generation step did not happen.
@@ -263,7 +273,7 @@ them. See issues 659, 660 and 341. `macro_regions.csv` carries the first of
 those as data: a row with an empty `gaul0_code` is a country the macro-region
 claims and the grid does not have.
 
-Re-run step 1 after any GAUL re-harvest. Step 2 is once only.
+Re-run step 2 after any GAUL re-harvest. Step 1 is once only.
 
 ## Stamp build identity onto the current store
 

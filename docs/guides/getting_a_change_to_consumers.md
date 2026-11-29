@@ -57,19 +57,25 @@ three commands in that block reads a different one of the three.
 
 Three things, in this order. Commands for each are in `server_quickref.md`.
 
-**Generate the reference tables.** `export_reference_data.py` writes nine CSV
-files to `data/reference/` from the GAUL tables the harvest already wrote.
-These are the files that let a consumer turn `gaul0_code` 223 into
-"Afghanistan" without installing anything. Nothing generates them today, so
-this is the step that creates them for the first time.
+**Create the served directory.** One root command, once ever:
+`install -d -o views-deploy -g views-deploy /srv/views-data/reference`.
+Caddy serves `/srv/views-data`, so this is the published location, and the
+service account owns it because the service account writes it.
 
-**Confirm the symlink.** Caddy serves `/srv/views-data`, and everything in
-that directory is a symlink into the service account's `data/` directory —
-`grid.zarr`, `dataframe.parquet` and `status.html` have been served that way
-since the original deployment. `reference` is the fourth, created the same
-way, and `verify_server_hardening.py` now checks all four. If the server has
-been deployed from the current deployment guide the link already exists and
-dangles until the previous step runs.
+**Generate the reference tables into it.** `export_reference_data.py
+--output-dir /srv/views-data/reference` writes nine CSV files from the GAUL
+tables the harvest already wrote. These are the files that let a consumer
+turn `gaul0_code` 223 into "Afghanistan" without installing anything.
+Nothing generates them today, so this creates them for the first time.
+
+There is deliberately **no symlink** here, although `grid.zarr`,
+`dataframe.parquet` and `status.html` are all served through one. Those are
+pipeline outputs that the pipeline reads back from under `data/` — the
+ADR-041 export-skip gate reads the zarr store — so they have to live there
+and be linked. Nothing reads the reference tables back, so they are written
+where they are served. Nygard's argument in *Release It!* §17.4 is that a
+symlink is "the most common workaround" for a path a program did not make
+configurable; this one is configurable, so there is nothing to work around.
 
 **Stamp build identity.** The served store records when it was exported and
 not which release built it, so two people cannot show they read the same
