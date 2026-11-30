@@ -482,9 +482,9 @@ Explicitly out of scope:
 
    The ranking this follows is Ousterhout's, ch. 10: defining an error out of existence is the
    first-best remedy and hiding it inside a module is the second. A client library is the second.
-   **Whether the store can be served without a credential at all is not decided here** — it touches
-   data-sharing terms and parties outside this project, so it is the operator's decision and is
-   recorded in *Open Questions*.
+   **The first-best remedy is out of scope here and gets its own ADR, tracked as #670** — whether
+   the artifact needs a credential at all, and whether the transport is HTTPS, turns on
+   data-sharing terms and on PRIO infrastructure rather than on this repository's architecture.
 6. **This is not a decision to become microservices.** No service decomposition, no second repo, no
    per-feature endpoint, no RPC. One program, one artifact, one unattended monthly run. The
    literature in Evidence class 3 argues against the alternative on three independent grounds.
@@ -708,13 +708,15 @@ It should be reconsidered if:
   public index is also a public offer, which is the mechanism that produced the consumer version
   skew in Evidence class 2. A private index, or an attached release asset, gives the same numbered
   immutable artifact without the offer. Not decided here.
-- **Can the store be served without a credential, or over HTTPS?** This is the operator's
-  decision, not an engineering one: it touches data-sharing terms and parties outside this project.
-  It is recorded here because it is the first-best remedy for the hazard §5 discusses, and because
-  it would delete the credential handling in `get_last_valid_month_id` and
-  `_resolve_storage_options` outright rather than relocating it. The server offers plain HTTP only
-  today. HTTPS has one obstacle and it is a DNS name, not code: Caddy obtains and renews
-  certificates by itself, but not for a bare IP address.
+- **Can the store be served without a credential, or over HTTPS? Not decided here — this belongs
+  in its own ADR, and #670 carries it.** Deriving this decision uncovered the question and is the
+  reason it is now recorded rather than left implicit: §5's hazard has a first-best remedy that
+  §5 cannot reach, because removing the credential would delete the handling in
+  `get_last_valid_month_id` and `_resolve_storage_options` outright rather than relocating it. It
+  is deliberately out of scope. This ADR decides what the artifact *is*; how it is protected on the
+  wire turns on data-sharing terms and on PRIO infrastructure, which are not this document's to
+  settle. The facts it will need are measured in #670, including that the one obstacle to HTTPS is
+  a DNS name rather than code.
 - **The one disagreement between the sources, recorded as the preamble requires.** Hohpe & Woolf
   score File Transfer well: integrators need no knowledge of an application's internals. Newman
   scores the same arrangement badly — he classes a shared filesystem as *common coupling* and calls
