@@ -261,20 +261,20 @@ named as such.
   checkout that is rebuilt in place is not. **Caveat:** Helland writes about data, not deployment
   artifacts, so this is an analogy rather than a statement about this case.
 
-Not Martin's ch. 12, which an earlier draft cited here. The note is kept so it is not reached for
-again: he defines a component as "the granule of deployment" and names jar, gem and DLL files, but
-the same paragraph adds *"In interpreted languages, they are aggregations of source files"*, so a
-Python source tree already is a component by that definition. His chapter is a history of linkers
-and loaders whose subject is plugins that a running program loads, and it does not reach the
-question of how a batch program gets onto a host.
+Martin's ch. 12 does not bear on this clause, which is worth stating because its opening
+definition reads as though it does. He calls a component "the granule of deployment" and names jar,
+gem and DLL files, but the same paragraph adds *"In interpreted languages, they are aggregations of
+source files"* — so a Python source tree is already a component by that definition, and the
+definition cannot distinguish a checkout from an install. The chapter itself is a history of
+linkers and loaders whose subject is plugins that a running program loads.
 
-Newman's ch. 1 position on **independent deployability** does *not* support this clause, and is
-recorded here so it is not pressed into service again. His definition is the ability "to make a
-change to a microservice, deploy it, and release that change to our users, without having to deploy
-any other microservices" — a statement about not having to co-deploy other things, not about
-installing versus checking out. With one program there is nothing to be deployed independently
-*of*. Where it does apply is the library half: this repository and its four consumers must be
-releasable independently of one another, and the distribution is what prevents that.
+Newman's **independent deployability** does not bear on this clause either, and is worth the same
+note. His definition is the ability "to make a change to a microservice, deploy it, and release
+that change to our users, without having to deploy any other microservices" — a statement about not
+having to co-deploy other things, not about installing versus checking out. With one program there
+is nothing to be deployed independently *of*. Where it does apply is the library half: this
+repository and its four consumers must be releasable independently of one another, and the
+distribution is what prevents that.
 
 **"Something else" is not microservices.** Newman, ch. 1, defines microservices as "independently
 releasable services that are modeled around a business domain" — two properties, of which
@@ -431,8 +431,8 @@ Explicitly out of scope:
    import only `DEFAULT_REMOTE`** — a frozen dataclass of three strings and two URL properties,
    holding no credentials and no logic — so the platform's largest coupling to this distribution is
    a URL, and across all four repositories only five sites use anything a library is needed for.
-   The second finding is about credential handling, and it is weaker than it was recorded as being.
-   `get_last_valid_month_id` resolves `~/.netrc` and attaches the header with
+   The second finding is about credential handling, and it carries less weight than it first
+   appears to. `get_last_valid_month_id` resolves `~/.netrc` and attaches the header with
    `add_unredirected_header` rather than `add_header`, which is *written* so that a redirect cannot
    forward the credential to another host (#388). Three things qualify that:
 
@@ -445,8 +445,9 @@ Explicitly out of scope:
    - **The store is served over plain HTTP.** The credential crosses the network readable, so a
      redirect is not required to obtain it.
 
-   **So this is not a reason to keep a library, and the question the earlier draft deferred is
-   closed in both directions.** Not a thin separately-versioned client: it would hand four
+   **So this is not a reason to keep a library, and the choice between a client and a published
+   interpretation is closed in both directions.** Not a thin separately-versioned client: it would
+   hand four
    repositories a version to resolve, which is the cost this whole decision exists to remove. Not a
    conformance suite shipped from here either, for the same reason under a different name — a test
    suite four repositories resolve is a shared versioned component, and tests are meant to depend
