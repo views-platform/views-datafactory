@@ -285,11 +285,20 @@ Explicitly in scope:
    the wire is the whole interface. This confirms as governance the decision the operator stated on
    2026-11-22 and extends it from *fetching* to the full data path.
 2. **The artifact must be self-describing, and every field in it must resolve to one thing.** A
-   consumer must be able to determine, from the served store alone, which build they are reading,
-   which code produced it, which upstream data went into it, and which selection choices shaped the
+   consumer must be able to determine, from the served store alone, which build of this repository
+   they are reading, which upstream data went into it, and which selection choices shaped the
    numbers. Today `.zattrs` carries `source_digest` (a content digest of the assembled grid) and
-   `export_timestamp`; it carries neither the pipeline version and deploy tag, nor the upstream
-   source versions, nor the selection choices. It must carry all three.
+   `export_timestamp`; it carries none of those three. It must carry all three.
+
+   **Which build, named exactly.** `build_commit` is the commit of *this* repository that wrote the
+   store; `build_tag` is the release tag that commit carried. In production the two describe one
+   release, because a deploy checks out a tag under ADR-022, so the tag the host is pinned to and
+   the code that ran are the same string. `build_package_version` is the version of the installed
+   wheel, which can disagree with the tag because it says what was installed rather than what was
+   checked out, and `build_tree_dirty` says whether the tree was clean. These four are this
+   repository's identity and no other's. None of them is called a pipeline version, because this
+   platform also contains views-pipeline-core and a model repository per model, and a reader would
+   fairly take that phrase to mean one of those.
 
    **The admission test, and it is restrictive on purpose.** A field is published only if its value
    names one source, one operation or one choice, unambiguously and for good. A field that looks
