@@ -338,6 +338,35 @@ Explicitly in scope:
      let withdrawn events stay in published figures for four and a half months. ACLED does not
      version its back catalogue, so the only honest field is when we fetched it — labelled as a
      fetch time, never as a source version.
+
+   **The artifact must also say how to read it, not only which build it is.** Everything above
+   answers *which build am I holding*. None of it answers *how do I decode this*, and that is the
+   half a consumer cannot do without once nothing is installed. Removing the distribution does not
+   remove the coupling between this repository and its consumers; it moves that coupling from a
+   resolved package version to the store's own layout, where Martin holds it still binds everyone:
+   services sharing data are *"strongly coupled by the data they share […] The services must also
+   strongly agree about the interpretation of the data in that field"* (ch. 27). The move is still
+   right, because the two failure modes are not comparable — a version skew changes values silently
+   and a layout mismatch fails on the first read — but it is a trade and not a cure, and it holds
+   only while the layout is stated and its changes are announced.
+
+   So the store carries, under the same admission test:
+
+   - **`contract_version`**, which is the existing frozen `1.0.0` of ADR-050 moved onto the wire.
+     That value lives today in `output_format.py` inside the distribution, so a consumer can obtain
+     the contract version only by installing the thing §1 says not to install. It is incremented
+     when a published field is added, removed, renamed or re-meant, and it is what lets a consumer
+     fail loudly on a layout change rather than decode the wrong thing quietly.
+   - **The decoding conventions a reader cannot derive**: what each feature means and its units;
+     what each dimension's index means, including its origin and whether a range bound is
+     inclusive; missing as distinct from zero; and which cells are defined. The live instance is
+     `month_id_epoch`, whose value is `1980` and whose only home today is a default argument of
+     `load_dataset`. It passes the admission test — one choice, unambiguous, permanent — and when
+     the distribution goes, four consumers each guess it.
+
+   Note the asymmetry with the rule above. "Publishing too little is the lesser error" holds for
+   provenance, where an absent field makes a consumer cite nothing. It is **reversed** for decoding
+   conventions, where an absent field makes a consumer guess, and a wrong guess is silent.
 3. **Anything a consumer genuinely needs that is not derivable from the artifact must be served as
    part of the artifact**, not bundled into a distribution.
 
@@ -470,6 +499,13 @@ consumer at once.
 So the program half has a documented price that we can pay with machinery, and the library half has
 a documented price that we cannot pay at all with one maintainer. That is the whole derivation.
 
+**One thing this ADR's title obscures.** Zarr, HTTP, PyPI, pip and release tags are the delivery
+mechanism, and Martin's ch. 30 holds that the delivery mechanism is a detail while *"the
+organizational structure of data, the data model, is architecturally significant"*. The thing being
+stabilised here is the grid: 0.5 degrees, 259,200 cells, the feature set and what a cell-month
+means. "Library or program" is a question about the mechanism; §2's layout contract is the part
+that is about the architecture.
+
 Three further points, each held because a source says so rather than because it is appealing:
 
 - **The artifact, not a client, carries the version.** Kleppmann's "data outlives code" is the
@@ -555,9 +591,11 @@ Three further points, each held because a source says so rather than because it 
 Nothing in this ADR requires a change to `src/` on acceptance. The two code changes it implies are
 small and independently useful:
 
-1. **Add the pipeline version and the deploy tag to the served store's attributes**, beside the
-   `source_digest` and `export_timestamp` that `export_zarr.py` already writes. This is §2 and it
-   is the remedy for the 2026-11-24 incident. Tracked as **#620** inside epic **#632**.
+1. **Add the fields §2 admits to the served store's attributes**, beside the `source_digest` and
+   `export_timestamp` that `export_zarr.py` already writes: the build identity, the upstream source
+   versions, the selection choices, `contract_version`, and the decoding conventions. One dict in
+   one write. This is §2 and it is the remedy for the 2026-11-24 incident. Tracked as **#620**
+   inside epic **#632**.
 2. **Have the pipeline compare its pinned deploy tag against the newest release tag and fail loudly
    through the existing heartbeat if it is behind.** This is the #638 class, and it is reported by
    the machine rather than remembered by a person. `refresh_pipeline.sh` already pings `/start`, a
