@@ -33,14 +33,444 @@
 ### What is not working
 
 This repository pays the cost of two integration models simultaneously. It runs a monthly pipeline
-on a single host and publishes a zarr store over HTTP — 3.1 GB as measured on 2026-11-24 —
-and it also publishes a Python
-distribution to PyPI that consumers install in order to read that store. Nothing decided that both
+on a single host and publishes a zarr store over HTTP — 3.1 GB as measured on 2026-11-24 — and it
+also publishes a Python distribution to PyPI that consumers install in order to read that store. Nothing decided that both
 should exist. The read client was written as a Python function before there was a server, and when
 the server arrived the function was not removed.
 
 The cost is not theoretical and it is not evenly distributed between the two halves. It is recorded
 in this repository's own history, and it has changed delivered fatality figures twice.
+
+---
+
+## Decision
+
+**views-datafactory is a program. It publishes one self-describing artifact over HTTP. It is not a
+library, and nothing installable from this repository is on the data path.**
+
+**What a reader needs in order to follow the eight clauses below.** This repository has been two
+things at once. As a *program* it runs an unattended pipeline once a month on one host and
+publishes a zarr store plus a set of reference CSV files to an HTTP server. As a *library* it
+publishes a Python distribution, and four repositories — views-models, views-pipeline-core,
+views-postprocessing and views-bayesian — install it in order to read that data. Being both means
+every change is reasoned about twice, and the two halves drift from each other. This decision keeps
+the program and takes the library off the data path. Each clause below says what that commits us to
+and why; the evidence it was derived from is in *How this decision was derived*, at the end, and
+nothing here depends on having read it first.
+
+Explicitly in scope:
+
+1. **No consumer installs anything from this repository in order to read data.** The artifact on
+   the wire is the whole interface. This confirms as governance the decision the operator stated on
+   2026-11-22 and extends it from *fetching* to the full data path.
+2. **The artifact must be self-describing, and every field in it must resolve to one thing.**
+   Once nothing is installed, the only thing a consumer holds is the store, so the store has to
+   answer for itself: which build of this repository produced it, which upstream data went into it,
+   and which selection choices shaped the numbers. A zarr store keeps its metadata in a small text
+   file at its root called `.zattrs`, which a consumer can fetch on its own in one request. Today
+   that file carries a content digest of the grid and the time of export, and none of those three
+   things. It must carry all three.
+
+   **Which build, named exactly.** `build_commit` is the commit of *this* repository that wrote the
+   store; `build_tag` is the release tag that commit carried. In production the two describe one
+   release, because a deploy checks out a tag under ADR-022, so the tag the host is pinned to and
+   the code that ran are the same string. `build_package_version` is the version of the installed
+   wheel, which can disagree with the tag because it says what was installed rather than what was
+   checked out, and `build_tree_dirty` says whether the tree was clean.
+
+   **The admission test, and it is restrictive on purpose.** A field is published only if its value
+   names one source, one operation or one choice, unambiguously and for good. A field that looks
+   like provenance without being provenance is worse than no field at all, because a consumer will
+   cite it. Publishing too little is the lesser error. Two consequences follow, and both cut against
+   the obvious design:
+
+   - **Publish the selection choices, not the profile name.** A viewpoint profile is registered in
+     code, so what its name means changes whenever that code changes: the name resolves to one set
+     of choices only in combination with the commit. The values carry no such ambiguity, so publish
+     `survivorship_strategy`, `distribution_strategy`, `spatial_distribution_strategy` and
+     `filter_stale_versions` themselves.
+   - **An upstream that does not version itself cannot be given a version by us.** UCDP publishes
+     numbered annual releases, so the release number is admissible and is the field whose absence
+     let withdrawn events stay in published figures for four and a half months. ACLED does not
+     version its back catalogue, so the only honest field is when we fetched it — labelled as a
+     fetch time, never as a source version.
+
+   **The artifact must also say how to read it, not only which build it is.** Everything above
+   answers *which build am I holding*. None of it answers *how do I decode this*, and that is the
+   half a consumer cannot do without once nothing is installed. Removing the distribution does not
+   remove the coupling between this repository and its consumers; it moves that coupling from a
+   resolved package version to the store's own layout, where Martin holds it still binds everyone:
+   services sharing data are *"strongly coupled by the data they share […] The services must also
+   strongly agree about the interpretation of the data in that field"* (ch. 27). The move is still
+   right, because the two failure modes are not comparable — a version skew changes values silently
+   and a layout mismatch fails on the first read — but it is a trade and not a cure, and it holds
+   only while the layout is stated and its changes are announced.
+
+   So the store carries, under the same admission test:
+
+   - **`contract_version`**, which is the existing frozen `1.0.0` of ADR-050 moved onto the wire.
+     That value lives today in `output_format.py` inside the distribution, so a consumer can obtain
+     the contract version only by installing the thing §1 says not to install. It is incremented
+     when a published field is added, removed, renamed or re-meant, and it is what lets a consumer
+     fail loudly on a layout change rather than decode the wrong thing quietly.
+   - **The decoding conventions a reader cannot derive**: what each feature means and its units;
+     what each dimension's index means, including its origin and whether a range bound is
+     inclusive; missing as distinct from zero; and which cells are defined. The live instance is
+     `month_id_epoch`, whose value is `1980` and whose only home today is a default argument of
+     `load_dataset`. It passes the admission test — one choice, unambiguous, permanent — and when
+     the distribution goes, four consumers each guess it.
+
+   Note the asymmetry with the rule above. "Publishing too little is the lesser error" holds for
+   provenance, where an absent field makes a consumer cite nothing. It is **reversed** for decoding
+   conventions, where an absent field makes a consumer guess, and a wrong guess is silent.
+
+   **This clause sets the rule; it does not hold the list.** What the artifact contains, and what a
+   consumer may derive rather than fetch, is stated in the artifact's own served metadata —
+   `.zattrs` for the store and `index.json` for the reference set — and those files are
+   authoritative. Writing that list into this document instead would rebuild the exact problem §1
+   removes: knowledge a consumer cannot reach, in a place where going stale is invisible. An ADR is
+   a record on one laptop; the artifact is what four repositories read. So the list travels with
+   the data, and this clause governs only what has to be in it and what may not be.
+
+   Two obligations follow, and they are the ones a reviewer should check:
+
+   - **A served statement that something is derivable has to be worth what the derivation costs.**
+     `index.json` lists the cell list of one country under `derivable_without_a_file` — "not served
+     because the grid already carries it", which is true, since `gaul0_code` is one of the grid's
+     features. But the derivation is a whole-store read to answer a question about one country, and
+     the same holds for a macro-region. Declaring something derivable is a design decision, not a
+     statement of fact, and #669 reopens this one.
+   - **The metadata is generated, and the prose inside it is not.** `export_reference_data.py`
+     writes `index.json` from the data, but its explanatory strings — what the country coding does,
+     what is derivable — are literals in the generator. They are the only part of a generated file
+     that nothing checks, and four of them were published wrong once already (#667).
+3. **Anything a consumer genuinely needs that is not derivable from the artifact must be served as
+   part of the artifact**, not bundled into a distribution. Data that describes the grid — which
+   cells make up a region, which code means which country — is *data*, and until recently some of
+   it travelled as *code*, inside the installed package. That is the pattern this clause forbids: a
+   consumer who installs nothing would otherwise be unable to obtain it at all.
+
+   The instance when this was written was region-to-cell resolution — the mapping from a region's
+   name to the set of grid cells in it, in that direction only. `load_region_pgids` answered
+   `"land"` and the macro-regions from data bundled in the wheel, and raised `FileNotFoundError`
+   for every individual country name, because those were read from a local GAUL parquet that no
+   consumer has. The error told the reader to harvest GAUL, which means two FAO shapefile archives
+   and a seventeen-minute spatial join (#590). A consumer could not name the cells of Ethiopia at
+   all, and nothing in the function's signature distinguished the argument that worked from the one
+   that raised.
+
+   Most of that gap is now closed. Since v1.21.0 the server carries `region_land.csv`,
+   `region_land_gaul.csv`, `region_africa_me_gaul.csv` and `region_africa_me_legacy.csv`, each a
+   column of cell ids; `gaul0_countries.csv`, `gaul1_admin1.csv` and `gaul2_admin2.csv`, which give
+   code to name; and `macro_regions.csv`, which gives macro-region to country. Cell-to-country and
+   cell-to-admin were never part of this gap: `gaul0_code`, `gaul1_code` and `gaul2_code` are three
+   of the grid's seventy-nine features, so a consumer reading the store already holds them.
+
+   What is still unserved is the cell list of one country, and the same is true of a macro-region:
+   `macro_regions.csv` publishes which countries are in each, not which cells. No served file holds
+   either, and the only way to obtain them is to read the grid's `gaul0_code` feature and filter.
+   That is derivable, so this clause does not compel serving it — but the derivation costs a
+   consumer the whole artifact to answer a question about one country, which is the shape of
+   problem this clause exists to catch. **#669** carries the decision, with one cheap candidate
+   answer: a second column on a reference file that already lists exactly those cells.
+4. **Consumers install nothing; the operator installs the program.** The distribution's audience is
+   the host that runs the pipeline, not anybody reading data. Publishing a numbered release is
+   therefore a **deployment mechanism** and not a consumer offer, and the target state is that
+   deploying means installing one numbered version of the component rather than checking out a tag
+   and building in place. The distribution's consumer-facing surface is frozen at
+   `CONTRACT_VERSION 1.0.0` under ADR-050 and gains nothing new; its operator-facing surface — the
+   runnable program — is what grows.
+
+Explicitly out of scope:
+
+5. **The distribution is frozen now and deleted when one command says it is unused.** It cannot be
+   deleted while consumers import `load_dataset` and while it carries reference data that is not
+   yet on the wire (#590, #589). Freezing it is the decision. **Retirement has a condition rather
+   than a negotiation:** the distribution is deleted when, in every consumer repository, no import
+   of `datafactory_*` remains outside that repository's own adapter module —
+
+   ```
+   grep -rn "^\s*\(from\|import\)\s*datafactory_" --include="*.py" <repo> | grep -v adapters/
+   ```
+
+   A condition a single command decides can be checked by one maintainer in a minute; "a plan the
+   consumers agreed to" cannot be checked at all, and a boundary whose condition never fires is one
+   that quietly decays (Martin ch. 24, on the partial boundary that was never completed). Nobody is
+   broken before they have a way off; #644 coordinates that, and the condition above is what closes
+   it.
+
+   Four repositories depend on this one, established by grep over each sibling checkout for
+   `^\s*(from|import)\s+datafactory_` and for declared dependencies; the twelve others that merely
+   mention us in prose or CI comments are not consumers. Each now holds its own notice, with its
+   measured import inventory and the proposed sequence: **views-models#753** (113 files, 108
+   requirement files), **views-pipeline-core#618** (2 files, plus the install instructions other
+   repositories copy), **views-postprocessing#342** (1 file), **views-bayesian#6** (1 file, and the
+   only consumer using `FeatureFrame` and real subsetting). Coordination is tracked here as **#644**.
+
+   Two findings from that inventory bear on the decision. **112 of views-models' 113 import sites
+   import only `DEFAULT_REMOTE`** — a frozen dataclass of three strings and two URL properties,
+   holding no credentials and no logic — so the platform's largest coupling to this distribution is
+   a URL, and across all four repositories only five sites use anything a library is needed for.
+   The second finding is about credential handling, and it carries less weight than it first
+   appears to. `get_last_valid_month_id` resolves `~/.netrc` and attaches the header with
+   `add_unredirected_header` rather than `add_header`, which is *written* so that a redirect cannot
+   forward the credential to another host (#388). Three things qualify that:
+
+   - **It has never been tested against a redirect.** The guard named for it replaces the network
+     with a fake, issues no redirect, and asserts which internal dictionary `urllib` filed the
+     header in. It cannot fail for the reason it exists.
+   - **It covers the small metadata fetch and not the bulk data read.** `_resolve_storage_options`
+     attaches `aiohttp.BasicAuth` through fsspec, a different library whose redirect behaviour is
+     unverified here (#645). So the property is asserted on one of this repository's own two paths.
+   - **The store is served over plain HTTP.** The credential crosses the network readable, so a
+     redirect is not required to obtain it.
+
+   **So this is not a reason to keep a library, and the choice between a client and a published
+   interpretation is closed in both directions.** Not a thin separately-versioned client: it would
+   hand four
+   repositories a version to resolve, which is the cost this whole decision exists to remove. Not a
+   conformance suite shipped from here either, for the same reason under a different name — a test
+   suite four repositories resolve is a shared versioned component, and tests are meant to depend
+   on the system rather than the system on them (Martin ch. 28). What is published instead is the
+   interpretation of the fields, which is §2.
+
+   The ranking this follows is Ousterhout's, ch. 10: defining an error out of existence is the
+   first-best remedy and hiding it inside a module is the second. A client library is the second.
+   **The first-best remedy is out of scope here and gets its own ADR, tracked as #670** — whether
+   the artifact needs a credential at all, and whether the transport is HTTPS, turns on
+   data-sharing terms and on PRIO infrastructure rather than on this repository's architecture.
+6. **This is not a decision to become microservices.** Moving from a library to a published file
+   is sometimes read as a first step towards splitting a system into services. It is not one here.
+   No service decomposition, no second repository, no per-feature endpoint, no remote procedure
+   call. One program, one artifact, one unattended monthly run. Three of the cited works argue
+   against the alternative independently, and the cost to a team of one is named in the derivation
+   as the microservice tax.
+7. **This does not alter ADR-022's intent, and may eventually replace its mechanism.** ADR-022 is
+   the rule that the host runs a named release and never whatever happens to be on a branch; it
+   enforces that by checking out a tag named in a file on the host. What it protects is that a
+   *reviewed, named version* reaches the host and never a tracked branch. Installing
+   `views-datafactory==1.20.0` satisfies that as fully as checking out `v1.20.0`, and satisfies it
+   in one place rather than two. Until the program is installable, the pinned-tag gate stands
+   unchanged.
+8. **This does not alter ADR-050's contract** for the consumers who hold the distribution today.
+   ADR-050 froze a small public vocabulary in the package — the output-format names and a contract
+   version — for consumers that already import it. This clause forbids *extending* that contract,
+   not honouring it: existing consumers keep what they have, and nothing new is added to it.
+
+---
+
+## Rationale
+
+The decision follows from a single asymmetry in Evidence class 2, which the literature in Evidence
+class 3 then explains.
+
+Both halves of this repository have cost us. The two costs are not the same kind. Being a program
+has made us serve data later than we should have — the five-day tag drift, #638, and the
+four-and-a-half-month parity gap — and Hohpe & Woolf name
+timeliness and consistency as exactly the price of the File Transfer style. That price is payable
+inside the style: an artifact that states its own build identity lets the consumer detect staleness
+without anyone watching, which is the only kind of check that survives two hours a week.
+
+Being a library has twice changed the numbers we delivered. The frozen pin behind #527 moved
+fatality mass by 2.9–7.3% in the forecast lane for ten weeks. The credential fix in #619 left a known-broken client in
+production consumers while the server was correct. Newman's chapter 5 explains why neither was a
+discipline failure: you cannot update all uses of a library at once, so multiple versions are
+always live.
+
+**He gives conditional permission, not a prohibition, and the condition is the load-bearing step of
+this whole decision.** His sentence continues: *"as long as you are OK with this fact, then by all
+means reuse code via libraries."* We are not OK with this fact — twice it changed delivered
+fatality figures. For the case where every use must change at once his remedy is not to stop
+reusing but to move the code behind a boundary where one deployment serves everyone: *"If you
+really do need to update that code for all users at exactly the same time, then you'll actually
+want to look at reusing code via a dedicated microservice instead."* **Clause 3 is that remedy,
+already executed** — the region files are served rather than bundled, so one publish serves every
+consumer at once.
+
+So the program half has a documented price that we can pay with machinery, and the library half has
+a documented price that we cannot pay at all with one maintainer. That is the whole derivation.
+
+**One thing this ADR's title obscures.** Zarr, HTTP, PyPI, pip and release tags are the delivery
+mechanism, and Martin's ch. 30 holds that the delivery mechanism is a detail while *"the
+organizational structure of data, the data model, is architecturally significant"*. The thing being
+stabilised here is the grid: 0.5 degrees, 259,200 cells, the feature set and what a cell-month
+means. "Library or program" is a question about the mechanism; §2's layout contract is the part
+that is about the architecture.
+
+Three further points, each held because a source says so rather than because it is appealing:
+
+- **The artifact, not a client, carries the version.** Kleppmann's "data outlives code" is the
+  reason the fix for the 2026-11-24 incident is two fields in `.zattrs` and not a better release
+  process. The consumer that recorded our library version was doing the only thing available to it.
+- **Minimalism is a constraint, not an aesthetic.** Newman's defence of the monolith and
+  Ousterhout's four complexities of subdivision both bear on a repository with one maintainer, and
+  they rule out the architecturally fashionable answer.
+- **The distribution's bundled contents are a leak, not a feature.** Newman predicted server logic
+  creeping into a client library written by the server's authors. Issue #590 is that prediction,
+  measured on this repository and filed independently of this decision.
+
+---
+
+## Consequences
+
+### Positive
+- The question is settled and citable. Future sessions answer "library or service?" from this
+  document instead of improvising, which is the inconsistency this ADR was asked to end.
+- The class behind the 2026-11-24 incident closes once §2 is implemented: a consumer can detect a
+  stale read from the artifact alone, with nobody watching. **This covers identification failures
+  and not semantic ones.** The withdrawn-UCDP-deaths incident had unchanged structure, unchanged
+  dtypes, every invariant green and wrong values; no attribute in `.zattrs` can catch that. Newman
+  separates the two and holds that "catching semantic breakages requires the use of testing" — the
+  source-parity check in #638 is that test. §2 and #638 are not alternatives.
+- No failure of the version-skew family in Evidence class 2 can arise **through the package
+  manager**, because no consumer resolves a version of ours in order to read data. The coupling
+  does not disappear; it moves to the artifact's layout, which is why §2 carries a contract version
+  and why *Validation & Monitoring* watches structural stability. What changes is the failure mode:
+  a resolved-version skew changes delivered values silently, and a layout mismatch fails on the
+  first read. That trade is the point of the decision.
+- Epic #576 gets an answer to its unstated premise. #577 asks whether identity lookup earns a tenth
+  package; under this decision it does not — it earns a served file.
+
+### Negative
+- Consumers who hold the wheel keep holding it, so the library costs do not vanish today. They stop
+  growing; they do not stop.
+- Served reference data is new work that only exists because of this decision (§3). Without it the
+  wheel cannot retire, so the staged plan has a real unfinished middle.
+- A consumer writing its own reader duplicates a few dozen lines of request and decode code in each
+  repository. This is accepted deliberately: Newman ch. 5 treats that duplication as the price of
+  not coupling across the boundary, and our own recorded risks price the alternative higher.
+- ADR-050's reasoning is now partly superseded. It saw this cost — it records that requiring a
+  consumer to install the wheel "for three strings is not acceptable" — and routed around it with a
+  JSON side-channel rather than deciding. That compromise stands for existing consumers and is not
+  extended.
+
+---
+
+## Implementation Notes
+
+Nothing in this ADR requires a change to `src/` on acceptance. The two code changes it implies are
+small and independently useful:
+
+1. **Add the fields §2 admits to the served store's attributes**, beside the `source_digest` and
+   `export_timestamp` that `export_zarr.py` already writes: the build identity, the upstream source
+   versions, the selection choices, `contract_version`, and the decoding conventions. One dict in
+   one write. This is §2 and it is the remedy for the 2026-11-24 incident. Tracked as **#620**
+   inside epic **#632**.
+2. **Have the pipeline compare its pinned deploy tag against the newest release tag and fail loudly
+   through the existing heartbeat if it is behind.** This is the #638 class, and it is reported by
+   the machine rather than remembered by a person. `refresh_pipeline.sh` already pings `/start`, a
+   failure path, and success, so the channel exists.
+
+Then, in order and not before:
+
+3. **Make the program installable.** The distribution ships only `src/datafactory_*`. The pipeline
+   is 27 scripts under `scripts/` plus a bash orchestrator, and `[project.scripts]` declares no
+   entry points at all, so installing the distribution today yields nothing runnable. Packaging
+   those scripts with entry points is what turns §4 from intent into a deploy, and it is the
+   largest piece of work this ADR implies.
+4. Once 3 has landed, deploying becomes installing one numbered version, the host no longer needs a
+   git remote, and the hand-edited tag file — the origin of both the five-day version drift and
+   #638 — is deleted rather than guarded.
+5. Move region-to-cell resolution onto the wire (§3 of the Decision), which unblocks #590 and makes
+   the distribution's bundled data redundant.
+6. Remove the six pipeline-internal packages from the consumer-facing surface. No consumer imports
+   them. Whether they stay in the operator-facing distribution is a separate question, since the
+   host does need them.
+
+Guardrails against regression:
+
+- The release ritual in the server quick reference must stop naming publication as a step.
+- Any proposal to add a consumer-facing capability to the distribution is answered by §4 of the
+  Decision, and the proposal becomes a served-artifact proposal instead.
+- No check introduced under this ADR may require a human to read a number and compare it by eye.
+  ADR-027's residue is the counter-example: an expected count an operator is meant to read off
+  stdout, which with two hours a week is equivalent to no check.
+
+---
+
+## Validation & Monitoring
+
+This decision is correct if, after one full release cycle:
+
+- A consumer can name the store build it read using only the served store, and at least one
+  downstream repository asserts it the way views-models asserts its cell fingerprint today.
+- No new recorded risk describes a consumer resolving a version of ours at a moment nobody chose.
+- The pipeline, not a person, is what reports a deploy-tag gap.
+- **The structure of the served store has not changed.** This is the obligation the decision takes
+  on, not a nice-to-have: Newman's test for when sharing data is benign requires that the structure
+  change rarely, so structural stability is the condition under which the whole arrangement is
+  sound. A field added is fine; a field removed, renamed or re-meant without the contract version
+  changing is the failure this criterion watches for.
+
+It should be reconsidered if:
+
+- A consumer demonstrates a need that cannot be met by a served file, which would make Alternative B
+  or C live again.
+- The artifact's self-description proves insufficient to detect a stale read after it exists, which
+  would mean the diagnosis in Evidence class 1 was wrong.
+- A party outside this project takes over maintenance of a client, which restores both of Newman's
+  conditions for the AWS model.
+
+---
+
+## Open Questions
+
+- **Is the distribution eventually deleted, or frozen indefinitely?** This ADR freezes it and does
+  not decide. #619's options 2 and 3 remain the live pair, and §3 of the Decision is the gate.
+- **Does region resolution become a served file or a separate data-only package?** A data-only
+  package has none of the version-skew properties argued against above, because it would carry no
+  logic. Not decided here.
+- **What are the two new attributes called, and who asserts them?** The views-models session has
+  offered to assert them downstream once named. #620 is where that is settled.
+- **Does `provenance.json` get served or get removed from the documentation?** It returns 404 on the
+  served store today while code and docs still refer to it.
+- **Does the monthly artifact need to be fetchable in parts?** Only this would make a query endpoint
+  worth its cost, and nothing has asked for it.
+- **Does installing the program on the host come from the public index or a private one?** The
+  public index is also a public offer, which is the mechanism that produced the consumer version
+  skew in Evidence class 2. A private index, or an attached release asset, gives the same numbered
+  immutable artifact without the offer. Not decided here.
+- **Can the store be served without a credential, or over HTTPS? Not decided here — this belongs
+  in its own ADR, and #670 carries it.** Deriving this decision uncovered the question and is the
+  reason it is now recorded rather than left implicit: §5's hazard has a first-best remedy that
+  §5 cannot reach, because removing the credential would delete the handling in
+  `get_last_valid_month_id` and `_resolve_storage_options` outright rather than relocating it. It
+  is deliberately out of scope. This ADR decides what the artifact *is*; how it is protected on the
+  wire turns on data-sharing terms and on PRIO infrastructure, which are not this document's to
+  settle. The facts it will need are measured in #670, including that the one obstacle to HTTPS is
+  a DNS name rather than code.
+- **The one disagreement between the sources, recorded as the preamble requires.** Hohpe & Woolf
+  score File Transfer well: integrators need no knowledge of an application's internals. Newman
+  scores the same arrangement badly — he classes a shared filesystem as *common coupling* and calls
+  it "one of the least desirable forms of coupling", and his own *Disadvantages* section for the
+  pattern this ADR cites approvingly says "the common data store becomes a potential source of
+  coupling. If that data store changes structure in some way, it can break communication between
+  microservices." Both are right on different axes: Hohpe & Woolf score knowledge of internals,
+  Newman scores the impact of a structural change. The decision stands because Newman's own test
+  for when common coupling is benign is met here — the data is read-only, has a single writer, and
+  changes monthly, and he names the aggravating conditions as frequent structural change and
+  multiple writers. That test is also an obligation, and it is in *Validation & Monitoring* below.
+- **Does the operator-facing distribution stay one component or become two?** Martin's ch. 13
+  tension triangle is the relevant frame: the consumer-facing surface and the pipeline have
+  different reasons to change, which argues for splitting, while one maintainer argues for one
+  release unit.
+
+---
+
+## How this decision was derived
+
+Everything below is the working. The decision above does not depend on reading it, and a reader
+who only needs to know what was decided can stop at *Open Questions*. What follows is here so
+that the decision can be checked rather than taken on trust: what is failing now, what has
+failed before, what seven works say, and what else was considered.
+
+### Why now
+
+Issue **#619** has carried this question since 2026-11-21 without a decision. In the three days
+since, the question stopped being architectural: a downstream repository produced eighteen model
+runs against two different store builds, because the only provenance a consumer could record
+was our library version, which is not provenance at all. The next monthly run is
+2026-12-21. A decision taken after it is a decision taken after the same failure can recur.
 
 ### Evidence class 1 — what is failing now
 
@@ -315,265 +745,9 @@ configuration debt commonly exceeds code debt. There is one maintainer with roug
 week for every server job in the platform. Nothing in the literature supports splitting this
 repository into services, and three sources argue against it.
 
-### Why now
+### Considered Alternatives
 
-Issue **#619** has carried this question since 2026-11-21 without a decision. In the three days
-since, the question stopped being architectural: a downstream repository produced eighteen model
-runs against two different store builds, because the only provenance a consumer could record
-was our library version, which is not provenance at all. The next monthly run is
-2026-12-21. A decision taken after it is a decision taken after the same failure can recur.
-
----
-
-## Decision
-
-**views-datafactory is a program. It publishes one self-describing artifact over HTTP. It is not a
-library, and nothing installable from this repository is on the data path.**
-
-Explicitly in scope:
-
-1. **No consumer installs anything from this repository in order to read data.** The artifact on
-   the wire is the whole interface. This confirms as governance the decision the operator stated on
-   2026-11-22 and extends it from *fetching* to the full data path.
-2. **The artifact must be self-describing, and every field in it must resolve to one thing.** A
-   consumer must be able to determine, from the served store alone, which build of this repository
-   they are reading, which upstream data went into it, and which selection choices shaped the
-   numbers. Today `.zattrs` carries `source_digest` (a content digest of the assembled grid) and
-   `export_timestamp`; it carries none of those three. It must carry all three.
-
-   **Which build, named exactly.** `build_commit` is the commit of *this* repository that wrote the
-   store; `build_tag` is the release tag that commit carried. In production the two describe one
-   release, because a deploy checks out a tag under ADR-022, so the tag the host is pinned to and
-   the code that ran are the same string. `build_package_version` is the version of the installed
-   wheel, which can disagree with the tag because it says what was installed rather than what was
-   checked out, and `build_tree_dirty` says whether the tree was clean.
-
-   **The admission test, and it is restrictive on purpose.** A field is published only if its value
-   names one source, one operation or one choice, unambiguously and for good. A field that looks
-   like provenance without being provenance is worse than no field at all, because a consumer will
-   cite it. Publishing too little is the lesser error. Two consequences follow, and both cut against
-   the obvious design:
-
-   - **Publish the selection choices, not the profile name.** A viewpoint profile is registered in
-     code, so what its name means changes whenever that code changes: the name resolves to one set
-     of choices only in combination with the commit. The values carry no such ambiguity, so publish
-     `survivorship_strategy`, `distribution_strategy`, `spatial_distribution_strategy` and
-     `filter_stale_versions` themselves.
-   - **An upstream that does not version itself cannot be given a version by us.** UCDP publishes
-     numbered annual releases, so the release number is admissible and is the field whose absence
-     let withdrawn events stay in published figures for four and a half months. ACLED does not
-     version its back catalogue, so the only honest field is when we fetched it — labelled as a
-     fetch time, never as a source version.
-
-   **The artifact must also say how to read it, not only which build it is.** Everything above
-   answers *which build am I holding*. None of it answers *how do I decode this*, and that is the
-   half a consumer cannot do without once nothing is installed. Removing the distribution does not
-   remove the coupling between this repository and its consumers; it moves that coupling from a
-   resolved package version to the store's own layout, where Martin holds it still binds everyone:
-   services sharing data are *"strongly coupled by the data they share […] The services must also
-   strongly agree about the interpretation of the data in that field"* (ch. 27). The move is still
-   right, because the two failure modes are not comparable — a version skew changes values silently
-   and a layout mismatch fails on the first read — but it is a trade and not a cure, and it holds
-   only while the layout is stated and its changes are announced.
-
-   So the store carries, under the same admission test:
-
-   - **`contract_version`**, which is the existing frozen `1.0.0` of ADR-050 moved onto the wire.
-     That value lives today in `output_format.py` inside the distribution, so a consumer can obtain
-     the contract version only by installing the thing §1 says not to install. It is incremented
-     when a published field is added, removed, renamed or re-meant, and it is what lets a consumer
-     fail loudly on a layout change rather than decode the wrong thing quietly.
-   - **The decoding conventions a reader cannot derive**: what each feature means and its units;
-     what each dimension's index means, including its origin and whether a range bound is
-     inclusive; missing as distinct from zero; and which cells are defined. The live instance is
-     `month_id_epoch`, whose value is `1980` and whose only home today is a default argument of
-     `load_dataset`. It passes the admission test — one choice, unambiguous, permanent — and when
-     the distribution goes, four consumers each guess it.
-
-   Note the asymmetry with the rule above. "Publishing too little is the lesser error" holds for
-   provenance, where an absent field makes a consumer cite nothing. It is **reversed** for decoding
-   conventions, where an absent field makes a consumer guess, and a wrong guess is silent.
-
-   **This clause sets the rule; it does not hold the list.** What the artifact contains, and what a
-   consumer may derive rather than fetch, is stated in the artifact's own served metadata —
-   `.zattrs` for the store and `index.json` for the reference set — and those files are
-   authoritative. Writing that list into this document instead would rebuild the exact problem §1
-   removes: knowledge a consumer cannot reach, in a place where going stale is invisible. An ADR is
-   a record on one laptop; the artifact is what four repositories read. So the list travels with
-   the data, and this clause governs only what has to be in it and what may not be.
-
-   Two obligations follow, and they are the ones a reviewer should check:
-
-   - **A served statement that something is derivable has to be worth what the derivation costs.**
-     `index.json` lists the cell list of one country under `derivable_without_a_file` — "not served
-     because the grid already carries it", which is true, since `gaul0_code` is one of the grid's
-     features. But the derivation is a whole-store read to answer a question about one country, and
-     the same holds for a macro-region. Declaring something derivable is a design decision, not a
-     statement of fact, and #669 reopens this one.
-   - **The metadata is generated, and the prose inside it is not.** `export_reference_data.py`
-     writes `index.json` from the data, but its explanatory strings — what the country coding does,
-     what is derivable — are literals in the generator. They are the only part of a generated file
-     that nothing checks, and four of them were published wrong once already (#667).
-3. **Anything a consumer genuinely needs that is not derivable from the artifact must be served as
-   part of the artifact**, not bundled into a distribution.
-
-   The instance when this was written was region-to-cell resolution — the mapping from a region's
-   name to the set of grid cells in it, in that direction only. `load_region_pgids` answered
-   `"land"` and the macro-regions from data bundled in the wheel, and raised `FileNotFoundError`
-   for every individual country name, because those were read from a local GAUL parquet that no
-   consumer has. The error told the reader to harvest GAUL, which means two FAO shapefile archives
-   and a seventeen-minute spatial join (#590). A consumer could not name the cells of Ethiopia at
-   all, and nothing in the function's signature distinguished the argument that worked from the one
-   that raised.
-
-   Most of that gap is now closed. Since v1.21.0 the server carries `region_land.csv`,
-   `region_land_gaul.csv`, `region_africa_me_gaul.csv` and `region_africa_me_legacy.csv`, each a
-   column of cell ids; `gaul0_countries.csv`, `gaul1_admin1.csv` and `gaul2_admin2.csv`, which give
-   code to name; and `macro_regions.csv`, which gives macro-region to country. Cell-to-country and
-   cell-to-admin were never part of this gap: `gaul0_code`, `gaul1_code` and `gaul2_code` are three
-   of the grid's seventy-nine features, so a consumer reading the store already holds them.
-
-   What is still unserved is the cell list of one country, and the same is true of a macro-region:
-   `macro_regions.csv` publishes which countries are in each, not which cells. No served file holds
-   either, and the only way to obtain them is to read the grid's `gaul0_code` feature and filter.
-   That is derivable, so this clause does not compel serving it — but the derivation costs a
-   consumer the whole artifact to answer a question about one country, which is the shape of
-   problem this clause exists to catch. **#669** carries the decision, with one cheap candidate
-   answer: a second column on a reference file that already lists exactly those cells.
-4. **Consumers install nothing; the operator installs the program.** The distribution's audience is
-   the host that runs the pipeline, not anybody reading data. Publishing a numbered release is
-   therefore a **deployment mechanism** and not a consumer offer, and the target state is that
-   deploying means installing one numbered version of the component rather than checking out a tag
-   and building in place. The distribution's consumer-facing surface is frozen at
-   `CONTRACT_VERSION 1.0.0` under ADR-050 and gains nothing new; its operator-facing surface — the
-   runnable program — is what grows.
-
-Explicitly out of scope:
-
-5. **The distribution is frozen now and deleted when one command says it is unused.** It cannot be
-   deleted while consumers import `load_dataset` and while it carries reference data that is not
-   yet on the wire (#590, #589). Freezing it is the decision. **Retirement has a condition rather
-   than a negotiation:** the distribution is deleted when, in every consumer repository, no import
-   of `datafactory_*` remains outside that repository's own adapter module —
-
-   ```
-   grep -rn "^\s*\(from\|import\)\s*datafactory_" --include="*.py" <repo> | grep -v adapters/
-   ```
-
-   A condition a single command decides can be checked by one maintainer in a minute; "a plan the
-   consumers agreed to" cannot be checked at all, and a boundary whose condition never fires is one
-   that quietly decays (Martin ch. 24, on the partial boundary that was never completed). Nobody is
-   broken before they have a way off; #644 coordinates that, and the condition above is what closes
-   it.
-
-   Four repositories depend on this one, established by grep over each sibling checkout for
-   `^\s*(from|import)\s+datafactory_` and for declared dependencies; the twelve others that merely
-   mention us in prose or CI comments are not consumers. Each now holds its own notice, with its
-   measured import inventory and the proposed sequence: **views-models#753** (113 files, 108
-   requirement files), **views-pipeline-core#618** (2 files, plus the install instructions other
-   repositories copy), **views-postprocessing#342** (1 file), **views-bayesian#6** (1 file, and the
-   only consumer using `FeatureFrame` and real subsetting). Coordination is tracked here as **#644**.
-
-   Two findings from that inventory bear on the decision. **112 of views-models' 113 import sites
-   import only `DEFAULT_REMOTE`** — a frozen dataclass of three strings and two URL properties,
-   holding no credentials and no logic — so the platform's largest coupling to this distribution is
-   a URL, and across all four repositories only five sites use anything a library is needed for.
-   The second finding is about credential handling, and it carries less weight than it first
-   appears to. `get_last_valid_month_id` resolves `~/.netrc` and attaches the header with
-   `add_unredirected_header` rather than `add_header`, which is *written* so that a redirect cannot
-   forward the credential to another host (#388). Three things qualify that:
-
-   - **It has never been tested against a redirect.** The guard named for it replaces the network
-     with a fake, issues no redirect, and asserts which internal dictionary `urllib` filed the
-     header in. It cannot fail for the reason it exists.
-   - **It covers the small metadata fetch and not the bulk data read.** `_resolve_storage_options`
-     attaches `aiohttp.BasicAuth` through fsspec, a different library whose redirect behaviour is
-     unverified here (#645). So the property is asserted on one of this repository's own two paths.
-   - **The store is served over plain HTTP.** The credential crosses the network readable, so a
-     redirect is not required to obtain it.
-
-   **So this is not a reason to keep a library, and the choice between a client and a published
-   interpretation is closed in both directions.** Not a thin separately-versioned client: it would
-   hand four
-   repositories a version to resolve, which is the cost this whole decision exists to remove. Not a
-   conformance suite shipped from here either, for the same reason under a different name — a test
-   suite four repositories resolve is a shared versioned component, and tests are meant to depend
-   on the system rather than the system on them (Martin ch. 28). What is published instead is the
-   interpretation of the fields, which is §2.
-
-   The ranking this follows is Ousterhout's, ch. 10: defining an error out of existence is the
-   first-best remedy and hiding it inside a module is the second. A client library is the second.
-   **The first-best remedy is out of scope here and gets its own ADR, tracked as #670** — whether
-   the artifact needs a credential at all, and whether the transport is HTTPS, turns on
-   data-sharing terms and on PRIO infrastructure rather than on this repository's architecture.
-6. **This is not a decision to become microservices.** No service decomposition, no second repo, no
-   per-feature endpoint, no RPC. One program, one artifact, one unattended monthly run. The
-   literature in Evidence class 3 argues against the alternative on three independent grounds.
-7. **This does not alter ADR-022's intent, and may eventually replace its mechanism.** What
-   ADR-022 protects is that a *reviewed, named version* reaches the host and never a tracked
-   branch. Installing `views-datafactory==1.20.0` satisfies that as fully as checking out
-   `v1.20.0`, and satisfies it in one place rather than two. Until the program is installable, the
-   pinned-tag gate stands unchanged.
-8. **This does not alter ADR-050's contract** for the consumers who hold the wheel today. It
-   forbids extending that contract, not honouring it.
-
----
-
-## Rationale
-
-The decision follows from a single asymmetry in Evidence class 2, which the literature in Evidence
-class 3 then explains.
-
-Both halves of this repository have cost us. The two costs are not the same kind. Being a program
-has made us serve data later than we should have — the five-day tag drift, #638, and the
-four-and-a-half-month parity gap — and Hohpe & Woolf name
-timeliness and consistency as exactly the price of the File Transfer style. That price is payable
-inside the style: an artifact that states its own build identity lets the consumer detect staleness
-without anyone watching, which is the only kind of check that survives two hours a week.
-
-Being a library has twice changed the numbers we delivered. The frozen pin behind #527 moved
-fatality mass by 2.9–7.3% in the forecast lane for ten weeks. The credential fix in #619 left a known-broken client in
-production consumers while the server was correct. Newman's chapter 5 explains why neither was a
-discipline failure: you cannot update all uses of a library at once, so multiple versions are
-always live.
-
-**He gives conditional permission, not a prohibition, and the condition is the load-bearing step of
-this whole decision.** His sentence continues: *"as long as you are OK with this fact, then by all
-means reuse code via libraries."* We are not OK with this fact — twice it changed delivered
-fatality figures. For the case where every use must change at once his remedy is not to stop
-reusing but to move the code behind a boundary where one deployment serves everyone: *"If you
-really do need to update that code for all users at exactly the same time, then you'll actually
-want to look at reusing code via a dedicated microservice instead."* **Clause 3 is that remedy,
-already executed** — the region files are served rather than bundled, so one publish serves every
-consumer at once.
-
-So the program half has a documented price that we can pay with machinery, and the library half has
-a documented price that we cannot pay at all with one maintainer. That is the whole derivation.
-
-**One thing this ADR's title obscures.** Zarr, HTTP, PyPI, pip and release tags are the delivery
-mechanism, and Martin's ch. 30 holds that the delivery mechanism is a detail while *"the
-organizational structure of data, the data model, is architecturally significant"*. The thing being
-stabilised here is the grid: 0.5 degrees, 259,200 cells, the feature set and what a cell-month
-means. "Library or program" is a question about the mechanism; §2's layout contract is the part
-that is about the architecture.
-
-Three further points, each held because a source says so rather than because it is appealing:
-
-- **The artifact, not a client, carries the version.** Kleppmann's "data outlives code" is the
-  reason the fix for the 2026-11-24 incident is two fields in `.zattrs` and not a better release
-  process. The consumer that recorded our library version was doing the only thing available to it.
-- **Minimalism is a constraint, not an aesthetic.** Newman's defence of the monolith and
-  Ousterhout's four complexities of subdivision both bear on a repository with one maintainer, and
-  they rule out the architecturally fashionable answer.
-- **The distribution's bundled contents are a leak, not a feature.** Newman predicted server logic
-  creeping into a client library written by the server's authors. Issue #590 is that prediction,
-  measured on this repository and filed independently of this decision.
-
----
-
-## Considered Alternatives
-
-### Alternative A: Keep both halves as they are
+#### Alternative A: Keep both halves as they are
 - **Pros:** Zero work today. The dependency-floor guard written after #527 exists. Consumers are
   unbroken.
 - **Cons:** Every entry in Evidence class 2's library table remains live, and the mechanism behind
@@ -582,7 +756,7 @@ Three further points, each held because a source says so rather than because it 
 - **Reason for rejection:** it is the status quo whose cost Evidence class 2 prices at two
   fatality-figure changes.
 
-### Alternative B: Split the distribution into a thin transport client plus a separate data package
+#### Alternative B: Split the distribution into a thin transport client plus a separate data package
 - **Pros:** Closest to Newman's AWS separation; confines version fan-out to the half that changes
   rarely. Listed as option 2 on #619.
 - **Cons:** Newman's AWS model works because the client's authors are *not* the server's authors
@@ -591,7 +765,7 @@ Three further points, each held because a source says so rather than because it 
 - **Reason for rejection:** it buys a fraction of the benefit at more than the whole cost.
   **Revisit if** a party outside this project maintains the client.
 
-### Alternative C: Decompose into services with per-concern endpoints
+#### Alternative C: Decompose into services with per-concern endpoints
 - **Pros:** Removes bundled data from clients entirely; a query endpoint could do subsetting
   server-side.
 - **Cons:** Newman ch. 1 holds the monolith to be the sensible default and microservices a poor
@@ -600,159 +774,13 @@ Three further points, each held because a source says so rather than because it 
 - **Reason for rejection:** the literature argues against it on three independent grounds.
   **Revisit if** the artifact grows past what a consumer can usefully fetch whole.
 
-### Alternative D: Retire the distribution immediately
+#### Alternative D: Retire the distribution immediately
 - **Pros:** Removes the version-pin surface at once. Option 3 on #619.
 - **Cons:** #590 and #589 record reference data living only in the wheel; a paper is mid-flight in
   views-models; `load_dataset` is imported today. Immediate retirement breaks live consumers to fix
   a problem that freezing already stops from growing.
 - **Reason for rejection:** correct destination, wrong sequence. It is what §3 of the Decision
   makes reachable.
-
----
-
-## Consequences
-
-### Positive
-- The question is settled and citable. Future sessions answer "library or service?" from this
-  document instead of improvising, which is the inconsistency this ADR was asked to end.
-- The class behind the 2026-11-24 incident closes once §2 is implemented: a consumer can detect a
-  stale read from the artifact alone, with nobody watching. **This covers identification failures
-  and not semantic ones.** The withdrawn-UCDP-deaths incident had unchanged structure, unchanged
-  dtypes, every invariant green and wrong values; no attribute in `.zattrs` can catch that. Newman
-  separates the two and holds that "catching semantic breakages requires the use of testing" — the
-  source-parity check in #638 is that test. §2 and #638 are not alternatives.
-- No failure of the version-skew family in Evidence class 2 can arise **through the package
-  manager**, because no consumer resolves a version of ours in order to read data. The coupling
-  does not disappear; it moves to the artifact's layout, which is why §2 carries a contract version
-  and why *Validation & Monitoring* watches structural stability. What changes is the failure mode:
-  a resolved-version skew changes delivered values silently, and a layout mismatch fails on the
-  first read. That trade is the point of the decision.
-- Epic #576 gets an answer to its unstated premise. #577 asks whether identity lookup earns a tenth
-  package; under this decision it does not — it earns a served file.
-
-### Negative
-- Consumers who hold the wheel keep holding it, so the library costs do not vanish today. They stop
-  growing; they do not stop.
-- Served reference data is new work that only exists because of this decision (§3). Without it the
-  wheel cannot retire, so the staged plan has a real unfinished middle.
-- A consumer writing its own reader duplicates a few dozen lines of request and decode code in each
-  repository. This is accepted deliberately: Newman ch. 5 treats that duplication as the price of
-  not coupling across the boundary, and our own recorded risks price the alternative higher.
-- ADR-050's reasoning is now partly superseded. It saw this cost — it records that requiring a
-  consumer to install the wheel "for three strings is not acceptable" — and routed around it with a
-  JSON side-channel rather than deciding. That compromise stands for existing consumers and is not
-  extended.
-
----
-
-## Implementation Notes
-
-Nothing in this ADR requires a change to `src/` on acceptance. The two code changes it implies are
-small and independently useful:
-
-1. **Add the fields §2 admits to the served store's attributes**, beside the `source_digest` and
-   `export_timestamp` that `export_zarr.py` already writes: the build identity, the upstream source
-   versions, the selection choices, `contract_version`, and the decoding conventions. One dict in
-   one write. This is §2 and it is the remedy for the 2026-11-24 incident. Tracked as **#620**
-   inside epic **#632**.
-2. **Have the pipeline compare its pinned deploy tag against the newest release tag and fail loudly
-   through the existing heartbeat if it is behind.** This is the #638 class, and it is reported by
-   the machine rather than remembered by a person. `refresh_pipeline.sh` already pings `/start`, a
-   failure path, and success, so the channel exists.
-
-Then, in order and not before:
-
-3. **Make the program installable.** The distribution ships only `src/datafactory_*`. The pipeline
-   is 27 scripts under `scripts/` plus a bash orchestrator, and `[project.scripts]` declares no
-   entry points at all, so installing the distribution today yields nothing runnable. Packaging
-   those scripts with entry points is what turns §4 from intent into a deploy, and it is the
-   largest piece of work this ADR implies.
-4. Once 3 has landed, deploying becomes installing one numbered version, the host no longer needs a
-   git remote, and the hand-edited tag file — the origin of both the five-day version drift and
-   #638 — is deleted rather than guarded.
-5. Move region-to-cell resolution onto the wire (§3 of the Decision), which unblocks #590 and makes
-   the distribution's bundled data redundant.
-6. Remove the six pipeline-internal packages from the consumer-facing surface. No consumer imports
-   them. Whether they stay in the operator-facing distribution is a separate question, since the
-   host does need them.
-
-Guardrails against regression:
-
-- The release ritual in the server quick reference must stop naming publication as a step.
-- Any proposal to add a consumer-facing capability to the distribution is answered by §4 of the
-  Decision, and the proposal becomes a served-artifact proposal instead.
-- No check introduced under this ADR may require a human to read a number and compare it by eye.
-  ADR-027's residue is the counter-example: an expected count an operator is meant to read off
-  stdout, which with two hours a week is equivalent to no check.
-
----
-
-## Validation & Monitoring
-
-This decision is correct if, after one full release cycle:
-
-- A consumer can name the store build it read using only the served store, and at least one
-  downstream repository asserts it the way views-models asserts its cell fingerprint today.
-- No new recorded risk describes a consumer resolving a version of ours at a moment nobody chose.
-- The pipeline, not a person, is what reports a deploy-tag gap.
-- **The structure of the served store has not changed.** This is the obligation the decision takes
-  on, not a nice-to-have: Newman's test for when sharing data is benign requires that the structure
-  change rarely, so structural stability is the condition under which the whole arrangement is
-  sound. A field added is fine; a field removed, renamed or re-meant without the contract version
-  changing is the failure this criterion watches for.
-
-It should be reconsidered if:
-
-- A consumer demonstrates a need that cannot be met by a served file, which would make Alternative B
-  or C live again.
-- The artifact's self-description proves insufficient to detect a stale read after it exists, which
-  would mean the diagnosis in Evidence class 1 was wrong.
-- A party outside this project takes over maintenance of a client, which restores both of Newman's
-  conditions for the AWS model.
-
----
-
-## Open Questions
-
-- **Is the distribution eventually deleted, or frozen indefinitely?** This ADR freezes it and does
-  not decide. #619's options 2 and 3 remain the live pair, and §3 of the Decision is the gate.
-- **Does region resolution become a served file or a separate data-only package?** A data-only
-  package has none of the version-skew properties argued against above, because it would carry no
-  logic. Not decided here.
-- **What are the two new attributes called, and who asserts them?** The views-models session has
-  offered to assert them downstream once named. #620 is where that is settled.
-- **Does `provenance.json` get served or get removed from the documentation?** It returns 404 on the
-  served store today while code and docs still refer to it.
-- **Does the monthly artifact need to be fetchable in parts?** Only this would make a query endpoint
-  worth its cost, and nothing has asked for it.
-- **Does installing the program on the host come from the public index or a private one?** The
-  public index is also a public offer, which is the mechanism that produced the consumer version
-  skew in Evidence class 2. A private index, or an attached release asset, gives the same numbered
-  immutable artifact without the offer. Not decided here.
-- **Can the store be served without a credential, or over HTTPS? Not decided here — this belongs
-  in its own ADR, and #670 carries it.** Deriving this decision uncovered the question and is the
-  reason it is now recorded rather than left implicit: §5's hazard has a first-best remedy that
-  §5 cannot reach, because removing the credential would delete the handling in
-  `get_last_valid_month_id` and `_resolve_storage_options` outright rather than relocating it. It
-  is deliberately out of scope. This ADR decides what the artifact *is*; how it is protected on the
-  wire turns on data-sharing terms and on PRIO infrastructure, which are not this document's to
-  settle. The facts it will need are measured in #670, including that the one obstacle to HTTPS is
-  a DNS name rather than code.
-- **The one disagreement between the sources, recorded as the preamble requires.** Hohpe & Woolf
-  score File Transfer well: integrators need no knowledge of an application's internals. Newman
-  scores the same arrangement badly — he classes a shared filesystem as *common coupling* and calls
-  it "one of the least desirable forms of coupling", and his own *Disadvantages* section for the
-  pattern this ADR cites approvingly says "the common data store becomes a potential source of
-  coupling. If that data store changes structure in some way, it can break communication between
-  microservices." Both are right on different axes: Hohpe & Woolf score knowledge of internals,
-  Newman scores the impact of a structural change. The decision stands because Newman's own test
-  for when common coupling is benign is met here — the data is read-only, has a single writer, and
-  changes monthly, and he names the aggravating conditions as frequent structural change and
-  multiple writers. That test is also an obligation, and it is in *Validation & Monitoring* below.
-- **Does the operator-facing distribution stay one component or become two?** Martin's ch. 13
-  tension triangle is the relevant frame: the consumer-facing surface and the pipeline have
-  different reasons to change, which argues for splitting, while one maintainer argues for one
-  release unit.
 
 ---
 
