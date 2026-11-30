@@ -314,8 +314,28 @@ Explicitly in scope:
      version its back catalogue, so the only honest field is when we fetched it — labelled as a
      fetch time, never as a source version.
 3. **Anything a consumer genuinely needs that is not derivable from the artifact must be served as
-   part of the artifact**, not bundled into a distribution. Region-to-cell resolution (#590) is the
-   known instance.
+   part of the artifact**, not bundled into a distribution.
+
+   The instance when this was written was region-to-cell resolution — the mapping from a region's
+   name to the set of grid cells in it, in that direction only. `load_region_pgids` answered
+   `"land"` and the macro-regions from data bundled in the wheel, and raised `FileNotFoundError`
+   for every individual country name, because those were read from a local GAUL parquet that no
+   consumer has. The error told the reader to harvest GAUL, which means two FAO shapefile archives
+   and a seventeen-minute spatial join (#590). A consumer could not name the cells of Ethiopia at
+   all, and nothing in the function's signature distinguished the argument that worked from the one
+   that raised.
+
+   Most of that gap is now closed. Since v1.21.0 the server carries `region_land.csv`,
+   `region_land_gaul.csv`, `region_africa_me_gaul.csv` and `region_africa_me_legacy.csv`, each a
+   column of cell ids; `gaul0_countries.csv`, `gaul1_admin1.csv` and `gaul2_admin2.csv`, which give
+   code to name; and `macro_regions.csv`, which gives macro-region to country. Cell-to-country and
+   cell-to-admin were never part of this gap: `gaul0_code`, `gaul1_code` and `gaul2_code` are three
+   of the grid's seventy-nine features, so a consumer reading the store already holds them.
+
+   What is still unserved is the cell list of one country. No served file holds it, and the only way
+   to obtain it is to read the 3.1 GB store and filter on `gaul0_code`. That is derivable, so this
+   clause does not compel serving it — but the derivation costs a consumer the whole artifact to
+   answer a question about one country, which is the shape of problem this clause exists to catch.
 4. **Consumers install nothing; the operator installs the program.** The distribution's audience is
    the host that runs the pipeline, not anybody reading data. Publishing a numbered release is
    therefore a **deployment mechanism** and not a consumer offer, and the target state is that
