@@ -568,6 +568,11 @@ This decision is correct if, after one full release cycle:
   downstream repository asserts it the way views-models asserts its cell fingerprint today.
 - No new recorded risk describes a consumer resolving a version of ours at a moment nobody chose.
 - The pipeline, not a person, is what reports a deploy-tag gap.
+- **The structure of the served store has not changed.** This is the obligation the decision takes
+  on, not a nice-to-have: Newman's test for when sharing data is benign requires that the structure
+  change rarely, so structural stability is the condition under which the whole arrangement is
+  sound. A field added is fine; a field removed, renamed or re-meant without the contract version
+  changing is the failure this criterion watches for.
 
 It should be reconsidered if:
 
@@ -597,6 +602,17 @@ It should be reconsidered if:
   public index is also a public offer, which is the mechanism that produced the consumer version
   skew in Evidence class 2. A private index, or an attached release asset, gives the same numbered
   immutable artifact without the offer. Not decided here.
+- **The one disagreement between the sources, recorded as the preamble requires.** Hohpe & Woolf
+  score File Transfer well: integrators need no knowledge of an application's internals. Newman
+  scores the same arrangement badly — he classes a shared filesystem as *common coupling* and calls
+  it "one of the least desirable forms of coupling", and his own *Disadvantages* section for the
+  pattern this ADR cites approvingly says "the common data store becomes a potential source of
+  coupling. If that data store changes structure in some way, it can break communication between
+  microservices." Both are right on different axes: Hohpe & Woolf score knowledge of internals,
+  Newman scores the impact of a structural change. The decision stands because Newman's own test
+  for when common coupling is benign is met here — the data is read-only, has a single writer, and
+  changes monthly, and he names the aggravating conditions as frequent structural change and
+  multiple writers. That test is also an obligation, and it is in *Validation & Monitoring* below.
 - **Does the operator-facing distribution stay one component or become two?** Martin's ch. 13
   tension triangle is the relevant frame: the consumer-facing surface and the pipeline have
   different reasons to change, which argues for splitting, while one maintainer argues for one
