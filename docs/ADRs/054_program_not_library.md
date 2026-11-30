@@ -11,8 +11,8 @@
 > been re-litigated in conversation roughly once per incident.
 
 > **The decision below is derived, not preferred.** Three evidence sources were consulted and
-> nothing else: what is failing now, what has failed before as recorded in the risk register and
-> the GitHub issues, and what seven works say: Hohpe & Woolf's *Enterprise Integration Patterns*,
+> nothing else: what is failing now, what has failed before as recorded in our risks and
+> GitHub issues, and what seven works say: Hohpe & Woolf's *Enterprise Integration Patterns*,
 > Newman's *Building Microservices*, Kleppmann's *Designing Data-Intensive Applications*,
 > Ousterhout's *A Philosophy of Software Design*, Sculley et al.'s *Machine Learning: The
 > High-Interest Credit Card of Technical Debt*, Gebru et al.'s *Datasheets for Datasets*, and
@@ -33,13 +33,13 @@ should exist. The read client was written as a Python function before there was 
 the server arrived the function was not removed.
 
 The cost is not theoretical and it is not evenly distributed between the two halves. It is recorded
-in this repository's own register, and it has changed delivered fatality figures twice.
+in this repository's own history, and it has changed delivered fatality figures twice.
 
 ### Evidence class 1 — what is failing now
 
 Established 2026-11-22 to 2026-11-24.
 
-- **A paper's worth of model runs read two different datasets, and nothing could have told them.**
+- **Enough model runs for a paper read two different datasets, and nothing could have told them.**
   Eighteen model runs in a downstream repository spanned two store builds. Their manifests recorded
   **our client library version** as the provenance of the data they read. That version says nothing
   about the values, which are compiled by the pipeline and not by the query client.
@@ -71,9 +71,8 @@ Established 2026-11-22 to 2026-11-24.
 ### Evidence class 2 — what has failed before
 
 From this repository's own incident record. The entries divide cleanly by which half of the
-repository caused them. Where a cost has a GitHub issue it is named; the rest were tracked only in
-this project's internal register and are marked as such, because an internal identifier means
-nothing to a reader.
+repository caused them. Where a cost has a GitHub issue it is named; the rest were recorded internally
+only and are marked as such, because an internal identifier means nothing to a reader.
 
 **Costs caused by being a library.** Every one is a version-skew cost, and the mechanism is always
 the same: a consumer resolves a version of ours, or ours resolves a version of someone else's, at a
@@ -174,7 +173,8 @@ on communication through common data:
 
 We publish a 3.1 GB store monthly. This is the case the pattern is for.
 
-**The literature argues against the library half on precisely the mechanism our register records.**
+**The literature argues against the library half on precisely the mechanism our own records
+describe.**
 Newman, ch. 5, verbatim:
 
 > If your use of shared code ever leaks outside your service boundary, you have introduced a
@@ -267,9 +267,9 @@ repository into services, and three sources argue against it.
 ### Why now
 
 Issue **#619** has carried this question since 2026-11-21 without a decision. In the three days
-since, the question stopped being architectural: a downstream repository produced a paper's worth
-of model runs against two different store builds, because the only provenance a consumer could
-record was our library version, which is not provenance at all. The next monthly run is
+since, the question stopped being architectural: a downstream repository produced eighteen model
+runs against two different store builds, because the only provenance a consumer could record
+was our library version, which is not provenance at all. The next monthly run is
 2026-12-21. A decision taken after it is a decision taken after the same failure can recur.
 
 ---
@@ -433,7 +433,7 @@ Three further points, each held because a source says so rather than because it 
   wheel cannot retire, so the staged plan has a real unfinished middle.
 - A consumer writing its own reader duplicates a few dozen lines of request and decode code in each
   repository. This is accepted deliberately: Newman ch. 5 treats that duplication as the price of
-  not coupling across the boundary, and the register prices the alternative higher.
+  not coupling across the boundary, and our own recorded risks price the alternative higher.
 - ADR-050's reasoning is now partly superseded. It saw this cost — it records that requiring a
   consumer to install the wheel "for three strings is not acceptable" — and routed around it with a
   JSON side-channel rather than deciding. That compromise stands for existing consumers and is not
@@ -487,7 +487,7 @@ This decision is correct if, after one full release cycle:
 
 - A consumer can name the store build it read using only the served store, and at least one
   downstream repository asserts it the way views-models asserts its cell fingerprint today.
-- No new register entry describes a consumer resolving a version of ours at a moment nobody chose.
+- No new recorded risk describes a consumer resolving a version of ours at a moment nobody chose.
 - The pipeline, not a person, is what reports a deploy-tag gap.
 
 It should be reconsidered if:
@@ -532,8 +532,8 @@ cannot tell what produced the number they read), #638 (a merged change lands on 
 #589 (bundled region data in the wheel), #587, #586, #583 (wheel-quality defects), #577 and epic
 #576 (identity lookup), #533 and #609 (the artifact does not disclose its own editorial choices).
 The library-cost and program-cost incidents are set out in Evidence class 2 with their issues;
-those without one are held in this project's internal risk register, which is not a reference a
-reader outside this machine can follow.
+those without one are recorded internally only, which is not a reference a reader outside this
+machine can follow.
 
 **Prior decisions.** ADR-001 (ontology: sources, compilation edges, consumer nodes), ADR-011 (fail
 loud, no stale serving), ADR-021 (zarr export format), ADR-022 (tag-based deployment gate), ADR-050
