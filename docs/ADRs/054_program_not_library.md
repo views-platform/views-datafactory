@@ -284,10 +284,29 @@ Explicitly in scope:
 1. **No consumer installs anything from this repository in order to read data.** The artifact on
    the wire is the whole interface. This confirms as governance the decision the operator stated on
    2026-11-22 and extends it from *fetching* to the full data path.
-2. **The artifact must be self-describing.** A consumer must be able to determine, from the served
-   store alone, which build they are reading and which code produced it. Today `.zattrs` carries
-   `source_digest` (a content digest of the assembled grid) and `export_timestamp`; it does not
-   carry the pipeline version or the deploy tag. It must.
+2. **The artifact must be self-describing, and every field in it must resolve to one thing.** A
+   consumer must be able to determine, from the served store alone, which build they are reading,
+   which code produced it, which upstream data went into it, and which selection choices shaped the
+   numbers. Today `.zattrs` carries `source_digest` (a content digest of the assembled grid) and
+   `export_timestamp`; it carries neither the pipeline version and deploy tag, nor the upstream
+   source versions, nor the selection choices. It must carry all three.
+
+   **The admission test, and it is restrictive on purpose.** A field is published only if its value
+   names one source, one operation or one choice, unambiguously and for good. A field that looks
+   like provenance without being provenance is worse than no field at all, because a consumer will
+   cite it. Publishing too little is the lesser error. Two consequences follow, and both cut against
+   the obvious design:
+
+   - **Publish the selection choices, not the profile name.** A viewpoint profile is registered in
+     code, so what its name means changes whenever that code changes: the name resolves to one set
+     of choices only in combination with the commit. The values carry no such ambiguity, so publish
+     `survivorship_strategy`, `distribution_strategy`, `spatial_distribution_strategy` and
+     `filter_stale_versions` themselves.
+   - **An upstream that does not version itself cannot be given a version by us.** UCDP publishes
+     numbered annual releases, so the release number is admissible and is the field whose absence
+     let withdrawn events stay in published figures for four and a half months. ACLED does not
+     version its back catalogue, so the only honest field is when we fetched it — labelled as a
+     fetch time, never as a source version.
 3. **Anything a consumer genuinely needs that is not derivable from the artifact must be served as
    part of the artifact**, not bundled into a distribution. Region-to-cell resolution (#590) is the
    known instance.
