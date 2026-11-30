@@ -283,8 +283,10 @@ monolith is the sensible default architectural style, and names the cost to a sm
 issues, that's a lot of valuable time not being spent building your product." With one maintainer
 the tax is the whole of the maintainer.
 Ousterhout, *A Philosophy of Software Design*, ch. 9, names four distinct complexities that
-subdivision adds. Sculley et al., *Machine Learning: The High-Interest Credit Card of Technical
-Debt*, records that at most 5% of a mature machine-learning system does machine learning and that
+subdivision adds, and licenses the question at this level: "this question applies at all levels in
+a system, such as functions, methods, classes, and services". Sculley et al., *Machine Learning:
+The High-Interest Credit Card of Technical Debt*, records that at most 5% of a mature
+machine-learning system does machine learning and that
 configuration debt commonly exceeds code debt. There is one maintainer with roughly two hours a
 week for every server job in the platform. Nothing in the literature supports splitting this
 repository into services, and three sources argue against it.
@@ -565,9 +567,17 @@ Three further points, each held because a source says so rather than because it 
 - The question is settled and citable. Future sessions answer "library or service?" from this
   document instead of improvising, which is the inconsistency this ADR was asked to end.
 - The class behind the 2026-11-24 incident closes once §2 is implemented: a consumer can detect a
-  stale read from the artifact alone, with nobody watching.
-- No new failure of the version-skew family in Evidence class 2 can arise on the data path, because
-  no consumer resolves a version of ours in order to read data.
+  stale read from the artifact alone, with nobody watching. **This covers identification failures
+  and not semantic ones.** The withdrawn-UCDP-deaths incident had unchanged structure, unchanged
+  dtypes, every invariant green and wrong values; no attribute in `.zattrs` can catch that. Newman
+  separates the two and holds that "catching semantic breakages requires the use of testing" — the
+  source-parity check in #638 is that test. §2 and #638 are not alternatives.
+- No failure of the version-skew family in Evidence class 2 can arise **through the package
+  manager**, because no consumer resolves a version of ours in order to read data. The coupling
+  does not disappear; it moves to the artifact's layout, which is why §2 carries a contract version
+  and why *Validation & Monitoring* watches structural stability. What changes is the failure mode:
+  a resolved-version skew changes delivered values silently, and a layout mismatch fails on the
+  first read. That trade is the point of the decision.
 - Epic #576 gets an answer to its unstated premise. #577 asks whether identity lookup earns a tenth
   package; under this decision it does not — it earns a served file.
 
