@@ -20,6 +20,12 @@
 > its source. Where the three sources agree, the decision follows; where they do not, the
 > disagreement is recorded in *Open Questions* rather than resolved by taste.
 
+> **Every number in this document was measured on 2026-11-24 and is expected to drift.** The store
+> grows with each month of data, the feature count grows as sources are added, and the consumer
+> import counts fall as the sequence in §5 proceeds. A later reader who measures a different value
+> has not found a defect in this ADR, and the reasoning does not depend on any of these figures
+> holding. Where a number is load-bearing it is named as such at the point of use.
+
 ---
 
 ## Context
@@ -27,7 +33,8 @@
 ### What is not working
 
 This repository pays the cost of two integration models simultaneously. It runs a monthly pipeline
-on a single host and publishes a 3.1 GB zarr store over HTTP, and it also publishes a Python
+on a single host and publishes a zarr store over HTTP — 3.1 GB as measured on 2026-11-24 —
+and it also publishes a Python
 distribution to PyPI that consumers install in order to read that store. Nothing decided that both
 should exist. The read client was written as a Python function before there was a server, and when
 the server arrived the function was not removed.
@@ -185,7 +192,7 @@ on communication through common data:
 > send a multigigabyte file to a filesystem or load a few million rows into a database, then
 > this pattern is the way to go.
 
-We publish a 3.1 GB store monthly. This is the case the pattern is for.
+We publish a multi-gigabyte store monthly. This is the case the pattern is for.
 
 **The literature argues against the library half on precisely the mechanism our own records
 describe.**
@@ -389,7 +396,7 @@ Explicitly in scope:
    of the grid's seventy-nine features, so a consumer reading the store already holds them.
 
    What is still unserved is the cell list of one country. No served file holds it, and the only way
-   to obtain it is to read the 3.1 GB store and filter on `gaul0_code`. That is derivable, so this
+   to obtain it is to read the whole store and filter on `gaul0_code`. That is derivable, so this
    clause does not compel serving it — but the derivation costs a consumer the whole artifact to
    answer a question about one country, which is the shape of problem this clause exists to catch.
 4. **Consumers install nothing; the operator installs the program.** The distribution's audience is
@@ -438,7 +445,7 @@ Explicitly out of scope:
    - **It has never been tested against a redirect.** The guard named for it replaces the network
      with a fake, issues no redirect, and asserts which internal dictionary `urllib` filed the
      header in. It cannot fail for the reason it exists.
-   - **It covers the 2 KB metadata fetch and not the 3.1 GB read.** `_resolve_storage_options`
+   - **It covers the small metadata fetch and not the bulk data read.** `_resolve_storage_options`
      attaches `aiohttp.BasicAuth` through fsspec, a different library whose redirect behaviour is
      unverified here (#645). So the property is asserted on one of this repository's own two paths.
    - **The store is served over plain HTTP.** The credential crosses the network readable, so a
