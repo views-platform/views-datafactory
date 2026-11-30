@@ -393,6 +393,27 @@ Explicitly in scope:
    Note the asymmetry with the rule above. "Publishing too little is the lesser error" holds for
    provenance, where an absent field makes a consumer cite nothing. It is **reversed** for decoding
    conventions, where an absent field makes a consumer guess, and a wrong guess is silent.
+
+   **This clause sets the rule; it does not hold the list.** What the artifact contains, and what a
+   consumer may derive rather than fetch, is stated in the artifact's own served metadata —
+   `.zattrs` for the store and `index.json` for the reference set — and those files are
+   authoritative. Writing that list into this document instead would rebuild the exact problem §1
+   removes: knowledge a consumer cannot reach, in a place where going stale is invisible. An ADR is
+   a record on one laptop; the artifact is what four repositories read. So the list travels with
+   the data, and this clause governs only what has to be in it and what may not be.
+
+   Two obligations follow, and they are the ones a reviewer should check:
+
+   - **A served statement that something is derivable has to be worth what the derivation costs.**
+     `index.json` lists the cell list of one country under `derivable_without_a_file` — "not served
+     because the grid already carries it", which is true, since `gaul0_code` is one of the grid's
+     features. But the derivation is a whole-store read to answer a question about one country, and
+     the same holds for a macro-region. Declaring something derivable is a design decision, not a
+     statement of fact, and #669 reopens this one.
+   - **The metadata is generated, and the prose inside it is not.** `export_reference_data.py`
+     writes `index.json` from the data, but its explanatory strings — what the country coding does,
+     what is derivable — are literals in the generator. They are the only part of a generated file
+     that nothing checks, and four of them were published wrong once already (#667).
 3. **Anything a consumer genuinely needs that is not derivable from the artifact must be served as
    part of the artifact**, not bundled into a distribution.
 
