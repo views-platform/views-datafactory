@@ -157,19 +157,33 @@ under *References*.
 
 **We already have a name.** Hohpe & Woolf, *Enterprise Integration Patterns*, ch. 2, sets out four
 integration styles: File Transfer, Shared Database, Remote Procedure Invocation, and Messaging.
-Publishing a file that consumers read is **File Transfer**. Their verdict on it:
+Publishing a file that consumers read is **File Transfer**. Fowler, who wrote that pattern inside
+their book, states its advantage and its first cost:
 
-> File Transfer achieves the strongest decoupling of any integration style — applications need no
-> knowledge of each other's internals and the files become each application's interface — but at
-> the cost of timeliness and consistency.
+> The great advantage of files is that integrators need no knowledge of the internals of an
+> application. […] The files effectively become the interface of each application.
 
-Every program-half cost in Evidence class 2 is a timeliness or consistency cost. They are the
-documented price of the style, not evidence that the style was wrong.
+> One of the most obvious issues with File Transfer is that updates tend to occur infrequently, as
+> a result systems can get out of synchronization.
+
+The style is the first of the four and the least sophisticated, not the best: the chapter is
+ordered by increasing sophistication, and says of Messaging that it leaves applications "much more
+decoupled from each other than in Remote Procedure Invocation and File Transfer".
+
+Two of the four program-half costs in Evidence class 2 are deployment faults rather than costs of
+the style, and the style does not excuse them: the five-day tag drift, and #638. The parity gap is
+the style's documented cost, under the name the chapter gives it. File Transfer "may not enforce
+data format sufficiently", so nobody is ever made to agree what a field means, and the chapter says
+such problems are left "to fester until they are difficult to solve with transforms" — this is
+**semantic dissonance**, and it is what ran for four and a half months. Clause 2's self-description
+is not a style cost at all; it is an addition File Transfer never supplies.
 
 **The style is endorsed for exactly our case.** Newman, *Building Microservices*, 2nd ed., ch. 4,
 on communication through common data:
 
-> Another major sweet spot for this pattern is in sharing large volumes of data.
+> Another major sweet spot for this pattern is in sharing large volumes of data. If you need to
+> send a multigigabyte file to a filesystem or load a few million rows into a database, then
+> this pattern is the way to go.
 
 We publish a 3.1 GB store monthly. This is the case the pattern is for.
 
@@ -226,12 +240,14 @@ Architecture*, ch. 12, opens with the definition:
 > part of a system. In Java, they are jar files. In Ruby, they are gem files. In .Net, they are
 > DLLs. […] In all languages, they are the granule of deployment.
 
-In Python that granule is the built distribution. By that definition this repository does not
-currently deploy a component at all: the host checks out source, discards the lockfile's local
-changes, and builds in place. The same chapter treats the language's own packaging and loading
-machinery as the right tool rather than something to route around — it calls the plugin-component
-architecture *"the culmination of 50 years of development in software deployment technology"*, and
-notes that what was once a herculean effort *"has become the casual default."*
+In Python that granule is the built distribution — but the same paragraph continues: *"In
+interpreted languages, they are aggregations of source files."* So by Martin's definition as
+written, the source checkout the host runs today already is a component, and this citation
+establishes only that a numbered release is *a* granule of deployment, not that a checkout is not.
+Martin's chapter is a history of linkers and loaders and its normative subject is runtime-loadable
+plugins; it makes no claim about using a language package manager to install a batch program on one
+host. **Clause 4 therefore rests on Nygard ch. 14 — one fewer hand-edited file on the host — and
+not on Martin.**
 
 Two further supports, each weaker and named as such:
 
@@ -251,12 +267,21 @@ Two further supports, each weaker and named as such:
   checkout that is rebuilt in place is not. **Caveat:** Helland writes about data, not deployment
   artifacts, so this is an analogy rather than a statement about this case.
 
-Newman's ch. 1 position that **independent deployability** is the single most important property
-also applies: a numbered artifact you install is the mechanism for it, and a source checkout is not.
+Newman's ch. 1 position on **independent deployability** does *not* support this clause, and is
+recorded here so it is not pressed into service again. His definition is the ability "to make a
+change to a microservice, deploy it, and release that change to our users, without having to deploy
+any other microservices" — a statement about not having to co-deploy other things, not about
+installing versus checking out. With one program there is nothing to be deployed independently
+*of*. Where it does apply is the library half: this repository and its four consumers must be
+releasable independently of one another, and the distribution is what prevents that.
 
-**"Something else" is not microservices.** Newman, ch. 1, holds that independent deployability is
-the only essential property of a microservice architecture, that the monolith is the sensible
-default architectural style, and that microservices are often a bad choice for small teams.
+**"Something else" is not microservices.** Newman, ch. 1, defines microservices as "independently
+releasable services that are modeled around a business domain" — two properties, of which
+independent deployability is the one he says to take away above all others. He holds that the
+monolith is the sensible default architectural style, and names the cost to a small team as the
+**microservice tax**: "if one person out of your five-person team is spending their time on these
+issues, that's a lot of valuable time not being spent building your product." With one maintainer
+the tax is the whole of the maintainer.
 Ousterhout, *A Philosophy of Software Design*, ch. 9, names four distinct complexities that
 subdivision adds. Sculley et al., *Machine Learning: The High-Interest Credit Card of Technical
 Debt*, records that at most 5% of a mature machine-learning system does machine learning and that
@@ -400,8 +425,17 @@ Being a library has twice changed the numbers we delivered. The frozen pin behin
 fatality mass by 2.9–7.3% in the forecast lane for ten weeks. The credential fix in #619 left a known-broken client in
 production consumers while the server was correct. Newman's chapter 5 explains why neither was a
 discipline failure: you cannot update all uses of a library at once, so multiple versions are
-always live, and the only remedy he offers for the case where you must update everyone at once is
-to stop using a library.
+always live.
+
+**He gives conditional permission, not a prohibition, and the condition is the load-bearing step of
+this whole decision.** His sentence continues: *"as long as you are OK with this fact, then by all
+means reuse code via libraries."* We are not OK with this fact — twice it changed delivered
+fatality figures. For the case where every use must change at once his remedy is not to stop
+reusing but to move the code behind a boundary where one deployment serves everyone: *"If you
+really do need to update that code for all users at exactly the same time, then you'll actually
+want to look at reusing code via a dedicated microservice instead."* **Clause 3 is that remedy,
+already executed** — the region files are served rather than bundled, so one publish serves every
+consumer at once.
 
 So the program half has a documented price that we can pay with machinery, and the library half has
 a documented price that we cannot pay at all with one maintainer. That is the whole derivation.
