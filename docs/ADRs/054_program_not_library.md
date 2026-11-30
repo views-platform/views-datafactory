@@ -173,9 +173,32 @@ their book, states its advantage and its first cost:
 > One of the most obvious issues with File Transfer is that updates tend to occur infrequently, as
 > a result systems can get out of synchronization.
 
-The style is the first of the four and the least sophisticated, not the best: the chapter is
-ordered by increasing sophistication, and says of Messaging that it leaves applications "much more
-decoupled from each other than in Remote Procedure Invocation and File Transfer".
+**We use the first and simplest of the four, and that is the choice rather than an accident.** The
+chapter is ordered by increasing sophistication, so File Transfer is the least sophisticated of
+them. That is its recommendation here: one maintainer, one unattended monthly run, and no part of
+it that has to be running for a consumer to read data. Each of the other three buys something and
+charges for it in attention we do not have.
+
+- **Shared Database** — consumers read our storage directly. The chapter's objection is the one we
+  would hit first: "coming up with a unified schema that can meet the needs of multiple
+  applications is a very difficult exercise, often resulting in a schema that application
+  programmers find difficult to work with", and concurrent readers and writers "can cause
+  performance bottlenecks and even deadlocks". It does have one genuine advantage over what we
+  chose, recorded in §2's reasoning: it "forces out problems in semantic dissonance" rather than
+  letting them fester, which is exactly the class that ran for four and a half months here.
+- **Remote Procedure Invocation** — a service we run, answering queries. It requires something to
+  be up when a consumer calls, which is a thing to operate rather than a file to publish, and the
+  chapter warns it "can lead to slow and unreliable systems" while leaving applications "still
+  fairly tightly coupled together". Nothing has asked to fetch the artifact in parts, which is the
+  only need that would justify it.
+- **Messaging** — buys precisely what File Transfer lacks: a consumer is *told* when new data
+  exists instead of discovering it. The chapter says it leaves applications "much more decoupled
+  from each other than in Remote Procedure Invocation and File Transfer". It costs a broker to run.
+  **This is the move up if one is ever needed**, and this clause is what such a decision would
+  amend.
+
+So the ordering is not a ranking of quality. The simplest style that answers the need is the right
+one, and the need is a monthly bulk publication that four repositories read when they choose.
 
 Two of the four program-half costs in Evidence class 2 are deployment faults rather than costs of
 the style, and the style does not excuse them: the five-day tag drift, and #638. The parity gap is
