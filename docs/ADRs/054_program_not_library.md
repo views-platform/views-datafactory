@@ -295,10 +295,7 @@ Explicitly in scope:
    release, because a deploy checks out a tag under ADR-022, so the tag the host is pinned to and
    the code that ran are the same string. `build_package_version` is the version of the installed
    wheel, which can disagree with the tag because it says what was installed rather than what was
-   checked out, and `build_tree_dirty` says whether the tree was clean. These four are this
-   repository's identity and no other's. None of them is called a pipeline version, because this
-   platform also contains views-pipeline-core and a model repository per model, and a reader would
-   fairly take that phrase to mean one of those.
+   checked out, and `build_tree_dirty` says whether the tree was clean.
 
    **The admission test, and it is restrictive on purpose.** A field is published only if its value
    names one source, one operation or one choice, unambiguously and for good. A field that looks
