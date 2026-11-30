@@ -1,7 +1,7 @@
 # ADR-054: views-datafactory is a Program that Publishes a Self-Describing Artifact, Not a Library
 
-**Status:** Proposed
-**Date:** 2026-11-24
+**Status:** Accepted
+**Date:** 2026-11-24 (drafted) · 2026-12-01 (accepted)
 **Deciders:** Simon Polichinel von der Maase
 **Applies:** ADR-001 (Ontology of the Repository), ADR-011 (Fail Loud), ADR-012 (Four-Layer Data Architecture), ADR-021 (Zarr Export Format), ADR-022 (Tag-Based Deployment Gate), ADR-050 (Consumer Contract Export)
 
@@ -71,12 +71,20 @@ Explicitly in scope:
    that file carries a content digest of the grid and the time of export, and none of those three
    things. It must carry all three.
 
-   **Which build, named exactly.** `build_commit` is the commit of *this* repository that wrote the
-   store; `build_tag` is the release tag that commit carried. In production the two describe one
-   release, because a deploy checks out a tag under ADR-022, so the tag the host is pinned to and
-   the code that ran are the same string. `build_package_version` is the version of the installed
-   wheel, which can disagree with the tag because it says what was installed rather than what was
-   checked out, and `build_tree_dirty` says whether the tree was clean.
+   **Which build, named exactly, and which field to cite.** `build_commit` is the commit of *this*
+   repository that wrote the store, and it is **the field a consumer asserts on**: a commit cannot
+   be moved or deleted, so it resolves to one thing permanently. `build_tag` is the release tag
+   that commit carried — in production the two describe one release, because a deploy checks out a
+   tag under ADR-022. `build_package_version` is the version of the installed wheel, which can
+   disagree with the tag because it says what was installed rather than what was checked out, and
+   `build_tree_dirty` reports whether the working tree was clean.
+
+   **Those last three are diagnostics for explaining a mismatch, not fields to cite**, and saying
+   so is part of the requirement rather than advice. A consumer that cites a package version as the
+   provenance of data is the eighteen-run failure in *Evidence class 1* repeated, and
+   `build_package_version` is the field most likely to invite it. `build_tree_dirty` carries a
+   second warning: it describes a git working tree on the host, and Implementation Note 4 removes
+   that checkout, so it is a field whose referent this ADR plans to delete.
 
    **The admission test, and it is restrictive on purpose.** A field is published only if its value
    names one source, one operation or one choice, unambiguously and for good. A field that looks
@@ -123,6 +131,13 @@ Explicitly in scope:
    Note the asymmetry with the rule above. "Publishing too little is the lesser error" holds for
    provenance, where an absent field makes a consumer cite nothing. It is **reversed** for decoding
    conventions, where an absent field makes a consumer guess, and a wrong guess is silent.
+
+   **What the store carries today, and what is owed.** Verified against the served store on
+   2026-11-30: the build-identity fields are present, applied by a stamp after the fact rather than
+   written by the export that produced the data. `contract_version`, the upstream source versions,
+   the four selection choices and the decoding conventions are **absent**. This clause states what
+   the artifact must carry, not what it carries; #620 inside epic #632 owes the difference, and
+   until that lands a consumer should expect only the build identity.
 
    **This clause sets the rule; it does not hold the list.** What the artifact contains, and what a
    consumer may derive rather than fetch, is stated in the artifact's own served metadata —
@@ -186,12 +201,19 @@ Explicitly out of scope:
 5. **The distribution is frozen now and deleted when one command says it is unused.** It cannot be
    deleted while consumers import `load_dataset` and while it carries reference data that is not
    yet on the wire (#590, #589). Freezing it is the decision. **Retirement has a condition rather
-   than a negotiation:** the distribution is deleted when, in every consumer repository, no import
-   of `datafactory_*` remains outside that repository's own adapter module —
+   than a negotiation:** the distribution is deleted when no import of `datafactory_*` remains in
+   any consumer repository —
 
    ```
-   grep -rn "^\s*\(from\|import\)\s*datafactory_" --include="*.py" <repo> | grep -v adapters/
+   grep -rn "^\s*\(from\|import\)\s*datafactory_" --include="*.py" <repo>
    ```
+
+   **There is no exemption for an adapter module, and that is deliberate.** A consumer's adapter
+   reads the artifact over HTTP, so it has no reason to import this package. An exemption would let
+   a consumer satisfy the condition by moving its imports into one file while every import
+   remained, and the condition would then authorise deleting a distribution still in use. This
+   condition is written to be executed without a conversation, so it has to be one that cannot pass
+   while the thing it tests is false.
 
    A condition a single command decides can be checked by one maintainer in a minute; "a plan the
    consumers agreed to" cannot be checked at all, and a boundary whose condition never fires is one
