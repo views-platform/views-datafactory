@@ -412,10 +412,13 @@ Explicitly in scope:
    cell-to-admin were never part of this gap: `gaul0_code`, `gaul1_code` and `gaul2_code` are three
    of the grid's seventy-nine features, so a consumer reading the store already holds them.
 
-   What is still unserved is the cell list of one country. No served file holds it, and the only way
-   to obtain it is to read the whole store and filter on `gaul0_code`. That is derivable, so this
-   clause does not compel serving it — but the derivation costs a consumer the whole artifact to
-   answer a question about one country, which is the shape of problem this clause exists to catch.
+   What is still unserved is the cell list of one country, and the same is true of a macro-region:
+   `macro_regions.csv` publishes which countries are in each, not which cells. No served file holds
+   either, and the only way to obtain them is to read the grid's `gaul0_code` feature and filter.
+   That is derivable, so this clause does not compel serving it — but the derivation costs a
+   consumer the whole artifact to answer a question about one country, which is the shape of
+   problem this clause exists to catch. **#669** carries the decision, with one cheap candidate
+   answer: a second column on a reference file that already lists exactly those cells.
 4. **Consumers install nothing; the operator installs the program.** The distribution's audience is
    the host that runs the pipeline, not anybody reading data. Publishing a numbered release is
    therefore a **deployment mechanism** and not a consumer offer, and the target state is that
@@ -734,7 +737,8 @@ It should be reconsidered if:
 
 **This repository.** Issues #619 (the open decision this answers), #620 and epic #632 (a consumer
 cannot tell what produced the number they read), #638 (a merged change lands on no run), #590 and
-#589 (bundled region data in the wheel), #587, #586, #583 (wheel-quality defects), #577 and epic
+#589 and #669 (region data a consumer cannot get without the wheel or the whole store), #587,
+#586, #583 (wheel-quality defects), #577 and epic
 #576 (identity lookup), #533 and #609 (the artifact does not disclose its own editorial choices).
 The library-cost and program-cost incidents are set out in Evidence class 2 with their issues;
 those without one are recorded internally only, which is not a reference a reader outside this
