@@ -103,8 +103,19 @@ producer.
 
 From a laptop with no views-datafactory installed:
 
-- fetch `reference/gaul0_countries.csv` over HTTP and find the row for 223;
-- fetch `grid.zarr/.zattrs` and read `build_tag`.
+```bash
+curl -s -n http://204.168.219.108/reference/gaul0_countries.csv | grep -E '^223,'
+curl -s -n http://204.168.219.108/grid.zarr/.zattrs | python3 -m json.tool | grep build_
+```
 
-If both work, a consumer needs no package. That is the whole point of the
-release, and it is the only step that proves it.
+The first must print `223,Afghanistan,AFG`. The second must print a
+`build_tag`.
+
+`-n` is not optional. Caddy requires HTTP basic authentication, so a fetch
+without a credential returns 401 with an empty body — which looks exactly
+like a missing file. `-n` makes curl read the credential from `~/.netrc`;
+`-u` works too. A consumer needs no Python package, but it does need that
+credential, and it must be told so.
+
+If both commands work, a consumer needs no package. That is the whole point
+of the release, and it is the only step that proves it.
