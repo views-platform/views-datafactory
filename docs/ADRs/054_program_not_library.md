@@ -34,8 +34,8 @@
 
 This repository pays the cost of two integration models simultaneously. It runs a monthly pipeline
 on a single host and publishes a zarr store over HTTP — 3.1 GB as measured on 2026-11-24 — and it
-also publishes a Python distribution to PyPI that consumers install in order to read that store. Nothing decided that both
-should exist. The read client was written as a Python function before there was a server, and when
+also publishes a Python distribution to PyPI that consumers install in order to read that store.
+Nothing decided that both should exist. The read client was written as a Python function before there was a server, and when
 the server arrived the function was not removed.
 
 The cost is not theoretical and it is not evenly distributed between the two halves. It is recorded
