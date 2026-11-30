@@ -359,7 +359,7 @@ sudo -u views-deploy bash -c 'cat ~/views-datafactory/logs/pipeline_failure.json
 sudo -u views-deploy bash -c 'du -sh ~/views-datafactory/data/raw/*/'
 
 # Zarr metadata (from laptop)
-curl -s http://204.168.219.108/grid.zarr/.zattrs | python3 -m json.tool
+curl -s -n http://204.168.219.108/grid.zarr/.zattrs | python3 -m json.tool
 ```
 
 ## Troubleshooting
