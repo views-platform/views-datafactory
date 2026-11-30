@@ -371,11 +371,21 @@ Explicitly in scope:
 
 Explicitly out of scope:
 
-5. **This is not a decision to delete the distribution, and retirement is planned with the
-   consumers rather than announced to them.** It cannot be deleted while consumers import
-   `load_dataset` and while the distribution carries reference data that is not yet on the wire
-   (#590, #589). Freezing it is the decision; retiring it is a later one, conditional on §3 and on
-   the consumers having a plan they agreed to.
+5. **The distribution is frozen now and deleted when one command says it is unused.** It cannot be
+   deleted while consumers import `load_dataset` and while it carries reference data that is not
+   yet on the wire (#590, #589). Freezing it is the decision. **Retirement has a condition rather
+   than a negotiation:** the distribution is deleted when, in every consumer repository, no import
+   of `datafactory_*` remains outside that repository's own adapter module —
+
+   ```
+   grep -rn "^\s*\(from\|import\)\s*datafactory_" --include="*.py" <repo> | grep -v adapters/
+   ```
+
+   A condition a single command decides can be checked by one maintainer in a minute; "a plan the
+   consumers agreed to" cannot be checked at all, and a boundary whose condition never fires is one
+   that quietly decays (Martin ch. 24, on the partial boundary that was never completed). Nobody is
+   broken before they have a way off; #644 coordinates that, and the condition above is what closes
+   it.
 
    Four repositories depend on this one, established by grep over each sibling checkout for
    `^\s*(from|import)\s+datafactory_` and for declared dependencies; the twelve others that merely
@@ -389,13 +399,33 @@ Explicitly out of scope:
    import only `DEFAULT_REMOTE`** — a frozen dataclass of three strings and two URL properties,
    holding no credentials and no logic — so the platform's largest coupling to this distribution is
    a URL, and across all four repositories only five sites use anything a library is needed for.
-   And the one piece that must be solved before anything retires is credential handling:
+   The second finding is about credential handling, and it is weaker than it was recorded as being.
    `get_last_valid_month_id` resolves `~/.netrc` and attaches the header with
-   `add_unredirected_header` rather than `add_header`, so a redirect cannot forward the credential
-   to another host (#388). A clean break makes every consumer reimplement that property
-   independently, and the one that gets it wrong will not fail loudly. Whether the answer is a thin
-   separately-versioned client or a published recipe plus a conformance test is put to the
-   consumers, not decided here.
+   `add_unredirected_header` rather than `add_header`, which is *written* so that a redirect cannot
+   forward the credential to another host (#388). Three things qualify that:
+
+   - **It has never been tested against a redirect.** The guard named for it replaces the network
+     with a fake, issues no redirect, and asserts which internal dictionary `urllib` filed the
+     header in. It cannot fail for the reason it exists.
+   - **It covers the 2 KB metadata fetch and not the 3.1 GB read.** `_resolve_storage_options`
+     attaches `aiohttp.BasicAuth` through fsspec, a different library whose redirect behaviour is
+     unverified here (#645). So the property is asserted on one of this repository's own two paths.
+   - **The store is served over plain HTTP.** The credential crosses the network readable, so a
+     redirect is not required to obtain it.
+
+   **So this is not a reason to keep a library, and the question the earlier draft deferred is
+   closed in both directions.** Not a thin separately-versioned client: it would hand four
+   repositories a version to resolve, which is the cost this whole decision exists to remove. Not a
+   conformance suite shipped from here either, for the same reason under a different name — a test
+   suite four repositories resolve is a shared versioned component, and tests are meant to depend
+   on the system rather than the system on them (Martin ch. 28). What is published instead is the
+   interpretation of the fields, which is §2.
+
+   The ranking this follows is Ousterhout's, ch. 10: defining an error out of existence is the
+   first-best remedy and hiding it inside a module is the second. A client library is the second.
+   **Whether the store can be served without a credential at all is not decided here** — it touches
+   data-sharing terms and parties outside this project, so it is the operator's decision and is
+   recorded in *Open Questions*.
 6. **This is not a decision to become microservices.** No service decomposition, no second repo, no
    per-feature endpoint, no RPC. One program, one artifact, one unattended monthly run. The
    literature in Evidence class 3 argues against the alternative on three independent grounds.
@@ -602,6 +632,13 @@ It should be reconsidered if:
   public index is also a public offer, which is the mechanism that produced the consumer version
   skew in Evidence class 2. A private index, or an attached release asset, gives the same numbered
   immutable artifact without the offer. Not decided here.
+- **Can the store be served without a credential, or over HTTPS?** This is the operator's
+  decision, not an engineering one: it touches data-sharing terms and parties outside this project.
+  It is recorded here because it is the first-best remedy for the hazard §5 discusses, and because
+  it would delete the credential handling in `get_last_valid_month_id` and
+  `_resolve_storage_options` outright rather than relocating it. The server offers plain HTTP only
+  today. HTTPS has one obstacle and it is a DNS name, not code: Caddy obtains and renews
+  certificates by itself, but not for a bare IP address.
 - **The one disagreement between the sources, recorded as the preamble requires.** Hohpe & Woolf
   score File Transfer well: integrators need no knowledge of an application's internals. Newman
   scores the same arrangement badly — he classes a shared filesystem as *common coupling* and calls
@@ -646,6 +683,9 @@ loud, no stale serving), ADR-021 (zarr export format), ADR-022 (tag-based deploy
   outlives code), ch. 5 "Replication" (the consistency anomalies conflated as eventual
   consistency).
 - Ousterhout, *A Philosophy of Software Design* (2018), ch. 9 "Better Together or Better Apart?".
+  Also ch. 10 "Define Errors Out of Existence", which ranks eliminating a hazard above masking it
+  inside a module, and ch. 4 "Modules Should Be Deep", whose Red Flag for a shallow module is a
+  worked example of a method that wraps one line.
 - Sculley et al., *Machine Learning: The High-Interest Credit Card of Technical Debt* (2014) — glue
   code, data dependencies, configuration debt.
 - Gebru et al., *Datasheets for Datasets* (2021) — the form a self-describing dataset takes.
@@ -654,8 +694,10 @@ loud, no stale serving), ADR-021 (zarr export format), ADR-022 (tag-based deploy
   catastrophic interface.
 - Martin, *Clean Architecture* (2017), ch. 12 "Components" — components are the units of deployment.
   Also ch. 13 "Component Cohesion" for the Reuse/Release Equivalence Principle, ch. 14 "Component
-  Coupling", ch. 17 "Boundaries: Drawing Lines", ch. 27 "Services: Great and Small", ch. 30 "The
-  Database Is a Detail".
+  Coupling", ch. 17 "Boundaries: Drawing Lines", ch. 24 "Partial Boundaries" (a boundary whose
+  condition never fires decays), ch. 27 "Services: Great and Small" (the Decoupling Fallacy),
+  ch. 28 "The Test Boundary" (nothing in the system depends on the tests), ch. 30 "The Database Is
+  a Detail".
 - Helland, "Immutability Changes Everything" (2016) — coordination is the expensive resource;
   immutability recurs at every layer.
 
