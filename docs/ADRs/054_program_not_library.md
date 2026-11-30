@@ -741,8 +741,8 @@ loud, no stale serving), ADR-021 (zarr export format), ADR-022 (tag-based deploy
 - Nygard, *Release It!* (2007), ch. 17 "Transparency" — a system without transparency cannot survive
   in production. Also ch. 14 "Administration" on hand-edited environment configuration as a
   catastrophic interface.
-- Martin, *Clean Architecture* (2017), ch. 13 "Component Cohesion" for the Reuse/Release Equivalence Principle, ch. 14 "Component
-  Coupling", ch. 17 "Boundaries: Drawing Lines", ch. 24 "Partial Boundaries" (a boundary whose
+- Martin, *Clean Architecture* (2017), ch. 13 "Component Cohesion" for the Reuse/Release
+  Equivalence Principle, ch. 14 "Component Coupling", ch. 17 "Boundaries: Drawing Lines", ch. 24 "Partial Boundaries" (a boundary whose
   condition never fires decays), ch. 27 "Services: Great and Small" (the Decoupling Fallacy),
   ch. 28 "The Test Boundary" (nothing in the system depends on the tests), ch. 30 "The Database Is
   a Detail".
