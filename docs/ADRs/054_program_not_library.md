@@ -240,39 +240,33 @@ makes the difference survivable. Gebru et al., *Datasheets for Datasets*, gives 
 ships documentation of its motivation, composition, collection, preprocessing, uses, distribution
 and maintenance.
 
-**The deployable unit is a numbered component, and the host should install one.** Martin, *Clean
-Architecture*, ch. 12, opens with the definition:
+**The host should install a numbered version rather than build from a checkout, and the whole
+argument is one hand-edited file.** Nygard carries it; the two supports after him are weaker and
+named as such.
 
-> Components are the units of deployment. They are the smallest entities that can be deployed as
-> part of a system. In Java, they are jar files. In Ruby, they are gem files. In .Net, they are
-> DLLs. […] In all languages, they are the granule of deployment.
-
-In Python that granule is the built distribution — but the same paragraph continues: *"In
-interpreted languages, they are aggregations of source files."* So by Martin's definition as
-written, the source checkout the host runs today already is a component, and this citation
-establishes only that a numbered release is *a* granule of deployment, not that a checkout is not.
-Martin's chapter is a history of linkers and loaders and its normative subject is runtime-loadable
-plugins; it makes no claim about using a language package manager to install a batch program on one
-host. **Clause 4 therefore rests on Nygard ch. 14 — one fewer hand-edited file on the host — and
-not on Martin.**
-
-Two further supports, each weaker and named as such:
-
-- Martin, ch. 13, the Reuse/Release Equivalence Principle: components *"cannot, and will not"* be
-  used *"unless those components are tracked through a release process and are given release
-  numbers"*, because users *"need to know when new releases are coming, and which changes those new
-  releases will bring."* **Caveat:** REP argues from *reuse*, and installing on one host we control
-  is not reuse. It supports numbered releases, not specifically this deployment model.
 - Nygard, *Release It!*, ch. 14, on administration, warns that configuration mixing
   environment-specific properties with application plumbing *"create[s] a catastrophic interface"*
   where administrators must hand-edit files. The tag file on the host is exactly an
   environment-specific property, hand-edited, and it is the single point where the five-day version
   drift and #638 both originated. Installing a numbered version removes it, because the installed
   version is the pinned version.
+
+- Martin, ch. 13, the Reuse/Release Equivalence Principle: components *"cannot, and will not"* be
+  used *"unless those components are tracked through a release process and are given release
+  numbers"*, because users *"need to know when new releases are coming, and which changes those new
+  releases will bring."* **Caveat:** REP argues from *reuse*, and installing on one host we control
+  is not reuse. It supports numbered releases, not specifically this deployment model.
 - Helland, *Immutability Changes Everything*, argues that coordination is now the expensive resource
   and that immutability recurs at every layer of the stack. A published release is immutable; a
   checkout that is rebuilt in place is not. **Caveat:** Helland writes about data, not deployment
   artifacts, so this is an analogy rather than a statement about this case.
+
+Not Martin's ch. 12, which an earlier draft cited here. The note is kept so it is not reached for
+again: he defines a component as "the granule of deployment" and names jar, gem and DLL files, but
+the same paragraph adds *"In interpreted languages, they are aggregations of source files"*, so a
+Python source tree already is a component by that definition. His chapter is a history of linkers
+and loaders whose subject is plugins that a running program loads, and it does not reach the
+question of how a batch program gets onto a host.
 
 Newman's ch. 1 position on **independent deployability** does *not* support this clause, and is
 recorded here so it is not pressed into service again. His definition is the ability "to make a
@@ -747,8 +741,7 @@ loud, no stale serving), ADR-021 (zarr export format), ADR-022 (tag-based deploy
 - Nygard, *Release It!* (2007), ch. 17 "Transparency" — a system without transparency cannot survive
   in production. Also ch. 14 "Administration" on hand-edited environment configuration as a
   catastrophic interface.
-- Martin, *Clean Architecture* (2017), ch. 12 "Components" — components are the units of deployment.
-  Also ch. 13 "Component Cohesion" for the Reuse/Release Equivalence Principle, ch. 14 "Component
+- Martin, *Clean Architecture* (2017), ch. 13 "Component Cohesion" for the Reuse/Release Equivalence Principle, ch. 14 "Component
   Coupling", ch. 17 "Boundaries: Drawing Lines", ch. 24 "Partial Boundaries" (a boundary whose
   condition never fires decays), ch. 27 "Services: Great and Small" (the Decoupling Fallacy),
   ch. 28 "The Test Boundary" (nothing in the system depends on the tests), ch. 30 "The Database Is
