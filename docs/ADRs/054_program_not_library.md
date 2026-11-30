@@ -743,9 +743,9 @@ loud, no stale serving), ADR-021 (zarr export format), ADR-022 (tag-based deploy
   catastrophic interface.
 - Martin, *Clean Architecture* (2017), ch. 13 "Component Cohesion" for the Reuse/Release
   Equivalence Principle, ch. 14 "Component Coupling", ch. 17 "Boundaries: Drawing Lines",
-  ch. 24 "Partial Boundaries" (a boundary whose condition never fires decays), ch. 27 "Services: Great and Small" (the Decoupling Fallacy),
-  ch. 28 "The Test Boundary" (nothing in the system depends on the tests), ch. 30 "The Database Is
-  a Detail".
+  ch. 24 "Partial Boundaries" (a boundary whose condition never fires decays), ch. 27
+  "Services: Great and Small" (the Decoupling Fallacy), ch. 28 "The Test Boundary" (nothing in
+  the system depends on the tests), ch. 30 "The Database Is a Detail".
 - Helland, "Immutability Changes Everything" (2016) — coordination is the expensive resource;
   immutability recurs at every layer.
 
