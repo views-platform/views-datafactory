@@ -10,6 +10,7 @@ Total runtime: ~10 seconds (vs 103 minutes on authentic data).
 
 from __future__ import annotations
 
+import functools
 import importlib
 import importlib.util
 import json
@@ -29,6 +30,39 @@ _mod = importlib.util.module_from_spec(_spec)  # type: ignore[arg-type]
 _spec.loader.exec_module(_mod)  # type: ignore[union-attr]
 
 generate = _mod.generate
+
+_REPO = Path(__file__).resolve().parent.parent
+
+
+@functools.cache
+def _export():
+    """The export script as a module, loaded on first use.
+
+    Loaded lazily and by this file's own path: an import error in the
+    script then fails the tests that need it, not the collection of the
+    whole suite, and the load does not depend on the working directory.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "export_zarr", _REPO / "scripts" / "export_zarr.py",
+    )
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+#: The root attributes the store carried when the declared list was
+#: introduced (#675). Consumers read these by name, so the epic's rule is
+#: additions only: a name leaves this set only as a deliberate, announced
+#: breaking change, never as a side effect of an edit to the export.
+PUBLISHED_AT_675 = frozenset({
+    "title", "crs", "resolution_degrees", "source", "n_features",
+    "feature_order", "source_digest", "export_timestamp",
+    "build_tag", "build_commit", "build_tree_dirty",
+    "build_package_version", "build_identity_source",
+    "build_identity_resolved_at", "build_identity_detail",
+    "first_valid_month_ids", "last_valid_month_ids", "source_features",
+    "feature_agg_types", "last_valid_month_id", "last_valid_date",
+})
 ROW_A, COL_A = _mod.ROW_A, _mod.COL_A
 ROW_B, COL_B = _mod.ROW_B, _mod.COL_B
 PGID_A, PGID_B = _mod.PGID_A, _mod.PGID_B
@@ -225,6 +259,249 @@ class TestZarrExport:
 
     def test_sentinel_cleared(self, pipeline: dict) -> None:
         assert not (pipeline["assembled"] / ".exports_required").exists()
+
+    # ── #675: what the store says about itself ─────────────
+    #
+    # The root attributes are the interface a consumer has once nothing
+    # is installed (ADR-054 §2). These read the store written by the real
+    # export, and they read it through `.zmetadata` — the combined copy
+    # `xr.open_zarr` opens. An attribute that reaches `.zattrs` alone is
+    # seen by code that fetches that file directly and by nothing that
+    # uses the standard library, which is how the build identity stamped
+    # on 2026-11-30 came to be invisible to ordinary readers.
+
+    @staticmethod
+    def _store(pipeline: dict) -> Path:
+        return pipeline["assembled"] / "grid.zarr"
+
+    def _direct_attrs(self, pipeline: dict) -> dict:
+        return json.loads((self._store(pipeline) / ".zattrs").read_text())
+
+    def _consolidated(self, pipeline: dict) -> dict:
+        return json.loads(
+            (self._store(pipeline) / ".zmetadata").read_text()
+        )["metadata"]
+
+    def test_export_writes_exactly_the_declared_attributes(
+        self, pipeline: dict,
+    ) -> None:
+        # The synthetic pipeline has ACLED coverage bounds, an aggregation
+        # sidecar and UCDP data, so every conditional attribute applies
+        # and the published set is the whole declared set: none missing,
+        # none extra. The case where none applies is the bare export
+        # below.
+        export = _export()
+        declared = export.REQUIRED_ATTRS | export.CONDITIONAL_ATTRS
+        assert set(self._consolidated(pipeline)[".zattrs"]) == declared
+
+    def test_no_published_attribute_has_been_removed_or_renamed(
+        self, pipeline: dict,
+    ) -> None:
+        published = set(self._consolidated(pipeline)[".zattrs"])
+        assert published >= PUBLISHED_AT_675, (
+            f"no longer published: {sorted(PUBLISHED_AT_675 - published)}"
+        )
+
+    def test_consolidated_metadata_agrees_with_the_store(
+        self, pipeline: dict,
+    ) -> None:
+        # Every metadata file on disk, root and per array, against its
+        # copy in .zmetadata — in both directions. A key written to any
+        # of them after consolidation is one ordinary readers never see.
+        store = self._store(pipeline)
+        consolidated = self._consolidated(pipeline)
+        on_disk = {
+            str(path.relative_to(store)): json.loads(path.read_text())
+            for name in (".zattrs", ".zarray", ".zgroup")
+            for path in store.rglob(name)
+        }
+        assert on_disk == consolidated
+
+    def test_a_consumer_opening_the_store_sees_every_attribute(
+        self, pipeline: dict,
+    ) -> None:
+        import xarray as xr
+
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
+        try:
+            assert set(ds.attrs) == set(self._direct_attrs(pipeline))
+        finally:
+            ds.close()
+
+    def test_export_writes_exactly_the_declared_arrays(
+        self, pipeline: dict,
+    ) -> None:
+        import xarray as xr
+
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
+        try:
+            assert set(ds.coords) == _export().PUBLISHED_COORDS
+            # One data variable per feature, and nothing else: an array
+            # that feature_order does not name is published all the same.
+            # Compared as sets — the store lists arrays alphabetically,
+            # which is why feature_order exists at all.
+            assert set(ds.data_vars) == set(ds.attrs["feature_order"])
+            assert len(ds.data_vars) == ds.attrs["n_features"]
+            # And feature_order itself, in order: a reader pairs it
+            # position by position with feature_agg_types.
+            assert ds.attrs["feature_order"] == json.loads(
+                (pipeline["assembled"] / "feature_names.json").read_text()
+            )
+        finally:
+            ds.close()
+
+    def test_coordinates_carry_the_values_assembly_wrote(
+        self, pipeline: dict,
+    ) -> None:
+        # Names alone are not enough: a reader that selects a cell or a
+        # month by label depends on the values, and the older tests above
+        # index the store by position.
+        import xarray as xr
+
+        from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
+
+        assembled = pipeline["assembled"]
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
+        try:
+            cfg = DEFAULT_GRID_CONFIG
+            np.testing.assert_array_equal(
+                ds["pgid"].values, np.load(assembled / "pgids.npy"),
+            )
+            # To the day: a label moved inside its month still decodes to
+            # the right month and would pass a month-level comparison.
+            np.testing.assert_array_equal(
+                ds["time"].values.astype("datetime64[D]"),
+                np.load(assembled / "time_steps.npy").astype("datetime64[D]"),
+            )
+            np.testing.assert_allclose(
+                ds["lat"].values,
+                cfg.south + cfg.resolution / 2
+                + cfg.resolution * np.arange(cfg.nrow),
+            )
+            np.testing.assert_allclose(
+                ds["lon"].values,
+                cfg.west + cfg.resolution / 2
+                + cfg.resolution * np.arange(cfg.ncol),
+            )
+            # And the label a consumer would use reaches the planted cell.
+            cell = ds["ged_sb_best"].where(ds["pgid"] == PGID_A, drop=True)
+            assert float(cell.isel(time=0).squeeze()) == 7.0
+        finally:
+            ds.close()
+
+    def test_last_valid_month_id_is_the_last_month_holding_ucdp_data(
+        self, pipeline: dict,
+    ) -> None:
+        # Two consumer repositories read this attribute by name. Derived
+        # here from the assembled grid, independently of the export.
+        assembled = pipeline["assembled"]
+        grid = np.load(assembled / "grid.npy", mmap_mode="r")
+        names = json.loads((assembled / "feature_names.json").read_text())
+        ucdp = [i for i, n in enumerate(names) if n.startswith("ged_")]
+        last = int(np.where(grid[..., ucdp].sum(axis=(1, 2, 3)) > 0)[0][-1])
+        month = np.load(assembled / "time_steps.npy")[last].astype("datetime64[M]")
+        year, month_of_year = (int(x) for x in str(month).split("-"))
+
+        attrs = self._consolidated(pipeline)[".zattrs"]
+        assert attrs["last_valid_month_id"] == (year - 1980) * 12 + month_of_year
+        assert attrs["last_valid_date"] == str(month)
+
+    @staticmethod
+    def _bare_assembled(pipeline: dict, target: Path) -> Path:
+        """An assembled directory with nothing optional in it.
+
+        The same shape and coordinates as the pipeline's, an all-zero grid
+        so no UCDP feature holds data, and no provenance or aggregation
+        sidecar. Each test adds only what it is about.
+        """
+        target.mkdir()
+        assembled = pipeline["assembled"]
+        np.save(
+            target / "grid.npy", np.zeros_like(np.load(assembled / "grid.npy")),
+        )
+        for name in ("pgids.npy", "time_steps.npy", "feature_names.json"):
+            (target / name).write_bytes((assembled / name).read_bytes())
+        return target
+
+    @staticmethod
+    def _run_export(directory: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "scripts/export_zarr.py", "--input", str(directory)],
+            capture_output=True, text=True, timeout=60, cwd=_REPO,
+        )
+
+    def test_an_export_with_nothing_optional_writes_only_the_required_set(
+        self, pipeline: dict, tmp_path: Path,
+    ) -> None:
+        # The other half of the classification. With no provenance, no
+        # aggregation sidecar and no UCDP data, every conditional attribute
+        # has nothing to describe, so the export must still succeed and
+        # must write the required set and nothing more. This is what pins
+        # which set each key belongs to: a conditional key moved into
+        # REQUIRED_ATTRS fails here.
+        bare = self._bare_assembled(pipeline, tmp_path / "bare")
+        result = self._run_export(bare)
+        assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+        written = json.loads(
+            (bare / "grid.zarr" / ".zmetadata").read_text()
+        )["metadata"][".zattrs"]
+        assert set(written) == _export().REQUIRED_ATTRS
+
+    def test_a_stale_aggregation_sidecar_is_not_published(
+        self, pipeline: dict, tmp_path: Path,
+    ) -> None:
+        # A sidecar whose length does not match the grid describes some
+        # other grid. It is left out, never published against this one.
+        bare = self._bare_assembled(pipeline, tmp_path / "bare")
+        (bare / "feature_agg_types.json").write_text(json.dumps(["extensive"]))
+        result = self._run_export(bare)
+        assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+        written = json.loads(
+            (bare / "grid.zarr" / ".zmetadata").read_text()
+        )["metadata"][".zattrs"]
+        assert "feature_agg_types" not in written
+
+    def test_the_export_refuses_an_undeclared_source_before_reading_the_grid(
+        self, pipeline: dict, tmp_path: Path,
+    ) -> None:
+        # The real script, driven into its refusal. Without this, the call
+        # in main() could be deleted and only the function's unit tests
+        # would remain — which do not run the export at all.
+        bare = self._bare_assembled(pipeline, tmp_path / "bare")
+        (bare / "provenance.json").write_text(
+            json.dumps({"first_valid_wdi_month_id": 361})
+        )
+        result = self._run_export(bare)
+        assert result.returncode == 1
+        assert "ABORT:" in result.stdout
+        assert "first_valid_wdi_month_id" in result.stdout
+        assert not (bare / "grid.zarr").exists()
+        # Refused before the grid was loaded, not after the scan: on the
+        # production grid that is the first second against the third hour.
+        assert "Grid: [T=" not in result.stdout
+
+    def test_the_export_refuses_an_undeclared_attribute_built_late(
+        self, pipeline: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # No input makes the real export build an undeclared root key, so
+        # the one way to drive main() into that refusal is from inside:
+        # have the last contributor to the attributes return one. The key
+        # arrives after the build identity and with the conditional
+        # attributes, so this fails both if the check is removed from
+        # main() and if it is moved above the place they are added.
+        bare = self._bare_assembled(pipeline, tmp_path / "bare")
+        (bare / "provenance.json").write_text("{}")
+        export = _export()
+        monkeypatch.setattr(
+            export, "_attrs_from_provenance", lambda prov: {"profile_name": "x"},
+        )
+        monkeypatch.setattr(
+            sys, "argv",
+            ["export_zarr.py", "--input", str(bare), "--force-no-lock"],
+        )
+        monkeypatch.chdir(_REPO)
+        assert export.main() == 1
+        assert not (bare / "grid.zarr").exists()
 
     # ── #501: the export's phase breakdown ─────────────────
 

@@ -414,3 +414,169 @@ class TestCoverageBoundsArePublished:
         from export_zarr import _attrs_from_provenance
 
         assert _attrs_from_provenance({}) == {}
+
+
+class TestPublishedAttributesAreDeclared:
+    """#675: the export refuses an attribute set that departs from the
+    declared one, so a field cannot be published by accident."""
+
+    @staticmethod
+    def _export():
+        # Loaded by this file's own path, not through sys.path: the result
+        # must not depend on the directory pytest was started from, and it
+        # must be this checkout's script that is under test.
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "export_zarr",
+            Path(__file__).resolve().parent.parent / "scripts" / "export_zarr.py",
+        )
+        module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+        spec.loader.exec_module(module)  # type: ignore[union-attr]
+        return module
+
+    def _required(self) -> dict:
+        return dict.fromkeys(self._export().REQUIRED_ATTRS, "x")
+
+    def test_the_required_set_alone_is_accepted(self) -> None:
+        self._export().check_published_attrs(self._required())
+
+    def test_every_conditional_attribute_is_accepted(self) -> None:
+        export = self._export()
+        attrs = self._required() | dict.fromkeys(export.CONDITIONAL_ATTRS, "x")
+        export.check_published_attrs(attrs)
+
+    def test_an_undeclared_attribute_is_refused_by_name(self) -> None:
+        # The wording is matched as well as the name: a message that called
+        # this key "missing" would send the reader the wrong way.
+        attrs = self._required() | {"profile_name": "kgi_kti_activity"}
+        with pytest.raises(
+            ValueError, match=r"undeclared attribute\(s\) \['profile_name'\]",
+        ):
+            self._export().check_published_attrs(attrs)
+
+    @pytest.mark.parametrize("dropped", ["source_digest", "build_commit"])
+    def test_a_missing_required_attribute_is_refused_by_name(
+        self, dropped: str,
+    ) -> None:
+        attrs = self._required()
+        del attrs[dropped]
+        with pytest.raises(
+            ValueError,
+            match=rf"missing required attribute\(s\) \['{dropped}'\]",
+        ):
+            self._export().check_published_attrs(attrs)
+
+    def test_a_rename_reports_the_lost_name_as_well_as_the_new_one(self) -> None:
+        # One undeclared key and one missing key at once is what a rename
+        # looks like. Reporting only the new name would send the reader to
+        # declare it while the name consumers read stayed lost.
+        attrs = self._required()
+        attrs["grid_digest"] = attrs.pop("source_digest")
+        with pytest.raises(ValueError) as refused:
+            self._export().check_published_attrs(attrs)
+        assert "grid_digest" in str(refused.value)
+        assert "source_digest" in str(refused.value)
+
+    def test_a_conditional_attribute_written_as_null_is_refused(self) -> None:
+        attrs = self._required() | {"feature_agg_types": None}
+        with pytest.raises(ValueError, match="feature_agg_types"):
+            self._export().check_published_attrs(attrs)
+
+    @pytest.mark.parametrize(
+        "key", ["first_valid_month_ids", "last_valid_month_ids", "source_features"],
+    )
+    def test_a_null_entry_inside_a_per_source_dictionary_is_refused(
+        self, key: str,
+    ) -> None:
+        # One level down is published all the same, and the reader in this
+        # repository calls list() on each source_features entry.
+        attrs = self._required() | {key: {"acled": None}}
+        with pytest.raises(ValueError, match=key):
+            self._export().check_published_attrs(attrs)
+
+    def test_a_required_attribute_may_be_null(self) -> None:
+        # build_tag is null on any checkout that is not exactly a tag.
+        attrs = self._required() | {"build_tag": None}
+        self._export().check_published_attrs(attrs)
+
+    def test_no_attribute_is_both_required_and_conditional(self) -> None:
+        export = self._export()
+        assert not (export.REQUIRED_ATTRS & export.CONDITIONAL_ATTRS)
+
+
+class TestPerSourceAttributesAreDeclared:
+    """#675: three published attributes are dictionaries keyed per source,
+    filled from assembly provenance by the shape of the key. A nested name
+    is published exactly as a top-level one is, so it is declared too."""
+
+    _export = staticmethod(TestPublishedAttributesAreDeclared._export)
+
+    def test_every_declared_source_is_published(self) -> None:
+        export = self._export()
+        prov = {"sources": {}}
+        for src in export.ASSEMBLED_SOURCES:
+            prov[f"first_valid_{src}_month_id"] = 100
+            prov[f"last_valid_{src}_month_id"] = 200
+            prov["sources"][f"{src}_features"] = [f"{src}_x"]
+        attrs = export._attrs_from_provenance(prov)
+        n = len(export.ASSEMBLED_SOURCES)
+        assert len(attrs["first_valid_month_ids"]) == n
+        assert len(attrs["last_valid_month_ids"]) == n
+        assert len(attrs["source_features"]) == n
+
+    @pytest.mark.parametrize(
+        "key, value",
+        [
+            ("first_valid_wdi_month_id", 361),
+            ("last_valid_wdi_month_id", 540),
+            ("dropped_features", ["x"]),
+        ],
+    )
+    def test_a_key_for_an_undeclared_source_is_refused_by_name(
+        self, key: str, value: object,
+    ) -> None:
+        # Refused, not silently dropped and not silently published. A
+        # bound computed and then discarded one step before a consumer
+        # could read it is the defect #476 was filed for.
+        with pytest.raises(ValueError, match=key):
+            self._export()._attrs_from_provenance({key: value})
+
+    @pytest.mark.parametrize(
+        "prov",
+        [
+            {"first_valid_acled_month_id": None},
+            {"last_valid_acled_month_id": None},
+            {"sources": {"acled_features": None}},
+        ],
+    )
+    def test_a_null_for_a_declared_source_is_omitted_not_published(
+        self, prov: dict,
+    ) -> None:
+        # Assembly writes `<source>_features: None` for a source it did not
+        # assemble. Absent and null are different claims (#476).
+        assert self._export()._attrs_from_provenance(prov) == {}
+
+    def test_the_declared_sources_still_include_every_assembled_one(self) -> None:
+        # An independent copy on purpose. Every other test here builds its
+        # input from ASSEMBLED_SOURCES, so a source dropped from that tuple
+        # would pass them all — and the monthly export would then refuse
+        # that source's bounds in its first second.
+        assert set(self._export().ASSEMBLED_SOURCES) >= {
+            "acled", "ghspop", "ghsbuilts", "vdem", "shdi",
+        }
+
+    def test_the_same_key_nested_under_sources_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="dropped_features"):
+            self._export()._attrs_from_provenance(
+                {"sources": {"dropped_features": ["x"]}},
+            )
+
+    def test_keys_that_only_resemble_the_pattern_are_left_alone(self) -> None:
+        # n_features ends in "_features" and is not a list; the singular
+        # last_valid_month_id is deliberately kept out of the per-source
+        # map. Neither is a per-source key and neither may trip this.
+        attrs = self._export()._attrs_from_provenance(
+            {"n_features": 79, "last_valid_month_id": 560},
+        )
+        assert attrs == {}

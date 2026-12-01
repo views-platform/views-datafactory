@@ -1,9 +1,9 @@
 # Technical Risk Register
 
 **Date:** 2026-03-17 (updated 2026-07-27)
-**Last update:** 2026-11-24 — **C-375** and **C-376** registered. C-375: the redirect guard on the data-server credential covers the metadata read and is absent from the data read — measured, a session-level `aiohttp` auth is forwarded across a cross-host redirect while a per-request one is not, and the one-line fix keeps authentication working. C-376 (Tier 2, trigger fired): eighteen model runs spanned two store builds because a consumer's only provenance was our library version, which is byte-identical across the releases in question. C-318 gains the propagation axis; C-336 gains the ADR naming one netrc implementation of two.
-**Source:** 72 audits, reviews, and incidents — multi-expert engineering review, repo assimilation, falsification audits, test reviews, security sweeps, and production incidents. Full list in [`register_changelog.md`](register_changelog.md#where-the-findings-came-from). Add new sources there, not here (#404).
-**Status:** 376 concern IDs assigned (C-28 merged into C-31, C-107 merged into C-60, C-183 merged into C-44, C-44 merged into C-164, C-03 merged into C-176, C-70 merged into C-360, C-352 merged into C-355, C-349 merged into C-336): 320 resolved-or-demoted, 53 open concerns (**0 Tier 1**, 9 Tier 2, 20 Tier 3, 20 Tier 4, 4 deferred by design; 7 with fired trigger); 10 demoted to tech-debt backlog (5 on 2026-08-04, 5 on 2026-11-21), 8 open disagreements. 168 resolved concerns as full entries + 19 early-archive reference rows + 136 struck-through in active register (315 unique after dedup — 8 appear in both archive and active), plus 5 struck as detail sections with no summary row = 320 + 26 resolved disagreements in archive. 42 disagreement IDs total: 34 resolved, 8 open.
+**Last update:** 2026-12-01 — **C-377** registered (Tier 3) from the review of the export-metadata guard (#675): the export's skip path compares the grid digest only, so a release that changes what the store says about itself does not reach the served store on a run that skips, and that run prints PASS. C-376 gains the finding that the build identity stamped on 2026-11-30 reached `.zattrs` and not `.zmetadata`. C-375 gains a correction: ADR-054 §5 and several issue comments called the data path's redirect behaviour unverified after it had been measured to leak.
+**Source:** 73 audits, reviews, and incidents — multi-expert engineering review, repo assimilation, falsification audits, test reviews, security sweeps, and production incidents. Full list in [`register_changelog.md`](register_changelog.md#where-the-findings-came-from). Add new sources there, not here (#404).
+**Status:** 377 concern IDs assigned (C-28 merged into C-31, C-107 merged into C-60, C-183 merged into C-44, C-44 merged into C-164, C-03 merged into C-176, C-70 merged into C-360, C-352 merged into C-355, C-349 merged into C-336): 320 resolved-or-demoted, 54 open concerns (**0 Tier 1**, 9 Tier 2, 21 Tier 3, 20 Tier 4, 4 deferred by design; 7 with fired trigger); 10 demoted to tech-debt backlog (5 on 2026-08-04, 5 on 2026-11-21), 8 open disagreements. 168 resolved concerns as full entries + 19 early-archive reference rows + 136 struck-through in active register (315 unique after dedup — 8 appear in both archive and active), plus 5 struck as detail sections with no summary row = 320 + 26 resolved disagreements in archive. 42 disagreement IDs total: 34 resolved, 8 open.
 **Archive:** Resolved concerns and disagreements are in `archive/technical_risk_register_resolved.md`.
 
 **Ranking criteria:** Impact if wrong x likelihood x detectability. Items marked **[DEFER]** are accepted risks or wait for a specific trigger condition. See ADR-020 for governance rationale.
@@ -207,6 +207,7 @@
 | C-374 | 4 | **Source-parity checking is one instance of drift detection and there is no second instance to generalise from.** `verify_source_parity.py` compares one source's published aggregate against ours. The same shape plausibly applies to ACLED, V-Dem, SHDI, GHS-POP and GHS-BUILT-S, and to other references for UCDP itself — but one implementation is evidence of one case, not of a pattern, and these checks answer to different sources, change at different rates and disagree on what "the reference" even is: ACLED has no annual release to pin and V-Dem's revision discipline is different again. Registered so the **second** instance is recognised as a second instance rather than written from scratch, and the **third** is the moment to ask whether an abstraction is owed. Operator's framing, 2026-11-22: *"let's be mindful that this is a case of something"* — mark it, do not build it | **When a second data source gets its own source-comparison check** — at that point write it alongside this one and record what the two actually share. Not before: ADR-040's amendment §3 states that no component, module, base class or registry is introduced until the shape is known from more than one instance | Consumer contract |
 | C-375 | 3 | **The documented redirect guard on the data-server credential protects the metadata read and is absent from the data read.** `get_last_valid_month_id()` attaches the netrc credential with `add_unredirected_header` (#388) and a test proves it. `_resolve_storage_options()` — the path `load_dataset` and therefore every data read goes through — hands the credential to `aiohttp` as a session-level `auth`, and a session-level credential **is** forwarded across a redirect to another host while a per-request one is not. Measured 2026-11-24 against the pinned `aiohttp 3.13.5` and `fsspec 2024.12.0`, through `fsspec` itself and not only raw `aiohttp`; the one-line fix is measured to keep authentication working on the first hop. Severity bounded by C-318: this credential guards ACLED redistribution courtesy rather than confidentiality and already crosses plaintext HTTP on every chunk request. The consequence that is not about security is that five consumer notices argue for keeping a client wheel *because consumers inherit this property*, which is false as written | **Before publishing a credential recipe for consumers to implement, before citing "the client holds this property" in the #619 decision, and at any `aiohttp` or `fsspec` upgrade** — the measured behaviour is version-dependent | Server hardening |
 | C-376 | 2 | **A consumer cannot tell which store build it read, and the fingerprint consumers chose instead cannot see a change.** Eighteen model runs underlying a paper were produced across two different store builds: the runs of 2026-11-13 and 2026-11-17 read a store predating the annual-release supersession fix, which was tagged v1.19.0 on 2026-11-20, and the run of 2026-11-24 read the 2026-11-22 build that contains it. 321 events and 4,939 deaths across 24 years separate the two. Neither of the consumer's two safeguards could see it: their manifests record our **library version**, and the three consumer-facing packages are byte-identical between v1.18.1 and v1.20.0, so that string cannot move; and their one-cell fingerprint (cell 148759, month 504) passed identically across the rebuild, because one cell out of ~24.9M cell-months cannot see 4,939 deaths over 45 country-years. `source_digest` in the served attributes would have caught it and is already there; what is missing is the pipeline version that wrote a build | **Fired** — it fires again on every consumer run until the store carries a build identity (#620) and a consumer asserts it (#753) | Consumer contract |
+| C-377 | 3 | **The export's skip path looks at the grid and not at what the store says about itself.** `refresh_pipeline.sh` always calls the export with `--skip-if-unchanged`, and `check_export_skip` compares one thing: the grid's digest against `source_digest` in the existing store. A release that changes only the store's attributes or coordinates — every field epic #673 adds — therefore does not reach the served store on a run whose grid is unchanged, and that run prints PASS and exits 0. | The first release that changes what `export_zarr.py` writes to the store's metadata is deployed (#682), and a run executes whose grid digest equals the served store's — most plausibly a re-run shortly after deploying the tag | Artifact consistency |
 | ~~C-303~~ | ~~4~~ | ~~ADR-049 §Validation mandates 3 provenance counters; builder logs only 1~~ | Resolved 2026-06-28 (added `n_excluded_where_prec` and `n_passthrough_where_prec` to builder ledger entry) | ADR-049 provenance |
 | ~~C-304~~ | ~~4~~ | ~~ADR-049 §2 table says `adm_1` field lookup for where_prec 4/5; code uses pgid→gaul1 crosswalk~~ | Resolved 2026-06-28 (ADR-049 §2 table updated to document crosswalk approach) | ADR-049 documentation |
 | ~~C-305~~ | ~~4~~ | ~~ViewpointConfig default crosswalk paths point to `gaul_admin_area_majority/`; pipeline writes to `gaul_admin/`~~ | Resolved 2026-06-28 (config defaults changed to `gaul_admin/`) | ADR-049 pipeline alignment |
@@ -1667,6 +1668,12 @@ Confirmed through the real plumbing, not only raw `aiohttp`: `fsspec.filesystem(
 
 So the candidate fix is to move `auth` out of `client_kwargs`, and it is measured to keep authentication working on the first hop. One line.
 
+### Update 2026-12-01 — the measurement above was then described as missing
+
+ADR-054 §5, accepted 2026-12-01, says of `_resolve_storage_options` that its redirect behaviour "is unverified here (#645)". It is not unverified: the table above is the measurement, and #645 carries it in a comment dated 2026-11-24. Several issue comments written on 2026-11-30 and 2026-12-01 repeat "unverified". The error is an understatement — the property is not unknown, it is known to be false on the data path — and it does not change ADR-054's conclusion, which the measured leak supports more strongly than an unknown would. It is the failure this register's own guidance names: an entry quoted without reading what had been added to it.
+
+To correct: a dated amendment to ADR-054 stating the measurement, and corrections on the issues that say "unverified".
+
 ### Why this is the third axis of the same credential, not a new credential problem
 
 C-318 separates the auth **transport** (cleartext on bare-IP HTTP) from C-97's auth **model** (shared basic auth). This is the auth **propagation** axis, and it is the first of the three with a measured defect rather than an accepted trade-off.
@@ -1717,11 +1724,47 @@ Two mechanisms, both worth recording because each looks like diligence.
 
 What is missing is the code version that produced a build: `source_digest` says the content changed, not which pipeline wrote it. `last_valid_month_id` is not a substitute — it is the data extent, currently 563, and two builds covering the same months share it.
 
+### Update 2026-12-01 — the stamped identity reached one metadata copy and not the other
+
+The build identity was stamped onto the served store on 2026-11-30 with `stamp_build_identity.py`. Measured on 2026-12-01: `.zattrs` carries 21 keys including the seven `build_*` fields; `.zmetadata`, the combined copy `xr.open_zarr` reads, carries 14 and none of them. So a consumer fetching `.zattrs` directly can name the build, and one using the standard reading library still cannot.
+
+The cause is that the stamp writes `.zattrs` and never updates `.zmetadata`. A real export writes its attributes before consolidation, so the two copies agree — measured on the synthetic pipeline, 21 keys in each. The gap therefore heals on the first export that actually runs (see C-377 for the case where it does not).
+
+A guard now exists for the export: `test_consolidated_metadata_agrees_with_the_store` compares every metadata file on disk with its copy in `.zmetadata` (#675). **It does not cover the stamp script**, which no test runs and which can still make the two copies disagree. The script is deleted by #682 after the first export under the new release; until then it should not be run.
+
 ### What would close this
 
 The pipeline version and deploy tag added to the served attributes (#620, epic #632), and at least one consumer asserting `source_digest` in place of a single-cell fingerprint. The second half is theirs, and is recorded in #753.
 
 Cross-ref: ~~C-372~~ (the defect whose fix moved the numbers), C-373 (the serving monitor watches the page, not a data object), C-355 (a boundary inferred rather than declared), C-320 (a signal that looks like assurance), ADR-050, ADR-021. GitHub: #620, #632, #533, #609, #753, #643, #644.
+
+---
+
+### C-377: The export's skip path looks at the grid, not at what the store says about itself
+
+**Source:** `/code-review max` on PR #685 (story 2 of epic #673), 2026-12-01. Reproduced by the reviewer on a scratch copy; the skip path's single comparison was then read in `check_export_skip`.
+
+**Trigger:** The first release that changes what `export_zarr.py` writes to the store's attributes or coordinates is deployed (#682), and a run executes whose grid digest equals the served store's. The scheduled monthly run is unlikely to be that run — a new month of data changes the grid, which is an estimate and not a measurement. A re-run shortly after deploying the new tag is exactly that run.
+
+**Location:** `check_export_skip` in `datafactory_provenance/skip.py`; the `--skip-if-unchanged` call in `refresh_pipeline.sh`; ADR-041, which documents `--force` for this case and records that the pipeline never sets it.
+
+**Tier 3, not 2 and not 4.** Not Tier 2: no published value is wrong, and `check_health.py` fails on an export older than 168 hours, so a store cannot stay stale for long without a signal. Not Tier 4: the run reports PASS while the served store lacks fields the release was cut to publish, and epic #673's completion check (#682, step 4) would be run against a store the new code never wrote.
+
+### What happens
+
+The skip path reads `source_digest` from the existing store's `.zattrs`, compares it with the assembled grid's digest, and on a match prints `SKIP: export digest matches assembly output` and `PASS` and returns 0. Nothing else about the store is examined. A store whose attributes lack every field a later release declares is "unchanged" by that test.
+
+Reproduced: a store whose consolidated root attributes lack the seven `build_*` keys, with an unchanged grid digest, is skipped, and still has 14 root keys afterwards.
+
+### Why it matters now
+
+Stories 3 to 5 of epic #673 add attributes and a coordinate and change no grid value. They are metadata-only by construction. The declared list introduced in #675 is enforced when the export *writes*; it is not consulted when the export *skips*.
+
+### What would close this
+
+The skip path treats a store that lacks a declared attribute, or carries a different contract version, as changed. Story 4 (#671) is where the declared set first grows, and is where this is decided.
+
+Cross-ref: ~~C-262~~ and ~~C-259~~ (earlier defects of the same skip logic, both resolved under ADR-041), C-376 (the fields this would keep from the served store), C-320 (a signal that looks like assurance and is not). GitHub: #675, #671, #682, #673.
 
 ---
 
