@@ -73,12 +73,15 @@ _SOURCE_CARDS: dict[str, str] = {
 
 def _get_latest_tag() -> str:
     try:
+        # The newest release as the deploy gate defines it (#681): one
+        # rule, so the status page and the gate cannot name different tags.
         result = subprocess.run(
-            ["git", "tag", "--sort=-v:refname"],
+            ["bash", str(Path(__file__).resolve().parent / "check_deploy_tag.sh"),
+             "--newest"],
             capture_output=True, text=True, timeout=5,
         )
         tags = result.stdout.strip().splitlines()
-        if tags:
+        if result.returncode == 0 and tags:
             return tags[0]
     except (subprocess.SubprocessError, IndexError):
         pass

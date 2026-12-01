@@ -2,6 +2,10 @@
 # Refuse to run a pinned deploy tag that is older than the newest release.
 #
 # Usage: scripts/check_deploy_tag.sh <pinned-tag>
+#        scripts/check_deploy_tag.sh --newest   (prints the newest release tag)
+#
+# --newest is the one definition of "the newest release" in this
+# repository; generate_status.py asks it rather than keeping its own.
 #
 # Run by refresh_pipeline.sh after `git fetch --tags` and before the tag is
 # checked out (#681, ADR-054 Implementation Note 2). Twice a merged, released
@@ -20,7 +24,7 @@
 # gate that passes when it cannot tell is not a gate.
 set -euo pipefail
 
-pinned="${1:?usage: check_deploy_tag.sh <pinned-tag>}"
+pinned="${1:?usage: check_deploy_tag.sh <pinned-tag> | --newest}"
 release='^v[0-9]+\.[0-9]+\.[0-9]+$'
 override="${VIEWS_ALLOW_OLD_TAG:-}"
 
@@ -31,8 +35,16 @@ if [ -z "$newest" ]; then
     echo "FATAL: no release tags (vX.Y.Z) in this repository; cannot tell whether '$pinned' is current" >&2
     exit 1
 fi
-if ! [[ "$pinned" =~ $release ]] || ! printf '%s\n' "$releases" | grep -qxF "$pinned"; then
-    echo "FATAL: deploy tag '$pinned' is not a release tag (vX.Y.Z) in this repository, so it cannot be compared with the newest release, $newest" >&2
+if [ "$pinned" = "--newest" ]; then
+    echo "$newest"
+    exit 0
+fi
+if ! [[ "$pinned" =~ $release ]]; then
+    echo "FATAL: deploy tag '$pinned' is not a release tag (vX.Y.Z), so it cannot be compared with the newest release, $newest" >&2
+    exit 1
+fi
+if ! printf '%s\n' "$releases" | grep -qxF "$pinned"; then
+    echo "FATAL: deploy tag '$pinned' was not found after fetching tags (not pushed yet, or withdrawn), so it cannot be compared with the newest release, $newest" >&2
     exit 1
 fi
 if [ "$pinned" = "$newest" ]; then

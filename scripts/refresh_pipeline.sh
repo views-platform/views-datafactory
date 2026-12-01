@@ -35,6 +35,11 @@
 #   on it.
 #   If the file is missing, empty, or the tag doesn't exist, the script
 #   stops immediately (fail-loud, ADR-011). See ADR-022 for rationale.
+#   Since #681 the tag must also be the newest release tag (vX.Y.Z, in
+#   version order); an older one stops the run unless VIEWS_ALLOW_OLD_TAG=1
+#   is set for that run, a deliberate rollback. A branch, a commit or a
+#   non-release tag is refused even then. Every one of these refusals goes
+#   through the failure path, heartbeat included.
 #
 #   STEP LABELS: "N/14" means step N of a run whose LAST step is 14.
 #   Pre-flight is step 0, so there are fifteen numbered steps and the
@@ -79,7 +84,8 @@
 #   wins.** See docs/guides/hetzner_deployment_guide.md for full detail.
 #
 # Requires:
-#   - ~/.views-deploy-tag file containing a valid git tag
+#   - ~/.views-deploy-tag file containing the newest release tag (vX.Y.Z),
+#     or an older one with VIEWS_ALLOW_OLD_TAG=1 set for the run
 #   - UCDP_API_TOKEN environment variable
 #   - ACLED_USERNAME and ACLED_PASSWORD environment variables
 #   - Internet access (for UCDP, PRIO-GRID, GAUL, ACLED APIs)
@@ -175,6 +181,24 @@ generate_status_on_exit() {
 }
 trap generate_status_on_exit EXIT
 
+# ---- Concurrent execution guard (C-147) ----
+# Taken before the deploy gate (#681). A second run started while one is
+# in progress stops here, before it can fetch tags, check out another
+# tag under the running one, or report a failure for a run that is
+# healthy. This refusal deliberately uses a plain `exit 1`, not the
+# failure path: another run holding the lock is not a failure, and a
+# /fail ping here would flag the healthy run as broken.
+LOCK_FILE="/var/lock/views-pipeline.lock"
+exec 200>"$LOCK_FILE"
+if ! flock -n 200; then
+    echo "FATAL: Another pipeline run is already in progress (lock: $LOCK_FILE)"
+    exit 1
+fi
+echo "$$" >&200
+# Child writer scripts check this instead of contending with
+# their own parent's flock (C-316; see pipeline_lock.py).
+export VIEWS_PIPELINE_LOCK_HELD=1
+
 # ---- Deployment gate (C-98) ----
 # The pipeline only runs a specific tagged release. Operators set the
 # tag in ~/.views-deploy-tag. Without this file, the pipeline refuses
@@ -193,7 +217,7 @@ refuse_to_start() {
 
 DEPLOY_TAG_FILE="$HOME/.views-deploy-tag"
 if [ ! -f "$DEPLOY_TAG_FILE" ]; then
-    echo "Create it with: echo 'v1.0.0' > $DEPLOY_TAG_FILE"
+    echo "Create it with the newest release tag: echo 'vX.Y.Z' > $DEPLOY_TAG_FILE"
     refuse_to_start "No deploy tag file at $DEPLOY_TAG_FILE"
 fi
 
@@ -202,7 +226,10 @@ if [ -z "$DEPLOY_TAG" ]; then
     refuse_to_start "Deploy tag file is empty: $DEPLOY_TAG_FILE"
 fi
 
-git fetch --tags --quiet
+# --prune-tags drops local tags that origin no longer has, so a release
+# withdrawn by deleting its tag on GitHub stops counting as the newest
+# one (#681); the server never makes tags of its own.
+git fetch --tags --prune --prune-tags --quiet
 # A tag named in the file but not pushed yet is not found here, so it
 # is refused too: that is the "pinned tag newer than every fetched tag"
 # case, and it fails closed.
@@ -229,17 +256,6 @@ fi
 git checkout -- uv.lock 2>/dev/null || true
 git checkout "$DEPLOY_TAG" --quiet
 
-# ---- Concurrent execution guard (C-147) ----
-LOCK_FILE="/var/lock/views-pipeline.lock"
-exec 200>"$LOCK_FILE"
-if ! flock -n 200; then
-    echo "FATAL: Another pipeline run is already in progress (lock: $LOCK_FILE)"
-    exit 1
-fi
-echo "$$" >&200
-# Child writer scripts check this instead of contending with
-# their own parent's flock (C-316; see pipeline_lock.py).
-export VIEWS_PIPELINE_LOCK_HELD=1
 
 # Start-ping (C-317): SIGKILL (OOM killer) bypasses the ERR and
 # EXIT traps, so a killed run would otherwise leave no signal at

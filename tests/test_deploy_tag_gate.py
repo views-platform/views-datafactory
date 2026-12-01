@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -111,6 +112,37 @@ class TestTheComparison:
             assert r.returncode == 1
             assert "cannot be compared" in r.stderr
 
+    def test_a_wrong_format_and_a_missing_tag_are_told_apart(
+        self, tmp_path: Path,
+    ) -> None:
+        repo = repo_with_tags(tmp_path / "r", ["v1.0.0", "v1.1.0"])
+        assert "is not a release tag" in check(repo, "release-1").stderr
+        missing = check(repo, "v1.2.0").stderr
+        assert "was not found after fetching tags" in missing
+        assert "not a release tag" not in missing
+
+    def test_newest_mode_prints_the_newest_release(self, tmp_path: Path) -> None:
+        repo = repo_with_tags(tmp_path / "r", ["v1.9.0", "v1.10.0", "v1.11.0-rc1"])
+        r = check(repo, "--newest")
+        assert r.returncode == 0 and r.stdout.strip() == "v1.10.0"
+
+    def test_the_status_page_names_the_same_newest_release(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # One definition of "newest release": the status page asks the
+        # gate's script rather than sorting tags itself.
+        import importlib.util
+
+        repo = repo_with_tags(tmp_path / "r", ["v1.9.0", "v1.10.0", "v1.11.0-rc1"])
+        spec = importlib.util.spec_from_file_location(
+            "_generate_status", ROOT / "scripts" / "generate_status.py")
+        mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+        # Registered first: its dataclasses look themselves up by module.
+        monkeypatch.setitem(sys.modules, "_generate_status", mod)
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        monkeypatch.chdir(repo)
+        assert mod._get_latest_tag() == "v1.10.0"
+
     def test_no_release_tags_at_all_is_refused(self, tmp_path: Path) -> None:
         repo = repo_with_tags(tmp_path / "r", ["release-1"])
         r = check(repo, "release-1")
@@ -127,7 +159,8 @@ def gate_section() -> str:
 
 
 def run_gate(tmp_path: Path, tag_file: str | None, tags: list[str],
-             override: bool = False) -> tuple[subprocess.CompletedProcess, Path]:
+             override: bool = False, withdrawn: tuple[str, ...] = (),
+             ) -> tuple[subprocess.CompletedProcess, Path]:
     """Run the pipeline's gate in a clone of a scratch origin.
 
     The failure path is replaced by one that records it fired, so the test
@@ -136,6 +169,9 @@ def run_gate(tmp_path: Path, tag_file: str | None, tags: list[str],
     origin = repo_with_tags(tmp_path / "origin", tags)
     clone = tmp_path / "clone"
     git(tmp_path, "clone", "-q", str(origin), str(clone))
+    for tag in withdrawn:
+        # Deleted on origin after the server last fetched it.
+        git(origin, "tag", "-d", tag)
     (clone / "scripts").mkdir(exist_ok=True)
     shutil.copy(CHECK, clone / "scripts" / "check_deploy_tag.sh")
     home = tmp_path / "home"
@@ -192,6 +228,23 @@ class TestTheRunsGate:
         assert r.returncode != 0
         assert "GATE PASSED" not in r.stdout
         assert fired.read_text().strip() == "deploy gate"
+
+    def test_a_withdrawn_release_stops_counting_as_the_newest(
+        self, tmp_path: Path,
+    ) -> None:
+        # v1.1.0 was tagged, fetched by the server, then withdrawn by
+        # deleting the tag on origin. The run on v1.0.0 must not be refused.
+        r, fired = run_gate(tmp_path, "v1.0.0", ["v1.0.0", "v1.1.0"],
+                            withdrawn=("v1.1.0",))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "GATE PASSED v1.0.0 false" in r.stdout
+        assert not fired.exists()
+
+    def test_the_lock_is_taken_before_the_gate(self) -> None:
+        # A second run started during a healthy one stops at the lock,
+        # before it can check out another tag or report a failure.
+        text = PIPELINE.read_text()
+        assert text.index("flock -n 200") < text.index("# ---- Deployment gate (C-98)")
 
     def test_the_override_is_written_to_the_duration_record(self) -> None:
         text = PIPELINE.read_text()

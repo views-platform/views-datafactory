@@ -22,7 +22,7 @@ no run, ever, until a tag containing the change is named in that file. The
 same is true of a change merged to `main` and of a tag that exists but is not
 named there.
 
-Two consequences worth stating plainly:
+Three consequences worth stating plainly:
 
 - Anything that must run on the server has to be released first. There is no
   way to try a new script on the box without tagging it.
