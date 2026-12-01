@@ -57,8 +57,8 @@ So one served table cannot equal all three of today's answers. A definition has 
 - It matches the served region files of story #669, so a consumer who filters the region file by
   country and sums the store gets the same number as the table. One definition, served twice,
   instead of two that disagree.
-- A country's land is the more defensible unit for a country total. Events and population in
-  coastal sea cells are placement artefacts of a 0.5° grid, not activity at sea.
+- What it leaves out is small. The cells it drops are coastal cells that are mostly sea; they hold
+  under 1% of every country total measured above.
 
 ---
 
