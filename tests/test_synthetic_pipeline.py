@@ -10,6 +10,7 @@ Total runtime: ~10 seconds (vs 103 minutes on authentic data).
 
 from __future__ import annotations
 
+import functools
 import importlib
 import importlib.util
 import json
@@ -30,12 +31,38 @@ _spec.loader.exec_module(_mod)  # type: ignore[union-attr]
 
 generate = _mod.generate
 
-_export_spec = importlib.util.spec_from_file_location(
-    "export_zarr",
-    Path(__file__).resolve().parent.parent / "scripts" / "export_zarr.py",
-)
-_export = importlib.util.module_from_spec(_export_spec)  # type: ignore[arg-type]
-_export_spec.loader.exec_module(_export)  # type: ignore[union-attr]
+_REPO = Path(__file__).resolve().parent.parent
+
+
+@functools.cache
+def _export():
+    """The export script as a module, loaded on first use.
+
+    Loaded lazily and by this file's own path: an import error in the
+    script then fails the tests that need it, not the collection of the
+    whole suite, and the load does not depend on the working directory.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "export_zarr", _REPO / "scripts" / "export_zarr.py",
+    )
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+#: The root attributes the store carried when the declared list was
+#: introduced (#675). Consumers read these by name, so the epic's rule is
+#: additions only: a name leaves this set only as a deliberate, announced
+#: breaking change, never as a side effect of an edit to the export.
+PUBLISHED_AT_675 = frozenset({
+    "title", "crs", "resolution_degrees", "source", "n_features",
+    "feature_order", "source_digest", "export_timestamp",
+    "build_tag", "build_commit", "build_tree_dirty",
+    "build_package_version", "build_identity_source",
+    "build_identity_resolved_at", "build_identity_detail",
+    "first_valid_month_ids", "last_valid_month_ids", "source_features",
+    "feature_agg_types", "last_valid_month_id", "last_valid_date",
+})
 ROW_A, COL_A = _mod.ROW_A, _mod.COL_A
 ROW_B, COL_B = _mod.ROW_B, _mod.COL_B
 PGID_A, PGID_B = _mod.PGID_A, _mod.PGID_B
@@ -238,22 +265,22 @@ class TestZarrExport:
     # The root attributes are the interface a consumer has once nothing
     # is installed (ADR-054 §2). These read the store written by the real
     # export, and they read it through `.zmetadata` — the combined copy
-    # `xr.open_zarr` opens — because an attribute that reaches `.zattrs`
-    # alone is one a consumer never sees. That is how the build identity
-    # stamped on 2026-11-30 came to be invisible on the served store.
+    # `xr.open_zarr` opens. An attribute that reaches `.zattrs` alone is
+    # seen by code that fetches that file directly and by nothing that
+    # uses the standard library, which is how the build identity stamped
+    # on 2026-11-30 came to be invisible to ordinary readers.
 
     @staticmethod
-    def _direct_attrs(pipeline: dict) -> dict:
+    def _store(pipeline: dict) -> Path:
+        return pipeline["assembled"] / "grid.zarr"
+
+    def _direct_attrs(self, pipeline: dict) -> dict:
+        return json.loads((self._store(pipeline) / ".zattrs").read_text())
+
+    def _consolidated(self, pipeline: dict) -> dict:
         return json.loads(
-            (pipeline["assembled"] / "grid.zarr" / ".zattrs").read_text()
-        )
-
-    @staticmethod
-    def _consolidated_attrs(pipeline: dict) -> dict:
-        meta = json.loads(
-            (pipeline["assembled"] / "grid.zarr" / ".zmetadata").read_text()
-        )
-        return meta["metadata"][".zattrs"]
+            (self._store(pipeline) / ".zmetadata").read_text()
+        )["metadata"]
 
     def test_export_writes_exactly_the_declared_attributes(
         self, pipeline: dict,
@@ -261,40 +288,125 @@ class TestZarrExport:
         # The synthetic pipeline has ACLED coverage bounds, an aggregation
         # sidecar and UCDP data, so every conditional attribute applies
         # and the published set is the whole declared set: none missing,
-        # none extra.
-        declared = _export.REQUIRED_ATTRS | _export.CONDITIONAL_ATTRS
-        assert set(self._consolidated_attrs(pipeline)) == declared
+        # none extra. The case where none applies is the bare export
+        # below.
+        export = _export()
+        declared = export.REQUIRED_ATTRS | export.CONDITIONAL_ATTRS
+        assert set(self._consolidated(pipeline)[".zattrs"]) == declared
 
-    def test_consolidated_metadata_agrees_with_zattrs(
+    def test_no_published_attribute_has_been_removed_or_renamed(
         self, pipeline: dict,
     ) -> None:
-        assert self._consolidated_attrs(pipeline) == self._direct_attrs(pipeline)
+        published = set(self._consolidated(pipeline)[".zattrs"])
+        assert published >= PUBLISHED_AT_675, (
+            f"no longer published: {sorted(PUBLISHED_AT_675 - published)}"
+        )
+
+    def test_consolidated_metadata_agrees_with_the_store(
+        self, pipeline: dict,
+    ) -> None:
+        # Every metadata file on disk, root and per array, against its
+        # copy in .zmetadata — in both directions. A key written to any
+        # of them after consolidation is one ordinary readers never see.
+        store = self._store(pipeline)
+        consolidated = self._consolidated(pipeline)
+        on_disk = {
+            str(path.relative_to(store)): json.loads(path.read_text())
+            for name in (".zattrs", ".zarray", ".zgroup")
+            for path in store.rglob(name)
+        }
+        assert on_disk == consolidated
 
     def test_a_consumer_opening_the_store_sees_every_attribute(
         self, pipeline: dict,
     ) -> None:
         import xarray as xr
 
-        ds = xr.open_zarr(
-            str(pipeline["assembled"] / "grid.zarr"), consolidated=True,
-        )
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
         try:
             assert set(ds.attrs) == set(self._direct_attrs(pipeline))
         finally:
             ds.close()
 
-    def test_export_writes_exactly_the_declared_coordinates(
+    def test_export_writes_exactly_the_declared_arrays(
         self, pipeline: dict,
     ) -> None:
         import xarray as xr
 
-        ds = xr.open_zarr(
-            str(pipeline["assembled"] / "grid.zarr"), consolidated=True,
-        )
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
         try:
-            assert set(ds.coords) == _export.PUBLISHED_COORDS
+            assert set(ds.coords) == _export().PUBLISHED_COORDS
+            # One data variable per feature, and nothing else: an array
+            # that feature_order does not name is published all the same.
+            # Compared as sets — the store lists arrays alphabetically,
+            # which is why feature_order exists at all.
+            assert set(ds.data_vars) == set(ds.attrs["feature_order"])
+            assert len(ds.data_vars) == ds.attrs["n_features"]
         finally:
             ds.close()
+
+    def test_coordinates_carry_the_values_assembly_wrote(
+        self, pipeline: dict,
+    ) -> None:
+        # Names alone are not enough: a reader that selects a cell or a
+        # month by label depends on the values, and the older tests above
+        # index the store by position.
+        import xarray as xr
+
+        from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
+
+        assembled = pipeline["assembled"]
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
+        try:
+            cfg = DEFAULT_GRID_CONFIG
+            np.testing.assert_array_equal(
+                ds["pgid"].values, np.load(assembled / "pgids.npy"),
+            )
+            np.testing.assert_array_equal(
+                ds["time"].values.astype("datetime64[M]"),
+                np.load(assembled / "time_steps.npy").astype("datetime64[M]"),
+            )
+            np.testing.assert_allclose(
+                ds["lat"].values,
+                cfg.south + cfg.resolution / 2
+                + cfg.resolution * np.arange(cfg.nrow),
+            )
+            np.testing.assert_allclose(
+                ds["lon"].values,
+                cfg.west + cfg.resolution / 2
+                + cfg.resolution * np.arange(cfg.ncol),
+            )
+            # And the label a consumer would use reaches the planted cell.
+            cell = ds["ged_sb_best"].where(ds["pgid"] == PGID_A, drop=True)
+            assert float(cell.isel(time=0).squeeze()) == 7.0
+        finally:
+            ds.close()
+
+    def test_an_export_with_nothing_optional_writes_only_the_required_set(
+        self, pipeline: dict, tmp_path: Path,
+    ) -> None:
+        # The other half of the classification. An assembled directory
+        # with no provenance, no aggregation sidecar and no UCDP data
+        # gives every conditional attribute nothing to describe, so the
+        # export must still succeed and must write the required set and
+        # nothing more. This is what pins which set each key belongs to:
+        # a conditional key moved into REQUIRED_ATTRS fails here.
+        bare = tmp_path / "bare"
+        bare.mkdir()
+        assembled = pipeline["assembled"]
+        np.save(bare / "grid.npy", np.zeros_like(np.load(assembled / "grid.npy")))
+        for name in ("pgids.npy", "time_steps.npy", "feature_names.json"):
+            (bare / name).write_bytes((assembled / name).read_bytes())
+
+        result = subprocess.run(
+            [sys.executable, "scripts/export_zarr.py", "--input", str(bare)],
+            capture_output=True, text=True, timeout=60, cwd=_REPO,
+        )
+        assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+        written = json.loads(
+            (bare / "grid.zarr" / ".zmetadata").read_text()
+        )["metadata"][".zattrs"]
+        assert set(written) == _export().REQUIRED_ATTRS
 
     # ── #501: the export's phase breakdown ─────────────────
 

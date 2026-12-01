@@ -44,10 +44,18 @@ from datafactory_provenance.build_identity import resolve_build_identity
 #
 # The store's root attributes are an interface: once nothing is installed
 # they are the only way a consumer learns what it is holding (ADR-054 §2).
-# So the set of them is declared here, once, and the export refuses to
-# write a key that is not on it. Adding a field means adding it to one of
-# these two sets in the same change — which is the moment to ask whether
-# its value names one source, one operation or one choice, for good.
+# So what the export builds is declared here, once, and the export refuses
+# to build a key that is not declared. Adding a field means adding it here
+# in the same change — which is the moment to ask whether its value names
+# one source, one operation or one choice, for good.
+#
+# Three declared attributes are dictionaries keyed per source. Their inner
+# keys are declared too, through ASSEMBLED_SOURCES, because a nested name
+# is published exactly as a top-level one is.
+#
+# What this cannot see is a key the writing library adds by itself after
+# the check has passed. The round-trip test in test_synthetic_pipeline.py
+# reads the finished store, so that is where such a key is caught.
 
 #: Written by every export.
 REQUIRED_ATTRS: frozenset[str] = frozenset({
@@ -82,30 +90,55 @@ CONDITIONAL_ATTRS: frozenset[str] = frozenset({
     "last_valid_date",
 })
 
-#: Coordinates written beside the feature arrays.
+#: Sources whose coverage bounds and feature lists assembly records, and
+#: which the three per-source dictionaries may therefore name. A bound for
+#: a source not listed here is refused rather than published or dropped.
+ASSEMBLED_SOURCES: tuple[str, ...] = (
+    "acled", "ghspop", "ghsbuilts", "vdem", "shdi",
+)
+
+#: Coordinates written beside the feature arrays. The export builds them
+#: in one literal, so this is not checked when the export runs; the
+#: round-trip test asserts the finished store has exactly these.
 PUBLISHED_COORDS: frozenset[str] = frozenset({"time", "lat", "lon", "pgid"})
 
 
 def check_published_attrs(attrs: dict) -> None:
     """Refuse to export an attribute set that departs from the declared one.
 
+    Every problem is reported at once. A rename shows up as one undeclared
+    key and one missing key, and naming only the first would send the
+    reader to declare the new name while the old one stayed lost.
+
     Raises:
-        ValueError: A key is not declared, or a required key is missing.
-            Both name the keys, because the fix is always to one of the
-            two sets above or to the code that builds ``attrs``.
+        ValueError: A key is not declared, a required key is missing, or a
+            conditional key was written as null instead of being omitted.
     """
     undeclared = sorted(set(attrs) - REQUIRED_ATTRS - CONDITIONAL_ATTRS)
     missing = sorted(REQUIRED_ATTRS - set(attrs))
+    # Required keys may be null — build_tag is, on any untagged checkout.
+    # A conditional key may not: it is written only when what it describes
+    # exists, and a null would read as "no coverage" (#476).
+    nulled = sorted(
+        k for k in CONDITIONAL_ATTRS if k in attrs and attrs[k] is None
+    )
+    problems = []
     if undeclared:
-        raise ValueError(
-            f"export would publish undeclared attribute(s) {undeclared}. "
-            f"Declare them in REQUIRED_ATTRS or CONDITIONAL_ATTRS in "
-            f"export_zarr.py, or stop writing them (ADR-054 §2)."
+        problems.append(
+            f"undeclared attribute(s) {undeclared} — declare them in "
+            f"REQUIRED_ATTRS or CONDITIONAL_ATTRS in export_zarr.py, or "
+            f"stop writing them"
         )
     if missing:
+        problems.append(f"missing required attribute(s) {missing}")
+    if nulled:
+        problems.append(
+            f"conditional attribute(s) {nulled} written as null — omit "
+            f"them instead"
+        )
+    if problems:
         raise ValueError(
-            f"export is missing required attribute(s) {missing}; "
-            f"every export must write all of REQUIRED_ATTRS."
+            "export refused (ADR-054 §2): " + "; ".join(problems)
         )
 
 
@@ -154,6 +187,20 @@ def _attrs_from_provenance(prov: dict) -> dict:
                 last_valid[k] = v
             if k.endswith("_features") and isinstance(v, list):
                 src_feats[k] = v
+
+    declared = (
+        {f"first_valid_{src}_month_id" for src in ASSEMBLED_SOURCES}
+        | {f"last_valid_{src}_month_id" for src in ASSEMBLED_SOURCES}
+        | {f"{src}_features" for src in ASSEMBLED_SOURCES}
+    )
+    unknown = sorted((set(first_valid) | set(last_valid) | set(src_feats)) - declared)
+    if unknown:
+        raise ValueError(
+            f"assembly provenance carries {unknown}, which have the shape of "
+            f"a per-source coverage bound or feature list but name no source "
+            f"in ASSEMBLED_SOURCES. Add the source there to publish them, or "
+            f"rename the key if it is not meant for consumers (ADR-054 §2)."
+        )
 
     attrs: dict = {}
     if first_valid:
@@ -283,6 +330,17 @@ def main() -> int:
         # 2026-10-16 could not be attributed to a phase. One dict so the
         # printed table and the ledger entry cannot drift apart.
         phase_seconds: dict[str, float] = {}
+
+        # What assembly provenance will contribute to the published
+        # attributes is known before any array is read. Refuse it here,
+        # not after the scan: on the production grid that is the
+        # difference between the first second and the third hour.
+        if provenance_path.exists():
+            try:
+                _attrs_from_provenance(json.loads(provenance_path.read_text()))
+            except ValueError as exc:
+                print(f"ABORT: {exc}")
+                return 1
 
         # Load grid and metadata
         grid = np.load(grid_path, mmap_mode="r")
@@ -437,8 +495,14 @@ def main() -> int:
                 )
 
         # The declared set is the interface; a key outside it does not
-        # get published by accident.
-        check_published_attrs(attrs)
+        # get published by accident. Printed and returned like this
+        # script's other refusals, so the reason is in the run's output
+        # and not only in a traceback.
+        try:
+            check_published_attrs(attrs)
+        except ValueError as exc:
+            print(f"ABORT: {exc}")
+            return 1
 
         ds = xr.Dataset(
             data_vars=data_vars,
