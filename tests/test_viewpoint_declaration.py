@@ -103,6 +103,11 @@ def _ucdp_event(
         "high": 15,
         "type_of_violence": 1,
         "where_prec": 1,
+        # Read by activity-weighted temporal distribution, which one
+        # registered profile uses.
+        "conflict_new_id": 1,
+        "dyad_new_id": 1,
+        "side_b_new_id": 1,
         "_source_type": source_type,
         "_source_version": source_version,
         "_ingested_at": "2026-03-21T10:00:00Z",
@@ -174,6 +179,40 @@ class TestUcdpViewpointDeclares:
                     "filter_stale_versions", "min_priogrid_gid",
                     "max_type_of_violence", "seed"):
             assert getattr(config, key) != defaults.get(key), key
+
+    @pytest.mark.parametrize(
+        "name", sorted(__import__(
+            "datafactory_viewpoint.profiles", fromlist=["PROFILES"],
+        ).PROFILES),
+    )
+    def test_each_registered_profile_declares_its_own_choices(
+        self, tmp_path: Path, name: str,
+    ) -> None:
+        # #671: what is published equals what the profile registered.
+        # Spatial distribution is overridden (no crosswalk in this fixture)
+        # and checked against the override, not the profile.
+        from datafactory_viewpoint.profiles import PROFILES, load_profile
+
+        events = [_ucdp_event(1, "annual", "26.1")]
+        base = _ucdp_config(tmp_path, events)
+        config = load_profile(
+            name, base.consolidated_path,
+            output_path=base.output_path, ledger_path=base.ledger_path,
+            spatial_distribution_strategy="passthrough",
+        )
+        build_ucdp_v1(config)
+        declared = _declared(config.output_path)
+
+        registered = PROFILES[name]
+        for key in ("survivorship_strategy", "distribution_strategy",
+                    "source_distribution_map", "filter_stale_versions",
+                    "min_priogrid_gid", "max_type_of_violence", "seed"):
+            if key in registered:
+                assert declared[key] == registered[key], key
+        if "exclude_where_prec" in registered:
+            expected = list(registered["exclude_where_prec"])
+            assert declared["exclude_where_prec"] == expected
+        assert declared["profile"] == name
 
     def test_a_superseded_annual_release_is_not_declared(
         self, tmp_path: Path,

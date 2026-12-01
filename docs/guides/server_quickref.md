@@ -316,6 +316,15 @@ named keys, and the ADR-041 export-skip gate reads only `source_digest`,
 which is untouched — verified by running the gate against a stamped store
 and against a deliberately broken one.
 
+Since #671 the skip gate also reads the store's combined metadata
+(`.zmetadata`) whenever the digests say "skip". A store that lacks a field
+the running release publishes, or whose published viewpoint declarations
+differ from what assembly carried, is exported again instead of skipped
+(`why_store_metadata_is_stale` in `export_zarr.py`). A stamped store is one
+of these: its stamp is in `.zattrs` only. So the first monthly run after a
+release that adds a published field re-exports in full, which took about
+five hours on 2026-10-16 — expected, once.
+
 The script will not read the release off the current checkout. That was its
 first design and it was wrong: the box is checked out at whatever is deployed
 today, so stamping the 2026-11-22 store on 1 December would have written the

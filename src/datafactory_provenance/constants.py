@@ -10,3 +10,12 @@ VIEWS_EPOCH_YEAR: int = 1980
 #: the declaration travels inside the file it describes and cannot go
 #: missing or describe a different file (#676).
 VIEWPOINT_DECLARATION_KEY: bytes = b"views_datafactory.viewpoint"
+
+#: The version of the layout the published store is written in (ADR-054
+#: §2, ADR-050). The export writes it into the store, so a reader with
+#: nothing installed can refuse a layout it does not know. Incremented when
+#: a published field is added, removed, renamed or re-meant. The reader
+#: package keeps its own copy (``datafactory_query.output_format``), which
+#: it may not import from here; a test keeps the two equal until that
+#: package is deleted.
+CONTRACT_VERSION: str = "1.0.0"

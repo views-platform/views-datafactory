@@ -117,6 +117,85 @@ class TestDeclarationsAndTheSkip:
         assert (root / "assembled" / "grid.npy").read_bytes() == before
 
 
+class TestExportSkipSeesStaleMetadata:
+    """C-377, the export's half. The grid is not all a store publishes."""
+
+    @staticmethod
+    def _published(root: Path) -> dict:
+        meta = json.loads((root / "assembled" / "grid.zarr" / ".zmetadata").read_text())
+        return meta["metadata"][".zattrs"]
+
+    @staticmethod
+    def _built(root: Path) -> None:
+        generate(root)
+        (root / "assembled").mkdir()
+        assert _run_assembly(root).returncode == 0
+        assert _run_export(root).returncode == 0
+
+    def test_a_store_missing_a_required_attribute_is_rewritten(
+        self, tmp_path: Path,
+    ) -> None:
+        # What the served store looked like on 2026-12-01: the build
+        # identity stamped into .zattrs but absent from the combined copy
+        # readers open. Build identity is not compared by value, so only the
+        # check for required names can see this.
+        root = tmp_path
+        self._built(root)
+        zmeta = root / "assembled" / "grid.zarr" / ".zmetadata"
+        meta = json.loads(zmeta.read_text())
+        del meta["metadata"][".zattrs"]["build_tag"]
+        zmeta.write_text(json.dumps(meta))
+
+        r = _run_export(root, skip=True)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        assert "SKIP:" not in r.stdout
+        assert "build_tag" in r.stdout
+        assert "build_tag" in self._published(root)
+
+    def test_a_changed_declaration_over_an_unchanged_grid_is_published(
+        self, tmp_path: Path,
+    ) -> None:
+        # A re-fetch with no new events: assembly carries the new
+        # declaration (#676), the grid digest is unchanged, and a skip
+        # would keep publishing the old one.
+        root = tmp_path
+        self._built(root)
+        changed = {**_mod.ACLED_VIEWPOINT, "event_type_filter": ["Battles"]}
+        _mod.write_compiled_provenance(root / "compiled" / "acled", changed)
+        assert _run_assembly(root, skip=True).returncode == 0
+
+        r = _run_export(root, skip=True)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        assert "SKIP:" not in r.stdout
+        published = self._published(root)["acled_viewpoint"]
+        assert published["event_type_filter"] == ["Battles"]
+
+    def test_an_assembly_without_a_ucdp_declaration_is_not_published(
+        self, tmp_path: Path,
+    ) -> None:
+        # #671. Compiled without a declaration, assembled, then exported:
+        # the export stops before reading the grid and leaves no store.
+        root = tmp_path
+        generate(root)
+        # The generator puts UCDP's compiled grid at compiled/ itself.
+        (root / "compiled" / "provenance.json").unlink()
+        (root / "assembled").mkdir()
+        assert _run_assembly(root).returncode == 0
+
+        r = _run_export(root)
+        assert r.returncode == 1, f"{r.stdout}\n{r.stderr}"
+        assert "ABORT:" in r.stdout and "ucdp_viewpoint" in r.stdout
+        assert not (root / "assembled" / "grid.zarr").exists()
+
+    def test_an_unchanged_store_is_still_skipped(self, tmp_path: Path) -> None:
+        # The new check must not defeat the skip it is part of.
+        root = tmp_path
+        self._built(root)
+        r = _run_export(root, skip=True)
+        assert r.returncode == 0
+        assert "SKIP:" in r.stdout
+
+
 class TestFullPipelineThenSkip:
     """Run full pipeline, then run again with skip — values preserved."""
 

@@ -39,6 +39,7 @@ from pathlib import Path
 import zarr
 
 from datafactory_provenance.build_identity import resolve_build_identity
+from datafactory_provenance.constants import CONTRACT_VERSION, VIEWS_EPOCH_YEAR
 
 # ── What this export publishes ─────────────────────────────────────────
 #
@@ -75,6 +76,10 @@ REQUIRED_ATTRS: frozenset[str] = frozenset({
     "build_identity_source",
     "build_identity_resolved_at",
     "build_identity_detail",
+    # How to read the store (ADR-054 §2): the layout version, and the year
+    # VIEWS month ids count from. Neither depends on any input.
+    "contract_version",
+    "month_id_epoch",
 })
 
 #: Written only when the thing they describe exists: coverage bounds and
@@ -88,6 +93,26 @@ CONDITIONAL_ATTRS: frozenset[str] = frozenset({
     "feature_agg_types",
     "last_valid_month_id",
     "last_valid_date",
+    # What shaped the numbers (ADR-054 §2): each viewpoint's declared
+    # choices and the upstream data it drew on, carried from the viewpoint
+    # through compilation and assembly (#676). Written when assembly
+    # carried a declaration — a raw export has none.
+    "ucdp_viewpoint",
+    "acled_viewpoint",
+})
+
+#: Sources built by a viewpoint, whose declaration the store must publish
+#: whenever their data is in it (ADR-054 §2, #676).
+VIEWPOINT_SOURCES: tuple[str, ...] = ("ucdp", "acled")
+
+#: The per-source coverage dictionaries. In these a null entry would read as
+#: "no coverage", so one is refused rather than published (#476). The
+#: viewpoint dictionaries are different: a null there is a declared value —
+#: no seed, no event filter — and is published as such.
+COVERAGE_ATTRS: frozenset[str] = frozenset({
+    "first_valid_month_ids",
+    "last_valid_month_ids",
+    "source_features",
 })
 
 #: Sources whose coverage bounds and feature lists assembly records, and
@@ -125,7 +150,11 @@ def check_published_attrs(attrs: dict) -> None:
         k for k in CONDITIONAL_ATTRS
         if k in attrs and (
             attrs[k] is None
-            or (isinstance(attrs[k], dict) and None in attrs[k].values())
+            or (
+                k in COVERAGE_ATTRS
+                and isinstance(attrs[k], dict)
+                and None in attrs[k].values()
+            )
         )
     )
     problems = []
@@ -146,6 +175,48 @@ def check_published_attrs(attrs: dict) -> None:
         raise ValueError(
             "export refused (ADR-054 §2): " + "; ".join(problems)
         )
+
+
+def why_store_metadata_is_stale(store: Path, provenance_path: Path) -> str | None:
+    """Why an existing store's metadata is out of date, or ``None`` if it is not.
+
+    The export's skip compares the grid's digest, and the grid is not all a
+    store publishes. A release that adds a field, or a viewpoint whose
+    declaration changed over an identical grid, leaves the digest unchanged
+    and the published metadata stale — and a skip would keep it (C-377).
+
+    Compared against ``.zmetadata``, the copy readers open. Only what is
+    cheap to know without reading the grid is compared: the required names,
+    and every value that comes from provenance or is constant. Build
+    identity is deliberately not compared: a store skipped by a newer
+    release was still written by the older one, and says so truthfully.
+    """
+    zmetadata = store / ".zmetadata"
+    if not zmetadata.exists():
+        return "the store has no combined metadata"
+    published = json.loads(zmetadata.read_text())["metadata"].get(".zattrs", {})
+
+    missing = sorted(REQUIRED_ATTRS - set(published))
+    if missing:
+        return f"the store lacks required attribute(s) {missing}"
+
+    try:
+        prov = json.loads(provenance_path.read_text())
+        expected = _attrs_from_provenance(prov)
+    except (OSError, ValueError):
+        # Unreadable or refused provenance is the full export's to report.
+        return "assembly provenance could not be read for comparison"
+    expected["contract_version"] = CONTRACT_VERSION
+    expected["month_id_epoch"] = VIEWS_EPOCH_YEAR
+
+    from_provenance = COVERAGE_ATTRS | {"ucdp_viewpoint", "acled_viewpoint"}
+    differ = sorted(
+        k for k in set(expected) | (from_provenance & set(published))
+        if published.get(k) != expected.get(k)
+    )
+    if differ:
+        return f"published attribute(s) {differ} differ from what would be written"
+    return None
 
 
 def _attrs_from_provenance(prov: dict) -> dict:
@@ -176,6 +247,20 @@ def _attrs_from_provenance(prov: dict) -> dict:
     "not recorded" and "no coverage" are different claims, and a null
     reads as the second.
     """
+    # A source a viewpoint builds must say what shaped it before its numbers
+    # are published (ADR-054 §2). Assembly carries the declaration (#676);
+    # if it carried none, the store would publish the numbers without it,
+    # which is the blank this refuses.
+    sources = prov.get("sources", {})
+    for source in VIEWPOINT_SOURCES:
+        if sources.get(f"{source}_digest") and not sources.get(f"{source}_viewpoint"):
+            raise ValueError(
+                f"assembly provenance has {source.upper()} data but no "
+                f"{source}_viewpoint declaration, so the store could not say "
+                f"what shaped its {source.upper()} numbers. Rebuild the "
+                f"{source.upper()} viewpoint, recompile and reassemble."
+            )
+
     first_valid: dict = {}
     last_valid: dict = {}
     src_feats: dict = {}
@@ -215,6 +300,16 @@ def _attrs_from_provenance(prov: dict) -> dict:
         attrs["last_valid_month_ids"] = last_valid
     if src_feats:
         attrs["source_features"] = src_feats
+
+    # What each viewpoint declared about itself, published without the
+    # profile name: a profile is registered in code and means whatever that
+    # code says on the day, so the values are published instead (ADR-054 §2).
+    for source in VIEWPOINT_SOURCES:
+        declared = sources.get(f"{source}_viewpoint")
+        if declared:
+            attrs[f"{source}_viewpoint"] = {
+                k: v for k, v in declared.items() if k != "profile"
+            }
     return attrs
 
 
@@ -299,7 +394,13 @@ def main() -> int:
         )
 
         verdict = check_export_skip(provenance_path, output)
-        if verdict.should_skip:
+        stale_metadata = (
+            why_store_metadata_is_stale(output, provenance_path)
+            if verdict.should_skip else None
+        )
+        if verdict.should_skip and stale_metadata is not None:
+            print(f"Grid unchanged, but {stale_metadata} — re-exporting")
+        elif verdict.should_skip:
             print(f"SKIP: {verdict.reason}")
             sentinel = args.input / ".exports_required"
             if sentinel.exists():
@@ -449,6 +550,9 @@ def main() -> int:
         attrs.update(
             resolve_build_identity(Path(__file__).resolve().parent.parent),
         )
+
+        attrs["contract_version"] = CONTRACT_VERSION
+        attrs["month_id_epoch"] = VIEWS_EPOCH_YEAR
 
         # Freshness indicator (D-03): consumers can check when data
         # was last exported. ISO 8601 UTC timestamp.
