@@ -170,7 +170,7 @@ class TestModifiedInputRebuilds:
         # rewrites the provenance beside the grid. Editing grid.npy alone
         # leaves a provenance that describes another build, and assembly
         # refuses to carry a viewpoint declaration across that (#676).
-        _mod._write_compiled_provenance(
+        _mod.write_compiled_provenance(
             root / "compiled" / "acled", _mod.ACLED_VIEWPOINT,
         )
 

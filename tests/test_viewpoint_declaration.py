@@ -195,6 +195,22 @@ class TestUcdpViewpointDeclares:
             "candidate": ["26.0.11"],
         }
 
+    @pytest.mark.parametrize("column", ["_source_type", "_source_version"])
+    def test_a_row_that_cannot_be_attributed_to_a_release_is_refused(
+        self, tmp_path: Path, column: str,
+    ) -> None:
+        # Such a row cannot be declared honestly. The build stops and
+        # names the store, rather than failing somewhere in a sort.
+        broken = {**_ucdp_event(2, "annual", "26.1"), column: None}
+        config = _ucdp_config(
+            tmp_path, [_ucdp_event(1, "annual", "26.1"), broken],
+            filter_stale_versions=False,
+        )
+        with pytest.raises(ValueError, match="malformed") as refused:
+            build_ucdp_v1(config)
+        assert str(config.consolidated_path) in str(refused.value)
+        assert not config.output_path.exists()
+
     def test_the_recorded_digest_is_of_the_file_with_its_declaration(
         self, tmp_path: Path,
     ) -> None:
@@ -208,7 +224,7 @@ class TestUcdpViewpointDeclares:
 # ── ACLED: the viewpoint declares when its data was fetched ──
 
 
-def _acled_store(path: Path, harvested: list[str]) -> Path:
+def _acled_store(path: Path, harvested: list[str | None]) -> Path:
     n = len(harvested)
     path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.table({
@@ -222,7 +238,7 @@ def _acled_store(path: Path, harvested: list[str]) -> Path:
         "_source_version": ["2020_2020"] * n,
         "_ingested_at": ["2026-06-07T15:36:06+00:00"] * n,
         "_harvest_digest": ["abc"] * n,
-        "_harvest_timestamp": harvested,
+        "_harvest_timestamp": pa.array(harvested, type=pa.string()),
     }), path)
     return path
 
@@ -250,6 +266,37 @@ class TestAcledViewpointDeclares:
             "profile": config.version,
             "acled_fetched_at": "2026-05-07T14:54:18.909288+00:00",
         }
+
+    def test_a_store_whose_fetch_times_are_all_empty_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # Declaring an empty fetch time would publish "not fetched".
+        store = _acled_store(tmp_path / "store.parquet", [None, None])
+        config = AcledViewpointConfig(
+            consolidated_path=store,
+            output_path=tmp_path / "viewpoint" / "acled_v1.parquet",
+            ledger_path=tmp_path / "prov" / "ledger.jsonl",
+        )
+        with pytest.raises(ValueError, match="is empty, so when"):
+            build_acled_v1(config)
+        assert not config.output_path.exists()
+
+    def test_a_store_with_no_fetch_time_column_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        store = _acled_store(tmp_path / "store.parquet", ["2026-05-06T12:07:26+00:00"])
+        pq.write_table(pq.read_table(store).drop(["_harvest_timestamp"]), store)
+        config = AcledViewpointConfig(
+            consolidated_path=store,
+            output_path=tmp_path / "viewpoint" / "acled_v1.parquet",
+            ledger_path=tmp_path / "prov" / "ledger.jsonl",
+        )
+        # Matched on this repository's own message: without the check the
+        # reading library raises an error that also names the column, and
+        # a looser match passed with the check removed.
+        with pytest.raises(ValueError, match="cannot be declared"):
+            build_acled_v1(config)
+        assert not config.output_path.exists()
 
     def test_the_fetch_time_column_itself_stays_out_of_the_output(
         self, tmp_path: Path,

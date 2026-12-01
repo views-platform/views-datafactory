@@ -178,12 +178,32 @@ def build_acled_v1(
     # name; the most recent harvest among the rows read is the honest
     # field, and it is a fetch time, not a version (ADR-054 §2). The
     # column is stripped from the output above, so it is read on its own.
-    harvested = pq.read_table(
-        config.consolidated_path, columns=["_harvest_timestamp"],
-    ).column("_harvest_timestamp")
+    # A blank is never declared: a fetch time that is absent or empty
+    # would reach the published store as "not fetched", which is false.
+    if "_harvest_timestamp" not in schema.names:
+        err_msg = (
+            f"Consolidated store {config.consolidated_path} has no "
+            f"_harvest_timestamp column, so when its data was fetched "
+            f"cannot be declared; re-run ACLED consolidation"
+        )
+        logger.error(err_msg)
+        raise ValueError(err_msg)
+    fetched_at = pc.max(
+        pq.read_table(
+            config.consolidated_path, columns=["_harvest_timestamp"],
+        ).column("_harvest_timestamp"),
+    ).as_py()
+    if fetched_at is None:
+        err_msg = (
+            f"Every _harvest_timestamp in {config.consolidated_path} is "
+            f"empty, so when its data was fetched cannot be declared; "
+            f"re-run ACLED consolidation"
+        )
+        logger.error(err_msg)
+        raise ValueError(err_msg)
     table = with_declaration(table, {
         "profile": config.version,
-        "acled_fetched_at": pc.max(harvested).as_py(),
+        "acled_fetched_at": fetched_at,
     })
 
     config.output_path.parent.mkdir(parents=True, exist_ok=True)

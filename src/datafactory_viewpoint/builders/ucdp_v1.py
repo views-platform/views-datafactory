@@ -42,7 +42,7 @@ from datafactory_viewpoint.spatial_distribution import (
 from datafactory_viewpoint.spatial_weights import (
     build_spatial_weight_map,
 )
-from datafactory_viewpoint.survivorship import get_survivorship
+from datafactory_viewpoint.survivorship import _parse_version, get_survivorship
 from datafactory_viewpoint.temporal_distribution import (
     TemporalStrategy,
     get_distribution,
@@ -166,8 +166,6 @@ def build_ucdp_v1(
         source_types = table.column("_source_type")
         source_versions = table.column("_source_version")
         n_before = table.num_rows
-
-        from datafactory_viewpoint.survivorship import _parse_version
 
         # (a0) The latest annual release supersedes older ones
         # for the span it covers (#595).
@@ -390,10 +388,23 @@ def build_ucdp_v1(
     # source type. Taken after stale-version filtering, so a superseded
     # annual release is not named as a source of numbers it no longer
     # contributes. Declared with the output below (#676).
-    from datafactory_viewpoint.survivorship import _parse_version
-
     _kept_types = table.column("_source_type")
     _kept_versions = table.column("_source_version")
+    # Every row the consolidated store holds was tagged with both when it
+    # was ingested (ADR-013). A row without them cannot be attributed to a
+    # release, so it cannot honestly be declared and is refused here rather
+    # than failing obscurely in the sort below.
+    _untagged = _kept_types.null_count + _kept_versions.null_count
+    if _untagged:
+        err_msg = (
+            f"{_kept_types.null_count} row(s) lack _source_type and "
+            f"{_kept_versions.null_count} lack _source_version after "
+            f"stale-version filtering; the consolidated store at "
+            f"{config.consolidated_path} is malformed — re-run "
+            f"consolidation before building the viewpoint"
+        )
+        logger.error(err_msg)
+        raise ValueError(err_msg)
     ucdp_versions = {
         source_type: sorted(
             pc.filter(

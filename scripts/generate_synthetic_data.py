@@ -353,7 +353,7 @@ ACLED_VIEWPOINT = {
 }
 
 
-def _write_compiled_provenance(grid_dir: Path, viewpoint: dict) -> None:
+def write_compiled_provenance(grid_dir: Path, viewpoint: dict) -> None:
     """Write the provenance compilation leaves beside a compiled grid.
 
     The real file is written by ``write_compilation_output``. This holds
@@ -389,7 +389,7 @@ def generate(output_dir: Path) -> dict:
     np.save(ucdp_dir / "pgids.npy", pgids)
     np.save(ucdp_dir / "time_steps.npy", UCDP_MONTHS)
     (ucdp_dir / "feature_names.json").write_text(json.dumps(UCDP_FEATURES))
-    _write_compiled_provenance(ucdp_dir, UCDP_VIEWPOINT)
+    write_compiled_provenance(ucdp_dir, UCDP_VIEWPOINT)
 
     print(f"UCDP: [{n_t}, {NROW}, {NCOL}, {n_f}] = {ucdp_grid.nbytes / 1e6:.0f} MB")
 
@@ -405,7 +405,7 @@ def generate(output_dir: Path) -> dict:
     np.save(acled_dir / "pgids.npy", pgids)
     np.save(acled_dir / "time_steps.npy", ACLED_MONTHS)
     (acled_dir / "feature_names.json").write_text(json.dumps(ACLED_FEATURES))
-    _write_compiled_provenance(acled_dir, ACLED_VIEWPOINT)
+    write_compiled_provenance(acled_dir, ACLED_VIEWPOINT)
 
     acled_mb = acled_grid.nbytes / 1e6
     print(f"ACLED: [{n_t_acled}, {NROW}, {NCOL}, {n_f_acled}] = {acled_mb:.0f} MB")
