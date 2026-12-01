@@ -560,6 +560,23 @@ class TestZarrExport:
                 served.astype(np.float32), read, check_dtype=False,
             )
 
+    def test_reading_several_months_at_a_time_gives_the_same_table(
+        self, pipeline: dict, reference: Path, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The synthetic grid has 12 months, one read; read 5 at a time so a
+        # second and a partial read are exercised, and every month is kept.
+        import pandas as pd
+        from reference_support import generator
+
+        mod = generator()
+        monkeypatch.setattr(mod, "MONTHS_PER_READ", 5)
+        land_gaul = set(json.loads(
+            (reference.parent / "definitions" / "land_gaul_pgids.json").read_text()))
+        mod.write_country_month(tmp_path, self._store(pipeline), land_gaul)
+        pd.testing.assert_frame_equal(
+            self._served_country_month(tmp_path), self._served_country_month(reference))
+
     def test_the_served_country_month_table_is_on_the_grids_month_scale(
         self, pipeline: dict, reference: Path,
     ) -> None:

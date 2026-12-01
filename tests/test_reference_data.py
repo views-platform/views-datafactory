@@ -13,6 +13,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from reference_support import (
+    CELL_VALUE,
     DEFINITIONS,
     PACKAGE,
     REGION_FILES,
@@ -348,13 +349,20 @@ class TestAStoreThatCannotBeTrustedIsRefused:
 
 class TestTheCountryMonthTable:
     """#679, ADR-055: extensive features summed per country and month over
-    the land_gaul cells. The fixture's ged_sb_count is 1 on every cell, so a
-    country's sum is the number of its cells the table counted."""
+    the land_gaul cells. The fixture's ged_sb_count is CELL_VALUE on every
+    cell, so a country's sum is that times the number of its cells the table
+    counted. The Kuril Islands' cell is coded and off land: a sea cell with a
+    code, which the table must not count."""
 
     @pytest.fixture
     def out(self, tmp_path: Path) -> Path:
+        from reference_support import fixture_codes
+
         store = tmp_path / "grid.zarr"
-        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        kuril = {c: v for c, v in fixture_codes().items() if v == 249}
+        assert kuril
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
+                    codes=kuril)
         r = run(tmp_path, store)
         assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
         return tmp_path / "out"
@@ -365,8 +373,8 @@ class TestTheCountryMonthTable:
         table = pd.read_csv(out / "country_month.csv")
         region = pd.read_csv(out / "region_land_gaul.csv")
         cells = region.groupby("gaul0_code").size()
-        counted = table.set_index("country_id")["ged_sb_count"]
-        assert counted.sort_index().astype(int).to_dict() == cells.to_dict()
+        counted = table.set_index("country_id")["ged_sb_count"] / CELL_VALUE
+        assert counted.sort_index().to_dict() == cells.astype(float).to_dict()
 
     def test_a_coded_cell_outside_land_gaul_is_not_counted(self, out: Path) -> None:
         # The Kuril Islands' cell is off land in the fixture: coded, not land.
@@ -381,6 +389,7 @@ class TestTheCountryMonthTable:
 
     def test_it_holds_only_the_extensive_features(self, out: Path) -> None:
         table = pd.read_csv(out / "country_month.csv")
+        # landarea is static: per month it is not a count.
         assert list(table.columns) == ["month_id", "country_id", "ged_sb_count"]
 
     def test_the_index_lists_it(self, out: Path) -> None:
@@ -400,6 +409,46 @@ class TestTheCountryMonthTable:
         assert r.returncode == 1, r.stdout
         assert "does not declare feature_order and feature_agg_types" in r.stderr
         assert not (tmp_path / "out" / "index.json").exists()
+
+    def test_a_store_whose_features_lack_the_country_code_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc",
+                            "feature_order": ["ged_sb_count", "landarea"],
+                            "feature_agg_types": ["extensive", "static"]})
+        r = run(tmp_path, store)
+        assert r.returncode == 1, r.stdout
+        assert "lacks gaul0_code or month_id" in r.stderr
+
+    def test_a_failed_sum_publishes_nothing_and_leaves_no_staging(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The conservation check raises RuntimeError (ADR-040); the run must
+        # refuse like any other failure, with nothing left half-written.
+        import sys
+
+        from reference_support import generator
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        gaul = tmp_path / "gaul"
+        write_gaul(gaul)
+        out = tmp_path / "out"
+        mod = generator()
+
+        def fails(*_a: object, **_k: object) -> None:
+            raise RuntimeError("conservation violated")
+
+        monkeypatch.setattr(mod, "write_country_month", fails)
+        monkeypatch.setenv("VIEWS_PIPELINE_LOCK_HELD", "1")
+        monkeypatch.setattr(sys, "argv", [
+            "export_reference_data.py", "--store", str(store), "--gaul-dir",
+            str(gaul), "--definitions-dir", str(DEFINITIONS),
+            "--output-dir", str(out)])
+        assert mod.main() == 1
+        assert not (out / "index.json").exists()
+        assert not (out / ".staging").exists()
 
     def test_a_store_whose_month_ids_are_on_another_scale_is_refused(
         self, tmp_path: Path,
