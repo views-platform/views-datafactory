@@ -1,9 +1,10 @@
-"""Tests for export logic in export_dataframe.py.
+"""Tests for grid_to_dataframe, the grid-to-table conversion.
 
 Addresses C-102: no tests for dataframe export. Tests sparse vs
 dense modes, month_id epoch encoding, and empty grid handling.
 Most conversion logic is already tested in test_adapters.py —
-these tests cover the script-level integration points.
+these tests were written for scripts/export_dataframe.py, removed in
+#680, and still cover the adapter that load_dataset uses.
 """
 
 from __future__ import annotations

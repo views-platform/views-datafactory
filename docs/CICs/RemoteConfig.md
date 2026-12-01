@@ -29,7 +29,6 @@ Default values point to the Hetzner deployment at `204.168.219.108`. Follows the
 
 - Guarantees immutability (frozen dataclass)
 - Guarantees a well-formed `zarr_url` property: `{scheme}://{server}{zarr_path}`
-- Guarantees a well-formed `parquet_url` property: `{scheme}://{server}/dataframe.parquet` (path is fixed, not configurable)
 - Provides a module-level `DEFAULT_REMOTE` singleton for standard use
 
 ---
@@ -47,7 +46,7 @@ No `__post_init__` validation beyond frozen enforcement. Fields are trusted as s
 ## 5. Outputs and Side Effects
 
 - No side effects. Pure configuration container.
-- Properties `zarr_url` and `parquet_url` are computed from stored fields.
+- Property `zarr_url` is computed from stored fields. (`parquet_url` was removed on 2026-12-01 with the served `dataframe.parquet`, #680.)
 
 ---
 

@@ -7,6 +7,7 @@ sidecar coordinate files and provenance.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -28,7 +29,10 @@ from datafactory_compilation.output import write_compilation_output
 from datafactory_compilation.preflight import check_disk_space
 from datafactory_priogrid.cell_generator import generate_grid
 from datafactory_priogrid.temporal_generator import generate_time_steps
-from datafactory_provenance import compute_file_digest
+from datafactory_provenance import (
+    VIEWPOINT_DECLARATION_KEY,
+    compute_file_digest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +307,29 @@ def compile_grid(config: CompilationConfig) -> Path:
 
     # Read only the columns needed for placement + aggregation
     needed_cols = _required_columns(config)
-    available_cols = set(pq.read_schema(config.source_path).names)
+    source_schema = pq.read_schema(config.source_path)
+    available_cols = set(source_schema.names)
+
+    # What the source says shaped it, read from the same file whose digest
+    # was just taken — so it cannot describe some other parquet. Absent on
+    # a source no viewpoint built, such as a raw snapshot (#676).
+    _declared = (source_schema.metadata or {}).get(
+        VIEWPOINT_DECLARATION_KEY,
+    )
+    viewpoint_declaration = None
+    if _declared is not None:
+        try:
+            viewpoint_declaration = json.loads(_declared)
+        except json.JSONDecodeError as exc:
+            viewpoint_declaration = exc
+        if not isinstance(viewpoint_declaration, dict):
+            err_msg = (
+                f"{config.source_path} carries a viewpoint declaration that "
+                f"is not a JSON object; it cannot be carried towards the "
+                f"published store. Rebuild the viewpoint."
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg)
     missing_cols = needed_cols - available_cols
     if missing_cols:
         err_msg = (
@@ -412,6 +438,7 @@ def compile_grid(config: CompilationConfig) -> Path:
             dataset_id=DATASET_ID,
             source_path=config.source_path,
             source_digest=source_digest,
+            viewpoint=viewpoint_declaration,
         placement={
             "pgid_field": config.pgid_field,
             "date_field": config.date_field,

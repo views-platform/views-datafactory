@@ -186,6 +186,46 @@ These ADRs form the architectural constitution of the repository.
 - **ADR-053** -- Temporal Distribution of Imprecise UCDP Events (Known Temporal Imprecision)
   ADR-049's twin on the other axis. UCDP events where `date_prec` >= 4 declares the month unknown are distributed across their spanned months, weighted by observed monthly activity in the same conflict (dyad-first cascade), through the same conserving rounder. Fixes a measured calendar artifact: December carried 12.27% of all state-based fatalities, October 13.33%, because `date_end_only` stacked every annual summary event on its end month — and the spatial fix alone makes December *worse* (15.60%). Restores what the legacy ingestor already did, with a declared trigger instead of a magnitude proxy and exact conservation instead of `ceil`. **Accepted**. **Amended 2026-11-10**: the production pipeline now invokes `kgi_kti_activity` — the separate gated action the original deliberately declined to take — which drops the artifact cell-month from 113,395 to 240 and December's share to 6.62%, at the cost of +22.6% total fatalities as previously-excluded imprecise events are readmitted. `production_parity` stays registered and reachable.
 
+- **ADR-054** -- views-datafactory is a Program that Publishes a Self-Describing Artifact, Not a Library
+  Answers the question fifty-three ADRs left open and #619 has carried since 2026-11-21: library,
+  service, or something else. Derived from three evidence sources only — what is failing now, what
+  has failed before in our own issues and risk notes, and what seven works say. The incident record
+  splits cleanly: library costs are version skew (a frozen pin behind #527 moved forecast-lane
+  fatality mass 2.9–7.3% for ten weeks; a credential fix sat unreached in consumer environments),
+  program costs are staleness and never a wrong number (#638, #594/#595/#628). The 2026-11-24
+  incident is the one that forced it — eighteen downstream model runs spanned two store builds
+  because our *client library version* was the only provenance a consumer could record.
+  **Decision:** a program. Nothing installable is on the consumer's data path; the artifact must be
+  self-describing, and every field it publishes must resolve to one source, operation or choice;
+  anything a consumer needs that is not derivable is served rather than bundled; the distribution's
+  audience is the host that runs the pipeline, so publishing a numbered release is a deployment
+  mechanism and not a consumer offer; the distribution is frozen now and deleted when no consumer
+  imports it. Explicitly not microservices. Packaging the scripts with entry points is what makes a
+  one-command deploy possible and deletes the hand-edited tag file behind both the five-day version
+  drift and #638 — the argument there is Nygard ch. 14 on hand-edited production configuration.
+  Hohpe & Woolf ch. 2 names the style File Transfer, the first and least sophisticated of their
+  four, chosen because it needs one unattended monthly run and nothing that must be up for a
+  consumer to read; Newman ch. 4 endorses it for multi-gigabyte volumes and ch. 5 argues against a
+  client library written by the server's own authors. Open questions are deliberately deferred and
+  named: transport security and whether a credential is needed at all (#670, its own ADR), the
+  per-country cell list (#669), region definitions as served files (#651). **Accepted 2026-12-01.**
+  **Amended 2026-12-01**: consumer readers live at the edge — views-models, views-postprocessing,
+  experimental and paper repositories — and views-pipeline-core names no data source; the producer
+  therefore serves a `month_id` coordinate, region files with country codes and the country-month
+  table (epic #673); the installable program becomes its own later epic; three open questions the
+  accepted clauses already answered are marked resolved. A second amendment of the same date corrects one
+  statement in §5: the data path's redirect behaviour was measured on 2026-11-24, and it forwards the
+  credential.
+
+- **ADR-055** -- The Served Country-Month Table Adds Up Land Cells With a Country
+  Decides the cell set of the country-month table that epic #673 serves. Today a consumer's
+  country totals depend on the region it requests: `global` also counts 30,836 coded sea cells,
+  which in the most recent year hold up to 0.93% of a country's ACLED riots, 0.29% of its UCDP
+  state-based events and about 0.15% of its population (measured 2026-12-01). **Decision:** the
+  table sums the cells of the served `land_gaul` region file, matching every `land` and
+  `land_gaul` request; the one `global` configuration loses those shares. Two tables were rejected
+  as moving the choice onto every reader. **Accepted 2026-12-01.**
+
 These must comply with the constitutional ADRs above.
 
 ---

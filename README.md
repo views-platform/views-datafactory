@@ -302,7 +302,6 @@ views-datafactory/
 │   ├── run_shdi_pipeline.py                             SHDI end-to-end pipeline
 │   ├── assemble_grid.py                                UCDP + ACLED + GHS-POP + GHS-BUILT-S + V-Dem + SHDI + static + admin
 │   ├── generate_consumer_data.py                      Factory → VIEWSER parquet for training
-│   ├── export_dataframe.py                             Grid → DataFrame export
 │   ├── export_zarr.py                                  Grid → zarr store (HTTP-servable)
 │   ├── preflight.py                                    Pre-pipeline disk + env checks
 │   ├── check_health.py                                 System health check
@@ -336,8 +335,8 @@ Everything a consumer needs is served:
 | What | Where |
 |---|---|
 | The grid | `http://204.168.219.108/grid.zarr` |
-| The same data as a table | `http://204.168.219.108/dataframe.parquet` |
 | What each code means, which cells are in which region | `http://204.168.219.108/reference/index.json` |
+| Country-month totals, over the land cells that have a country | `http://204.168.219.108/reference/country_month.csv` |
 | Which release built what you read | the `build_*` keys in `grid.zarr/.zattrs` |
 
 `reference/index.json` names every other reference file and states three
@@ -417,7 +416,6 @@ uv run python scripts/visualize_audit.py           # 15 audit plots → reports/
 
 # Export for downstream consumers
 uv run python scripts/export_zarr.py               # grid → zarr store (HTTP-servable)
-uv run python scripts/export_dataframe.py          # grid → DataFrame CSV
 ```
 
 ```python

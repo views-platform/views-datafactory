@@ -91,7 +91,7 @@ month. Branches can change; tags cannot.
 
 /srv/views-data/                 ← Caddy web server root
 ├── grid.zarr → symlink → /home/views-deploy/.../grid.zarr
-└── dataframe.parquet → symlink → /home/views-deploy/.../dataframe.parquet
+└── reference/                   ← written directly by export_reference_data.py
 ```
 
 ### How data reaches consumers
@@ -161,7 +161,7 @@ sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv 
 
 # 3. Export
 sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/export_zarr.py'
-sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/export_dataframe.py'
+sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/export_reference_data.py --store data/assembled/grid.zarr --output-dir /srv/views-data/reference'
 
 # 4. Health check
 sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/check_health.py'

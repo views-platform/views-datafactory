@@ -41,6 +41,10 @@ from datafactory_provenance.source_registry import (
 )
 from datafactory_query.defaults import DEFAULT_REMOTE
 
+#: Arrays in the store that are coordinates, not features. Kept equal to
+#: PUBLISHED_COORDS in export_zarr.py by a test.
+COORDINATES: frozenset[str] = frozenset({"time", "lat", "lon", "pgid", "month_id"})
+
 DEFAULT_SERVER = DEFAULT_REMOTE.server
 DEFAULT_PORT = 80
 
@@ -91,7 +95,6 @@ def main() -> int:
     port = args.port
     base_url = f"http://{server}:{port}" if port != 80 else f"http://{server}"
     zarr_url = f"{base_url}/grid.zarr"
-    parquet_url = f"{base_url}/dataframe.parquet"
     n_passed = 0
     n_failed = 0
 
@@ -102,7 +105,7 @@ def main() -> int:
     print()
 
     # ---- Check 1: Connectivity ----
-    step = " 1/11  Connectivity"
+    step = " 1/10  Connectivity"
     try:
         sock = socket.create_connection((server, port), timeout=10)
         sock.close()
@@ -119,7 +122,7 @@ def main() -> int:
     # ---- Check 2: Auth enforcement ----
     # Use a fresh Session with trust_env=False to prevent
     # auto-reading ~/.netrc credentials for this test.
-    step = " 2/11  Auth enforcement"
+    step = " 2/10  Auth enforcement"
     try:
         no_auth = requests.Session()
         no_auth.trust_env = False
@@ -138,7 +141,7 @@ def main() -> int:
         n_failed += 1
 
     # ---- Check 3: Netrc credentials ----
-    step = " 3/11  Netrc credentials"
+    step = " 3/10  Netrc credentials"
     auth_tuple = None
     try:
         netrc_path = Path.home() / ".netrc"
@@ -176,7 +179,7 @@ def main() -> int:
         return 1
 
     # ---- Check 4: Metadata ----
-    step = " 4/11  Metadata"
+    step = " 4/10  Metadata"
     metadata = None
     try:
         resp = requests.get(
@@ -192,7 +195,7 @@ def main() -> int:
             k.split("/")[0]
             for k in meta_keys
             if k.endswith("/.zarray")
-            and k.split("/")[0] not in ("time", "lat", "lon", "pgid")
+            and k.split("/")[0] not in COORDINATES
         ]
         n_vars = len(data_vars)
         ok = _result(step, True, f".zmetadata: {n_vars} features")
@@ -204,7 +207,7 @@ def main() -> int:
         n_failed += 1
 
     # ---- Check 5: Dataset attributes ----
-    step = " 5/11  Dataset attributes"
+    step = " 5/10  Dataset attributes"
     if metadata:
         try:
             attrs = metadata["metadata"][".zattrs"]
@@ -251,7 +254,7 @@ def main() -> int:
         n_failed += 1
 
     # ---- Check 6: Dimensions ----
-    step = " 6/11  Dimensions"
+    step = " 6/10  Dimensions"
     if metadata:
         try:
             meta = metadata["metadata"]
@@ -286,7 +289,7 @@ def main() -> int:
         n_failed += 1
 
     # ---- Check 7: Variables ----
-    step = " 7/11  Variables"
+    step = " 7/10  Variables"
     if metadata:
         try:
             meta_keys = metadata.get("metadata", {})
@@ -294,7 +297,7 @@ def main() -> int:
                 k.split("/")[0]
                 for k in meta_keys
                 if k.endswith("/.zarray")
-                and k.split("/")[0] not in ("time", "lat", "lon", "pgid")
+                and k.split("/")[0] not in COORDINATES
             }
             missing = EXPECTED_FEATURES - found_vars
             if missing:
@@ -325,7 +328,7 @@ def main() -> int:
     # ---- Check 8: Data access (xarray) ----
     # Reads netrc credentials and wraps them in aiohttp.BasicAuth
     # (required by fsspec's aiohttp backend — C-96).
-    step = " 8/11  Data access"
+    step = " 8/10  Data access"
     ds = None
     try:
         import aiohttp
@@ -357,7 +360,7 @@ def main() -> int:
         n_failed += 1
 
     # ---- Check 9: Data sanity ----
-    step = " 9/11  Data sanity"
+    step = " 9/10  Data sanity"
     if ds is not None:
         try:
             import numpy as np
@@ -388,31 +391,8 @@ def main() -> int:
     else:
         n_failed += 1
 
-    # ---- Check 10: Parquet ----
-    step = "10/11  Parquet"
-    try:
-        resp = requests.head(
-            parquet_url,
-            auth=auth_tuple,
-            timeout=30,
-        )
-        if resp.status_code == 200:
-            size_mb = int(resp.headers.get("content-length", 0)) / 1e6
-            ok = _result(
-                step, True,
-                f"dataframe.parquet available ({size_mb:.0f} MB)",
-            )
-        else:
-            ok = _result(step, False, f"HTTP {resp.status_code}")
-    except Exception as e:
-        ok = _result(step, False, str(e))
-    if ok:
-        n_passed += 1
-    else:
-        n_failed += 1
-
-    # ---- Check 11: Status page (public, no auth) ----
-    step = "11/11  Status page"
+    # ---- Check 10: Status page (public, no auth) ----
+    step = "10/10  Status page"
     status_url = f"{base_url}/status.html"
     try:
         no_auth_status = requests.Session()

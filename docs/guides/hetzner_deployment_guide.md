@@ -248,9 +248,6 @@ education index, income index — all bounded [0, 1].
 # Check the zarr store exists
 ls -lh data/assembled/grid.zarr/
 
-# Check the parquet exists
-ls -lh data/compiled/dataframe.parquet
-
 # Quick test with Python
 uv run python -c "
 import xarray as xr
@@ -282,7 +279,6 @@ mkdir -p /srv/views-data
 
 # Symlink the exports into it
 ln -sf ~/views-datafactory/data/assembled/grid.zarr /srv/views-data/grid.zarr
-ln -sf ~/views-datafactory/data/compiled/dataframe.parquet /srv/views-data/dataframe.parquet
 ln -sf ~/views-datafactory/data/status.html /srv/views-data/status.html
 
 # The reference tables get no link. Create the directory and hand it to the
@@ -369,7 +365,7 @@ single-user access.
 ```
 
 The `@protected` matcher exempts `/status.html` from authentication
-(ADR-038). Data artifacts (grid.zarr, dataframe.parquet) remain
+(ADR-038). Data artifacts (grid.zarr, reference/) remain
 auth-gated. To add more public pages, extend the matcher:
 `@protected not path /status.html /health.html`.
 
@@ -635,7 +631,7 @@ This runs 10 checks against the remote server:
 | 7. Variables | 6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 22 V-Dem + 4 SHDI + 34 static + 3 admin = 79 |
 | 8. Data access | xarray opens store, loads 1 chunk |
 | 9. Data sanity | ged_sb_best has plausible non-zero values |
-| 10. Parquet | dataframe.parquet downloadable |
+| 10. Status page | `status.html` is served without authentication |
 
 The script reads credentials from `~/.netrc` for HTTP checks and
 constructs `aiohttp.BasicAuth` for the xarray check.
@@ -682,19 +678,19 @@ a `(user, pass)` tuple. The `netrc` module returns the raw values;
 `aiohttp.BasicAuth()` wraps them. This is 3 lines of boilerplate
 that could be extracted to a helper if it recurs across scripts.
 
-**pandas (parquet) — via requests (reads ~/.netrc automatically):**
+**pandas (CSV) — via requests (reads ~/.netrc automatically):**
 
 ```python
+import io
+
 import pandas as pd
 import requests
 
 # Auth handled by ~/.netrc — no explicit credentials
 resp = requests.get(
-    "http://204.168.219.108/dataframe.parquet",
+    "http://204.168.219.108/reference/country_month.csv",
 )
-with open("dataframe.parquet", "wb") as f:
-    f.write(resp.content)
-df = pd.read_parquet("dataframe.parquet")
+df = pd.read_csv(io.StringIO(resp.text))
 print(df.head())
 ```
 
@@ -768,9 +764,6 @@ Consumers access the data with:
 ```python
 # Zarr (subsets, lazy loading)
 ds = xr.open_zarr("http://204.168.219.108/grid.zarr", ...)
-
-# Parquet (full download)
-df = pd.read_parquet("http://204.168.219.108/dataframe.parquet")
 ```
 
 ---
@@ -1087,7 +1080,7 @@ views-deploy (pipeline operations — non-interactive, no sudo)
 caddy (web server — systemd-managed, runs as 'caddy' user)
 ├── Reads /srv/views-data/     — static file serving root
 │   ├── grid.zarr → /home/views-deploy/.../data/assembled/grid.zarr
-│   └── dataframe.parquet → /home/views-deploy/.../data/compiled/...
+│   └── reference/              — written directly by export_reference_data.py
 └── Traverses /home/views-deploy/ (requires o+x permission)
 
 simon, <colleague> (human operators — named accounts with sudo)
@@ -1153,7 +1146,6 @@ chown views-deploy:views-deploy /home/views-deploy/.views-deploy-tag
 # We update them to point to /home/views-deploy/views-datafactory/data/...
 # -sf overwrites the old symlink atomically.
 ln -sf /home/views-deploy/views-datafactory/data/assembled/grid.zarr /srv/views-data/grid.zarr
-ln -sf /home/views-deploy/views-datafactory/data/compiled/dataframe.parquet /srv/views-data/dataframe.parquet
 ln -sf /home/views-deploy/views-datafactory/data/status.html /srv/views-data/status.html
 install -d -o views-deploy -g views-deploy /srv/views-data/reference
 
@@ -1226,7 +1218,6 @@ mv /home/views-deploy/views-datafactory/data /root/views-datafactory/data
 
 # Restore symlinks to root's paths
 ln -sf /root/views-datafactory/data/assembled/grid.zarr /srv/views-data/grid.zarr
-ln -sf /root/views-datafactory/data/compiled/dataframe.parquet /srv/views-data/dataframe.parquet
 ln -sf /root/views-datafactory/data/status.html /srv/views-data/status.html
 
 # Restore root's cron

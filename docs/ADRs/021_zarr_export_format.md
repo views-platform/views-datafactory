@@ -161,6 +161,10 @@ practice for gridded spatiotemporal datasets (cf. ERA5, CMIP6).
 
 ---
 
+## Amendment — 2026-12-01: a `month_id` coordinate
+
+The store gains a fifth coordinate, `month_id`: the VIEWS month id of each time step, an int32 along `time`, written by the export from the same function as the `last_valid_month_id` attribute (#677, epoch #673). It is a coordinate, not a feature: the data variables and `n_features` are unchanged. The Dataset structure under Decision is otherwise as stated. Readers select on it without applying the 1980 epoch, which the store also publishes as `month_id_epoch`.
+
 ## References
 
 - ADR-012: Four-layer data architecture (compilation output format)

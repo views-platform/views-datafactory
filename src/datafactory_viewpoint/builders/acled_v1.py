@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pyarrow as pa
@@ -27,6 +28,7 @@ from datafactory_provenance import (
     compute_file_digest,
 )
 from datafactory_viewpoint.builders import register_builder
+from datafactory_viewpoint.declaration import with_declaration
 from datafactory_viewpoint.viewpoint_result import ViewpointResult
 
 logger = logging.getLogger(__name__)
@@ -93,6 +95,53 @@ def _assign_date_month(event_date: str) -> str:
     return event_date[:7]
 
 
+def _fetch_time_per_batch(table: pa.Table, store: Path) -> dict[str, str]:
+    """The latest fetch of each harvested batch among ``table``'s rows.
+
+    Keyed by the batch label consolidation records (``_source_version``,
+    for example ``2020_2025``), each value an ISO-8601 instant in UTC.
+    Compared as instants, not as text, so a change of offset notation
+    cannot reorder them.
+
+    Raises:
+        ValueError: A batch has no fetch time, or one with no time zone.
+            Neither can be declared honestly: a blank reads as "not
+            fetched", and a time with no zone names no instant.
+    """
+    latest: dict[str, datetime] = {}
+    for batch, fetched in zip(
+        table.column("_source_version").to_pylist(),
+        table.column("_harvest_timestamp").to_pylist(),
+        strict=True,
+    ):
+        if not batch or fetched is None or fetched == "":
+            err_msg = (
+                f"A row in {store} has no batch label or no fetch time, so "
+                f"when its data was fetched cannot be declared; re-run ACLED "
+                f"consolidation"
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg)
+        instant = (
+            fetched if isinstance(fetched, datetime)
+            else datetime.fromisoformat(fetched)
+        )
+        if instant.tzinfo is None:
+            err_msg = (
+                f"Batch {batch!r} in {store} carries a fetch time with no "
+                f"time zone ({fetched!r}), which names no instant; re-run "
+                f"ACLED consolidation"
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg)
+        if batch not in latest or instant > latest[batch]:
+            latest[batch] = instant
+    return {
+        batch: latest[batch].astimezone(UTC).isoformat()
+        for batch in sorted(latest)
+    }
+
+
 def build_acled_v1(
     config: AcledViewpointConfig,
 ) -> ViewpointResult:
@@ -119,10 +168,24 @@ def build_acled_v1(
         logger.error(err_msg)
         raise ValueError(err_msg)
 
+    # A blank is never declared: a fetch time that is absent would reach
+    # the published store as "not fetched", which is false (#676).
+    if "_harvest_timestamp" not in schema.names:
+        err_msg = (
+            f"Consolidated store {config.consolidated_path} has no "
+            f"_harvest_timestamp column, so when its data was fetched "
+            f"cannot be declared; re-run ACLED consolidation"
+        )
+        logger.error(err_msg)
+        raise ValueError(err_msg)
+
     skip_cols = STRIPPED_FIELDS - REQUIRED_CONSOLIDATED_FIELDS
+    # The fetch time is read with the rows, so it can be taken over the
+    # rows the build keeps, and dropped before the output is written.
     keep_cols = [
         c for c in schema.names
         if c not in skip_cols
+        or c in ("_harvest_timestamp", "_source_version")
     ]
     table = pq.read_table(
         config.consolidated_path, columns=keep_cols,
@@ -171,6 +234,31 @@ def build_acled_v1(
             f"input ({n_input}) != "
             f"output ({n_output}) + filtered ({n_filtered})"
         )
+
+    # When this data was fetched, carried inside the file (#676). ACLED
+    # does not version its back catalogue, so there is no release to name.
+    # It is harvested one batch of years at a time, and a past year, once
+    # cached, is not fetched again: a single "fetched at" would be true of
+    # the current batch only and false of every older one. So the fetch
+    # time is declared per batch, over the rows kept, each value exact.
+    if "_source_version" not in table.column_names:
+        err_msg = (
+            f"Consolidated store {config.consolidated_path} has no "
+            f"_source_version column, so its rows cannot be attributed to a "
+            f"fetch; re-run ACLED consolidation"
+        )
+        logger.error(err_msg)
+        raise ValueError(err_msg)
+    fetched_per_batch = _fetch_time_per_batch(table, config.consolidated_path)
+    table = table.drop(["_harvest_timestamp", "_source_version"])
+    table = with_declaration(table, {
+        "profile": config.version,
+        "event_type_filter": (
+            sorted(config.event_type_filter)
+            if config.event_type_filter is not None else None
+        ),
+        "acled_fetched_per_batch": fetched_per_batch,
+    })
 
     config.output_path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(table, config.output_path)

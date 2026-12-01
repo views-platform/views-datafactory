@@ -10,6 +10,7 @@ Total runtime: ~10 seconds (vs 103 minutes on authentic data).
 
 from __future__ import annotations
 
+import functools
 import importlib
 import importlib.util
 import json
@@ -29,6 +30,39 @@ _mod = importlib.util.module_from_spec(_spec)  # type: ignore[arg-type]
 _spec.loader.exec_module(_mod)  # type: ignore[union-attr]
 
 generate = _mod.generate
+
+_REPO = Path(__file__).resolve().parent.parent
+
+
+@functools.cache
+def _export():
+    """The export script as a module, loaded on first use.
+
+    Loaded lazily and by this file's own path: an import error in the
+    script then fails the tests that need it, not the collection of the
+    whole suite, and the load does not depend on the working directory.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "export_zarr", _REPO / "scripts" / "export_zarr.py",
+    )
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+#: The root attributes the store carried when the declared list was
+#: introduced (#675). Consumers read these by name, so the epic's rule is
+#: additions only: a name leaves this set only as a deliberate, announced
+#: breaking change, never as a side effect of an edit to the export.
+PUBLISHED_AT_675 = frozenset({
+    "title", "crs", "resolution_degrees", "source", "n_features",
+    "feature_order", "source_digest", "export_timestamp",
+    "build_tag", "build_commit", "build_tree_dirty",
+    "build_package_version", "build_identity_source",
+    "build_identity_resolved_at", "build_identity_detail",
+    "first_valid_month_ids", "last_valid_month_ids", "source_features",
+    "feature_agg_types", "last_valid_month_id", "last_valid_date",
+})
 ROW_A, COL_A = _mod.ROW_A, _mod.COL_A
 ROW_B, COL_B = _mod.ROW_B, _mod.COL_B
 PGID_A, PGID_B = _mod.PGID_A, _mod.PGID_B
@@ -191,6 +225,20 @@ class TestAssemblyProvenance:
         prov = json.loads(prov_path.read_text())
         assert "output_digest" in prov
 
+    def test_what_the_viewpoints_declared_is_carried_into_assembly(
+        self, pipeline: dict,
+    ) -> None:
+        # #676. The synthetic compiled grids carry planted declarations,
+        # as compilation leaves them beside a real grid. The real assembly
+        # script must bring both into its own provenance unchanged — this
+        # is the file the export reads, and the only route by which the
+        # selection choices and source versions reach the store.
+        sources = json.loads(
+            (pipeline["assembled"] / "provenance.json").read_text()
+        )["sources"]
+        assert sources["ucdp_viewpoint"] == _mod.UCDP_VIEWPOINT
+        assert sources["acled_viewpoint"] == _mod.ACLED_VIEWPOINT
+
 
 # ── Zarr export ────────────────────────────────────────────
 
@@ -225,6 +273,519 @@ class TestZarrExport:
 
     def test_sentinel_cleared(self, pipeline: dict) -> None:
         assert not (pipeline["assembled"] / ".exports_required").exists()
+
+    # ── #675: what the store says about itself ─────────────
+    #
+    # The root attributes are the interface a consumer has once nothing
+    # is installed (ADR-054 §2). These read the store written by the real
+    # export, and they read it through `.zmetadata` — the combined copy
+    # `xr.open_zarr` opens. An attribute that reaches `.zattrs` alone is
+    # seen by code that fetches that file directly and by nothing that
+    # uses the standard library, which is how the build identity stamped
+    # on 2026-11-30 came to be invisible to ordinary readers.
+
+    @staticmethod
+    def _store(pipeline: dict) -> Path:
+        return pipeline["assembled"] / "grid.zarr"
+
+    def _direct_attrs(self, pipeline: dict) -> dict:
+        return json.loads((self._store(pipeline) / ".zattrs").read_text())
+
+    def _consolidated(self, pipeline: dict) -> dict:
+        return json.loads(
+            (self._store(pipeline) / ".zmetadata").read_text()
+        )["metadata"]
+
+    def test_export_writes_exactly_the_declared_attributes(
+        self, pipeline: dict,
+    ) -> None:
+        # The synthetic pipeline has ACLED coverage bounds, an aggregation
+        # sidecar and UCDP data, so every conditional attribute applies
+        # and the published set is the whole declared set: none missing,
+        # none extra. The case where none applies is the bare export
+        # below.
+        export = _export()
+        declared = export.REQUIRED_ATTRS | export.CONDITIONAL_ATTRS
+        assert set(self._consolidated(pipeline)[".zattrs"]) == declared
+
+    def test_no_published_attribute_has_been_removed_or_renamed(
+        self, pipeline: dict,
+    ) -> None:
+        published = set(self._consolidated(pipeline)[".zattrs"])
+        assert published >= PUBLISHED_AT_675, (
+            f"no longer published: {sorted(PUBLISHED_AT_675 - published)}"
+        )
+
+    def test_consolidated_metadata_agrees_with_the_store(
+        self, pipeline: dict,
+    ) -> None:
+        # Every metadata file on disk, root and per array, against its
+        # copy in .zmetadata — in both directions. A key written to any
+        # of them after consolidation is one ordinary readers never see.
+        store = self._store(pipeline)
+        consolidated = self._consolidated(pipeline)
+        on_disk = {
+            str(path.relative_to(store)): json.loads(path.read_text())
+            for name in (".zattrs", ".zarray", ".zgroup")
+            for path in store.rglob(name)
+        }
+        assert on_disk == consolidated
+
+    def test_a_consumer_opening_the_store_sees_every_attribute(
+        self, pipeline: dict,
+    ) -> None:
+        import xarray as xr
+
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
+        try:
+            assert set(ds.attrs) == set(self._direct_attrs(pipeline))
+        finally:
+            ds.close()
+
+    def test_export_writes_exactly_the_declared_arrays(
+        self, pipeline: dict,
+    ) -> None:
+        import xarray as xr
+
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
+        try:
+            assert set(ds.coords) == _export().PUBLISHED_COORDS
+            # One data variable per feature, and nothing else: an array
+            # that feature_order does not name is published all the same.
+            # Compared as sets — the store lists arrays alphabetically,
+            # which is why feature_order exists at all.
+            assert set(ds.data_vars) == set(ds.attrs["feature_order"])
+            assert len(ds.data_vars) == ds.attrs["n_features"]
+            # And feature_order itself, in order: a reader pairs it
+            # position by position with feature_agg_types.
+            assert ds.attrs["feature_order"] == json.loads(
+                (pipeline["assembled"] / "feature_names.json").read_text()
+            )
+        finally:
+            ds.close()
+
+    def test_coordinates_carry_the_values_assembly_wrote(
+        self, pipeline: dict,
+    ) -> None:
+        # Names alone are not enough: a reader that selects a cell or a
+        # month by label depends on the values, and the older tests above
+        # index the store by position.
+        import xarray as xr
+
+        from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
+
+        assembled = pipeline["assembled"]
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
+        try:
+            cfg = DEFAULT_GRID_CONFIG
+            np.testing.assert_array_equal(
+                ds["pgid"].values, np.load(assembled / "pgids.npy"),
+            )
+            # To the day: a label moved inside its month still decodes to
+            # the right month and would pass a month-level comparison.
+            np.testing.assert_array_equal(
+                ds["time"].values.astype("datetime64[D]"),
+                np.load(assembled / "time_steps.npy").astype("datetime64[D]"),
+            )
+            np.testing.assert_allclose(
+                ds["lat"].values,
+                cfg.south + cfg.resolution / 2
+                + cfg.resolution * np.arange(cfg.nrow),
+            )
+            np.testing.assert_allclose(
+                ds["lon"].values,
+                cfg.west + cfg.resolution / 2
+                + cfg.resolution * np.arange(cfg.ncol),
+            )
+            # And the label a consumer would use reaches the planted cell.
+            cell = ds["ged_sb_best"].where(ds["pgid"] == PGID_A, drop=True)
+            assert float(cell.isel(time=0).squeeze()) == 7.0
+        finally:
+            ds.close()
+
+    def test_the_layout_version_and_month_epoch_are_published(
+        self, pipeline: dict,
+    ) -> None:
+        # #671. A reader with nothing installed learns from the store which
+        # layout it holds and where month ids count from.
+        from datafactory_provenance.constants import (
+            CONTRACT_VERSION,
+            VIEWS_EPOCH_YEAR,
+        )
+        from datafactory_query import output_format
+
+        attrs = self._consolidated(pipeline)[".zattrs"]
+        assert attrs["contract_version"] == CONTRACT_VERSION
+        assert attrs["month_id_epoch"] == VIEWS_EPOCH_YEAR
+        # The reader package keeps its own copy and may not import the
+        # program's; the two, and the language-neutral contract file, stay
+        # equal until that package is deleted (ADR-054 §5).
+        contract = json.loads(
+            (Path(__file__).parent / "fixtures" / "feature_frame_contract"
+             / "contract.json").read_text(),
+        )
+        assert output_format.CONTRACT_VERSION == CONTRACT_VERSION
+        assert contract["contract_version"] == CONTRACT_VERSION
+
+    def test_what_the_viewpoints_declared_is_published_without_the_profile(
+        self, pipeline: dict,
+    ) -> None:
+        # #671. The choices and upstream versions behind the numbers, as the
+        # viewpoints declared them and assembly carried them — values, not
+        # the profile name (ADR-054 §2).
+        attrs = self._consolidated(pipeline)[".zattrs"]
+        for source, planted in (("ucdp", _mod.UCDP_VIEWPOINT),
+                                ("acled", _mod.ACLED_VIEWPOINT)):
+            expected = {k: v for k, v in planted.items() if k != "profile"}
+            assert attrs[f"{source}_viewpoint"] == expected
+            assert "profile" not in attrs[f"{source}_viewpoint"]
+
+    @pytest.fixture(scope="class")
+    def reference(
+        self, pipeline: dict, tmp_path_factory: pytest.TempPathFactory,
+    ) -> Path:
+        """The reference set generated from this run's store.
+
+        Region definitions are made to fit the synthetic grid: land_gaul is
+        the cells the grid gives a country, land adds three it does not. One
+        coded cell with events is left out of both, as a sea cell that
+        carries a country's code: the country-month table must not count it
+        (ADR-055).
+        """
+        import shutil
+
+        import numpy as np
+        import xarray as xr
+        from reference_support import DEFINITIONS, run
+
+        tmp = tmp_path_factory.mktemp("reference")
+        with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
+            code = ds["gaul0_code"].isel(time=0).values.ravel()
+            pgid = ds["pgid"].values.ravel()
+            extensive = [f for f, t in zip(ds.attrs["feature_order"],
+                                           ds.attrs["feature_agg_types"], strict=True)
+                         if t == "extensive"]
+            activity = sum(ds[f].sum("time").values.ravel() for f in extensive)
+        active = sorted(int(g) for g in pgid[(code != -1) & (activity > 0)])
+        assert len(active) >= 2, active
+        sea = active[0]
+        coded = sorted(int(g) for g in pgid[code != -1] if g != sea)
+        uncoded = sorted(int(g) for g in pgid[code == -1])[:3]
+        definitions = tmp / "definitions"
+        shutil.copytree(DEFINITIONS, definitions)
+        for name, cells in (("land", coded + uncoded), ("land_gaul", coded),
+                            ("africa_me_legacy", coded), ("africa_me_gaul", coded)):
+            (definitions / f"{name}_pgids.json").write_text(json.dumps(sorted(cells)))
+        assert len(coded) > 0 and np.isfinite(code).all()
+
+        r = run(tmp, self._store(pipeline), definitions=definitions)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        return tmp / "out"
+
+    def test_the_reference_index_names_the_store_it_was_made_with(
+        self, pipeline: dict, reference: Path,
+    ) -> None:
+        # #678: the reference set generated after this export carries the
+        # store's own contract_version and build_commit, so a consumer can
+        # check one against the other.
+        index = json.loads((reference / "index.json").read_text())
+        attrs = self._consolidated(pipeline)[".zattrs"]
+        assert index["contract_version"] == attrs["contract_version"]
+        assert index["build_commit"] == attrs["build_commit"]
+
+    def test_each_served_cell_carries_the_grids_own_country_code(
+        self, pipeline: dict, reference: Path,
+    ) -> None:
+        # #669: for every row, the code in the region file equals the grid's
+        # gaul0_code feature for that cell, read here through xarray rather
+        # than the route the generator uses.
+        import pandas as pd
+        import xarray as xr
+
+        with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
+            grid = dict(zip(ds["pgid"].values.ravel().tolist(),
+                            ds["gaul0_code"].isel(time=0).values.ravel().tolist(),
+                            strict=True))
+        for region in ("land", "land_gaul"):
+            served = pd.read_csv(reference / f"region_{region}.csv")
+            assert len(served) > 0
+            for cell, code in zip(served["priogrid_id"], served["gaul0_code"],
+                                  strict=True):
+                assert code == grid[cell], (region, cell)
+
+    @staticmethod
+    def _served_country_month(reference: Path):
+        import pandas as pd
+
+        return pd.read_csv(reference / "country_month.csv").set_index(
+            ["month_id", "country_id"])
+
+    def test_the_served_country_month_table_is_what_the_reader_returns(
+        self, pipeline: dict, reference: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # #679, ADR-055: a land or land_gaul country-month request through
+        # the installed reader equals the served table. The reader is given
+        # the fixture's region cells, since the synthetic grid's countries
+        # are not the real ones; everything else is its own path. (A global
+        # request also counts coded cells outside land_gaul, so on the real
+        # grid it is higher, for some countries by most of the total; #699.)
+        import numpy as np
+        import pandas as pd
+
+        from datafactory_query import regions
+        from datafactory_query.dataset import load_dataset
+
+        cells = {
+            r: set(json.loads((reference.parent / "definitions" / f"{r}_pgids.json")
+                              .read_text()))
+            for r in ("land", "land_gaul")
+        }
+        monkeypatch.setattr(regions, "_load_land_pgids", lambda: cells["land"])
+        monkeypatch.setattr(regions, "_load_land_gaul_pgids",
+                            lambda: cells["land_gaul"])
+        attrs = self._consolidated(pipeline)[".zattrs"]
+        extensive = [f for f, t in zip(attrs["feature_order"],
+                                       attrs["feature_agg_types"], strict=True)
+                     if t == "extensive"]
+        served = self._served_country_month(reference)
+        assert list(served.columns) == extensive
+        assert len(served) > 0
+        for region in ("land", "land_gaul"):
+            read = load_dataset(
+                region=region, output_format="country_month",
+                features=[*extensive, "gaul0_code"],
+                data_dir=str(self._store(pipeline)),
+            )
+            pd.testing.assert_frame_equal(
+                served.astype(np.float32), read, check_dtype=False,
+            )
+
+    def test_reading_several_months_at_a_time_gives_the_same_table(
+        self, pipeline: dict, reference: Path, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The synthetic grid has 12 months, one read; read 5 at a time so a
+        # second and a partial read are exercised, and every month is kept.
+        import pandas as pd
+        from reference_support import generator
+
+        mod = generator()
+        monkeypatch.setattr(mod, "MONTHS_PER_READ", 5)
+        land_gaul = set(json.loads(
+            (reference.parent / "definitions" / "land_gaul_pgids.json").read_text()))
+        mod.write_country_month(tmp_path, self._store(pipeline), land_gaul)
+        pd.testing.assert_frame_equal(
+            self._served_country_month(tmp_path), self._served_country_month(reference))
+
+    def test_the_served_country_month_table_is_on_the_grids_month_scale(
+        self, pipeline: dict, reference: Path,
+    ) -> None:
+        # #679: the table's months are the store's month_id coordinate,
+        # not year * 12 + month (the dataframe.parquet error, #680).
+        import xarray as xr
+
+        with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
+            month_ids = sorted(int(m) for m in ds["month_id"].values)
+        served = self._served_country_month(reference)
+        assert sorted(served.index.get_level_values("month_id").unique()) == month_ids
+
+    def test_the_served_country_month_table_conserves_the_grid(
+        self, pipeline: dict, reference: Path,
+    ) -> None:
+        # #679: for each month, each extensive feature summed over the
+        # table's countries equals the grid summed over the land_gaul
+        # cells, read here through xarray, not the aggregation function.
+        import numpy as np
+        import xarray as xr
+
+        land_gaul = json.loads(
+            (reference.parent / "definitions" / "land_gaul_pgids.json").read_text())
+        served = self._served_country_month(reference)
+        with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
+            cells = np.isin(ds["pgid"].values, land_gaul)
+            for feature in served.columns:
+                grid = ds[feature].values[:, cells]
+                by_month = served[feature].groupby(level="month_id").sum()
+                assert np.allclose(by_month.values, np.nansum(grid, axis=1),
+                                   rtol=1e-6), feature
+        # Not vacuous: the synthetic events fall on land_gaul cells.
+        assert served.to_numpy().sum() > 0
+
+    def test_each_time_step_carries_its_views_month_id(
+        self, pipeline: dict,
+    ) -> None:
+        # #677. One integer per time step, equal to the VIEWS convention
+        # computed from the decoded date, written as data.
+        import numpy as np
+        import xarray as xr
+
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
+        try:
+            mid = ds["month_id"]
+            assert mid.dims == ("time",)
+            assert np.issubdtype(mid.dtype, np.integer)
+            assert mid.size == ds.sizes["time"]
+            for t, m in zip(ds["time"].values, mid.values, strict=True):
+                d = np.datetime64(t, "M").astype(object)
+                assert m == (d.year - ds.attrs["month_id_epoch"]) * 12 + d.month
+            # Same scale as last_valid_month_id: it names a month the axis
+            # holds, at the last step with UCDP data.
+            assert ds.attrs["last_valid_month_id"] in mid.values
+            # A coordinate, not a feature.
+            assert "month_id" not in ds.attrs["feature_order"]
+            assert len(ds.data_vars) == ds.attrs["n_features"]
+        finally:
+            ds.close()
+
+    def test_a_month_is_selected_by_its_month_id(self, pipeline: dict) -> None:
+        # The intended use, on record: select by month id without decoding
+        # a date or knowing the epoch.
+        import xarray as xr
+
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
+        try:
+            by_id = ds.swap_dims({"time": "month_id"}).sel(month_id=484)
+            k = int((ds["month_id"] == 484).argmax())
+            by_position = ds.isel(time=k)
+            assert by_id["acled_count"].equals(by_position["acled_count"])
+            masked = ds.where(ds["month_id"] == 484, drop=True)
+            assert masked.sizes["time"] == 1
+        finally:
+            ds.close()
+
+    def test_the_existing_reader_gives_the_same_answer_from_either_store(
+        self, pipeline: dict,
+    ) -> None:
+        # #677: the coordinate must not change what the existing reader
+        # returns. The npy directory has no month_id array, so equal output
+        # from the two backends shows the reader ignores it.
+        import pandas as pd
+
+        from datafactory_query.dataset import load_dataset
+
+        kw = {"region": "land", "start": 481, "end": 492}
+        for fmt in ("dataframe", "country_month"):
+            from_zarr = load_dataset(
+                output_format=fmt, data_dir=str(self._store(pipeline)), **kw,
+            )
+            from_npy = load_dataset(
+                output_format=fmt, data_dir=pipeline["assembled"], **kw,
+            )
+            pd.testing.assert_frame_equal(from_zarr, from_npy)
+
+    def test_last_valid_month_id_is_the_last_month_holding_ucdp_data(
+        self, pipeline: dict,
+    ) -> None:
+        # Two consumer repositories read this attribute by name. Derived
+        # here from the assembled grid, independently of the export.
+        assembled = pipeline["assembled"]
+        grid = np.load(assembled / "grid.npy", mmap_mode="r")
+        names = json.loads((assembled / "feature_names.json").read_text())
+        ucdp = [i for i, n in enumerate(names) if n.startswith("ged_")]
+        last = int(np.where(grid[..., ucdp].sum(axis=(1, 2, 3)) > 0)[0][-1])
+        month = np.load(assembled / "time_steps.npy")[last].astype("datetime64[M]")
+        year, month_of_year = (int(x) for x in str(month).split("-"))
+
+        attrs = self._consolidated(pipeline)[".zattrs"]
+        assert attrs["last_valid_month_id"] == (year - 1980) * 12 + month_of_year
+        assert attrs["last_valid_date"] == str(month)
+
+    @staticmethod
+    def _bare_assembled(pipeline: dict, target: Path) -> Path:
+        """An assembled directory with nothing optional in it.
+
+        The same shape and coordinates as the pipeline's, an all-zero grid
+        so no UCDP feature holds data, and no provenance or aggregation
+        sidecar. Each test adds only what it is about.
+        """
+        target.mkdir()
+        assembled = pipeline["assembled"]
+        np.save(
+            target / "grid.npy", np.zeros_like(np.load(assembled / "grid.npy")),
+        )
+        for name in ("pgids.npy", "time_steps.npy", "feature_names.json"):
+            (target / name).write_bytes((assembled / name).read_bytes())
+        return target
+
+    @staticmethod
+    def _run_export(directory: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "scripts/export_zarr.py", "--input", str(directory)],
+            capture_output=True, text=True, timeout=60, cwd=_REPO,
+        )
+
+    def test_an_export_with_nothing_optional_writes_only_the_required_set(
+        self, pipeline: dict, tmp_path: Path,
+    ) -> None:
+        # The other half of the classification. With no provenance, no
+        # aggregation sidecar and no UCDP data, every conditional attribute
+        # has nothing to describe, so the export must still succeed and
+        # must write the required set and nothing more. This is what pins
+        # which set each key belongs to: a conditional key moved into
+        # REQUIRED_ATTRS fails here.
+        bare = self._bare_assembled(pipeline, tmp_path / "bare")
+        result = self._run_export(bare)
+        assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+        written = json.loads(
+            (bare / "grid.zarr" / ".zmetadata").read_text()
+        )["metadata"][".zattrs"]
+        assert set(written) == _export().REQUIRED_ATTRS
+
+    def test_a_stale_aggregation_sidecar_is_not_published(
+        self, pipeline: dict, tmp_path: Path,
+    ) -> None:
+        # A sidecar whose length does not match the grid describes some
+        # other grid. It is left out, never published against this one.
+        bare = self._bare_assembled(pipeline, tmp_path / "bare")
+        (bare / "feature_agg_types.json").write_text(json.dumps(["extensive"]))
+        result = self._run_export(bare)
+        assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+        written = json.loads(
+            (bare / "grid.zarr" / ".zmetadata").read_text()
+        )["metadata"][".zattrs"]
+        assert "feature_agg_types" not in written
+
+    def test_the_export_refuses_an_undeclared_source_before_reading_the_grid(
+        self, pipeline: dict, tmp_path: Path,
+    ) -> None:
+        # The real script, driven into its refusal. Without this, the call
+        # in main() could be deleted and only the function's unit tests
+        # would remain — which do not run the export at all.
+        bare = self._bare_assembled(pipeline, tmp_path / "bare")
+        (bare / "provenance.json").write_text(
+            json.dumps({"first_valid_wdi_month_id": 361})
+        )
+        result = self._run_export(bare)
+        assert result.returncode == 1
+        assert "ABORT:" in result.stdout
+        assert "first_valid_wdi_month_id" in result.stdout
+        assert not (bare / "grid.zarr").exists()
+        # Refused before the grid was loaded, not after the scan: on the
+        # production grid that is the first second against the third hour.
+        assert "Grid: [T=" not in result.stdout
+
+    def test_the_export_refuses_an_undeclared_attribute_built_late(
+        self, pipeline: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # No input makes the real export build an undeclared root key, so
+        # the one way to drive main() into that refusal is from inside:
+        # have the last contributor to the attributes return one. The key
+        # arrives after the build identity and with the conditional
+        # attributes, so this fails both if the check is removed from
+        # main() and if it is moved above the place they are added.
+        bare = self._bare_assembled(pipeline, tmp_path / "bare")
+        (bare / "provenance.json").write_text("{}")
+        export = _export()
+        monkeypatch.setattr(
+            export, "_attrs_from_provenance", lambda prov: {"profile_name": "x"},
+        )
+        monkeypatch.setattr(
+            sys, "argv",
+            ["export_zarr.py", "--input", str(bare), "--force-no-lock"],
+        )
+        monkeypatch.chdir(_REPO)
+        assert export.main() == 1
+        assert not (bare / "grid.zarr").exists()
 
     # ── #501: the export's phase breakdown ─────────────────
 

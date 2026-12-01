@@ -1,15 +1,19 @@
 """Generate the land_gaul bundled region (land ∩ GAUL coverage).
 
 Reads:
-  - src/datafactory_query/land_pgids.json  (64,818 land cells)
+  - region_definitions/land_pgids.json  (every land cell)
   - data/raw/gaul_admin/gaul0_code.parquet (area-majority assignments)
 
 Writes:
-  - src/datafactory_query/land_gaul_pgids.json  (sorted int array)
+  - region_definitions/land_gaul_pgids.json  (sorted int array), the
+    tracked input the served reference set is generated from (#678)
+  - the same bytes to src/datafactory_query/land_gaul_pgids.json, the copy
+    installed consumers read, until ADR-054 part 3 deletes that package
   - Provenance ledger entry
 
-The 76 excluded cells are small islands outside FAO GAUL 2024
-polygon coverage. They are printed with coordinates for review.
+The excluded cells are land cells no GAUL 2024 polygon overlaps: a few
+remote islands, most of them coastal cells where GAUL's coastline stops
+short of land PRIO-GRID counts. They are printed with coordinates.
 
 Related: issue #159, ADR-039 (spatial truth ownership).
 """
@@ -69,6 +73,7 @@ def generate(
     output_json: Path,
     ledger_path: Path,
     gaul_dir: Path | None = None,
+    package_copy: Path | None = None,
 ) -> dict:
     """Compute land ∩ GAUL and write the bundled JSON."""
     land_pgids = set(json.loads(land_json.read_text()))
@@ -106,6 +111,8 @@ def generate(
 
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(land_gaul))
+    if package_copy is not None:
+        package_copy.write_text(json.dumps(land_gaul))
 
     content_digest = compute_content_digest(
         json.dumps(land_gaul).encode()
@@ -150,7 +157,7 @@ def main() -> None:
     parser.add_argument(
         "--land-json",
         type=Path,
-        default=Path("src/datafactory_query/land_pgids.json"),
+        default=Path("region_definitions/land_pgids.json"),
     )
     parser.add_argument(
         "--gaul-parquet",
@@ -160,7 +167,13 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
+        default=Path("region_definitions/land_gaul_pgids.json"),
+    )
+    parser.add_argument(
+        "--package-copy",
+        type=Path,
         default=Path("src/datafactory_query/land_gaul_pgids.json"),
+        help="also written, for installed consumers, until ADR-054 part 3",
     )
     parser.add_argument(
         "--ledger-path",
@@ -173,6 +186,7 @@ def main() -> None:
         land_json=args.land_json,
         gaul_parquet=args.gaul_parquet,
         output_json=args.output,
+        package_copy=args.package_copy,
         ledger_path=args.ledger_path,
     )
 

@@ -16,7 +16,7 @@
 #   8.  Compile V-Dem grid (viewpoint + compile, no consolidation)
 #   9.  Compile SHDI grid (viewpoint + compile, no consolidation — ADR-036)
 #  10.  Assemble all features (UCDP + ACLED + GHS-POP + GHS-BUILT-S + V-Dem + SHDI + static + admin)
-#  11.  Export to consumer formats (zarr, parquet)
+#  11.  Export to consumer formats (zarr, reference tables)
 #  12.  Run health check
 #  13.  Verify consumer contract — freshness + plausibility (#323)
 #
@@ -35,6 +35,11 @@
 #   on it.
 #   If the file is missing, empty, or the tag doesn't exist, the script
 #   stops immediately (fail-loud, ADR-011). See ADR-022 for rationale.
+#   Since #681 the tag must also be the newest release tag (vX.Y.Z, in
+#   version order); an older one stops the run unless VIEWS_ALLOW_OLD_TAG=1
+#   is set for that run, a deliberate rollback. A branch, a commit or a
+#   non-release tag is refused even then. Every one of these refusals goes
+#   through the failure path, heartbeat included.
 #
 #   STEP LABELS: "N/14" means step N of a run whose LAST step is 14.
 #   Pre-flight is step 0, so there are fifteen numbered steps and the
@@ -79,7 +84,8 @@
 #   wins.** See docs/guides/hetzner_deployment_guide.md for full detail.
 #
 # Requires:
-#   - ~/.views-deploy-tag file containing a valid git tag
+#   - ~/.views-deploy-tag file containing the newest release tag (vX.Y.Z),
+#     or an older one with VIEWS_ALLOW_OLD_TAG=1 set for the run
 #   - UCDP_API_TOKEN environment variable
 #   - ACLED_USERNAME and ACLED_PASSWORD environment variables
 #   - Internet access (for UCDP, PRIO-GRID, GAUL, ACLED APIs)
@@ -96,6 +102,10 @@ set -euo pipefail
 # ---- Environment ----
 # Cron runs with minimal PATH; ensure uv and cargo binaries are available.
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
+
+# REFERENCE_DIR: where step 11 writes the served reference set (#678).
+# Defaults to /srv/views-data/reference, the directory the deployment
+# guide creates. Set it to run this script anywhere else.
 
 # Source env vars (UCDP_API_TOKEN, etc.) for non-interactive shells.
 # .bashrc exits early when PS1 is unset (non-interactive), so env vars
@@ -171,36 +181,13 @@ generate_status_on_exit() {
 }
 trap generate_status_on_exit EXIT
 
-# ---- Deployment gate (C-98) ----
-# The pipeline only runs a specific tagged release. Operators set the
-# tag in ~/.views-deploy-tag. Without this file, the pipeline refuses
-# to start (fail-loud per ADR-011).
-DEPLOY_TAG_FILE="$HOME/.views-deploy-tag"
-if [ ! -f "$DEPLOY_TAG_FILE" ]; then
-    echo "FATAL: No deploy tag file at $DEPLOY_TAG_FILE"
-    echo "Create it with: echo 'v1.0.0' > $DEPLOY_TAG_FILE"
-    exit 1
-fi
-
-DEPLOY_TAG=$(tr -d '[:space:]' < "$DEPLOY_TAG_FILE")
-if [ -z "$DEPLOY_TAG" ]; then
-    echo "FATAL: Deploy tag file is empty: $DEPLOY_TAG_FILE"
-    exit 1
-fi
-
-git fetch --tags --quiet
-if ! git rev-parse "$DEPLOY_TAG" >/dev/null 2>&1; then
-    echo "FATAL: Tag '$DEPLOY_TAG' not found in repository"
-    exit 1
-fi
-
-# uv sync writes platform-specific changes to uv.lock which blocks
-# git checkout on the next deploy. Safe to discard — we never commit
-# on the server.
-git checkout -- uv.lock 2>/dev/null || true
-git checkout "$DEPLOY_TAG" --quiet
-
 # ---- Concurrent execution guard (C-147) ----
+# Taken before the deploy gate (#681). A second run started while one is
+# in progress stops here, before it can fetch tags, check out another
+# tag under the running one, or report a failure for a run that is
+# healthy. This refusal deliberately uses a plain `exit 1`, not the
+# failure path: another run holding the lock is not a failure, and a
+# /fail ping here would flag the healthy run as broken.
 LOCK_FILE="/var/lock/views-pipeline.lock"
 exec 200>"$LOCK_FILE"
 if ! flock -n 200; then
@@ -211,6 +198,64 @@ echo "$$" >&200
 # Child writer scripts check this instead of contending with
 # their own parent's flock (C-316; see pipeline_lock.py).
 export VIEWS_PIPELINE_LOCK_HELD=1
+
+# ---- Deployment gate (C-98) ----
+# The pipeline only runs a specific tagged release. Operators set the
+# tag in ~/.views-deploy-tag. Without this file, the pipeline refuses
+# to start (fail-loud per ADR-011).
+#
+# Every refusal here goes through refuse_to_start, which returns
+# non-zero: under set -e that fires the ERR trap, so on_failure writes
+# the sentinel and pings the heartbeat's /fail. A plain `exit 1` skips
+# the ERR trap, and until #681 a missing or wrong tag file stopped the
+# run without telling the monitor.
+CURRENT_STEP="deploy gate"
+refuse_to_start() {
+    echo "FATAL: $1"
+    return 1
+}
+
+DEPLOY_TAG_FILE="$HOME/.views-deploy-tag"
+if [ ! -f "$DEPLOY_TAG_FILE" ]; then
+    echo "Create it with the newest release tag: echo 'vX.Y.Z' > $DEPLOY_TAG_FILE"
+    refuse_to_start "No deploy tag file at $DEPLOY_TAG_FILE"
+fi
+
+DEPLOY_TAG=$(tr -d '[:space:]' < "$DEPLOY_TAG_FILE")
+if [ -z "$DEPLOY_TAG" ]; then
+    refuse_to_start "Deploy tag file is empty: $DEPLOY_TAG_FILE"
+fi
+
+# --prune-tags drops local tags that origin no longer has, so a release
+# withdrawn by deleting its tag on GitHub stops counting as the newest
+# one (#681); the server never makes tags of its own.
+git fetch --tags --prune --prune-tags --quiet
+# A tag named in the file but not pushed yet is not found here, so it
+# is refused too: that is the "pinned tag newer than every fetched tag"
+# case, and it fails closed.
+if ! git rev-parse "$DEPLOY_TAG" >/dev/null 2>&1; then
+    refuse_to_start "Tag '$DEPLOY_TAG' not found in repository"
+fi
+
+# The pinned tag must be the newest release (#681). An older one is
+# refused unless VIEWS_ALLOW_OLD_TAG=1 is set for this run — a deliberate
+# rollback — and then the override is recorded in the log and in
+# logs/pipeline_duration.json. The check script is run from the tree as
+# it is before the checkout below, so it takes effect from the run after
+# the release that adds it is deployed.
+DEPLOY_GATE=$(scripts/check_deploy_tag.sh "$DEPLOY_TAG")
+NEWEST_RELEASE=$(sed -n 's/^newest=\([^ ]*\) .*/\1/p' <<< "$DEPLOY_GATE")
+DEPLOY_TAG_OVERRIDE=$(sed -n 's/.* override=\(true\|false\)$/\1/p' <<< "$DEPLOY_GATE")
+if [ -z "$NEWEST_RELEASE" ] || [ -z "$DEPLOY_TAG_OVERRIDE" ]; then
+    refuse_to_start "the deploy-tag check gave no verdict: '$DEPLOY_GATE'"
+fi
+
+# uv sync writes platform-specific changes to uv.lock which blocks
+# git checkout on the next deploy. Safe to discard — we never commit
+# on the server.
+git checkout -- uv.lock 2>/dev/null || true
+git checkout "$DEPLOY_TAG" --quiet
+
 
 # Start-ping (C-317): SIGKILL (OOM killer) bypasses the ERR and
 # EXIT traps, so a killed run would otherwise leave no signal at
@@ -227,7 +272,7 @@ PIPELINE_START_ISO=$(date -Iseconds)
 
 echo "========================================"
 echo "VIEWS Data Factory — Pipeline Refresh"
-echo "Deploy tag: $DEPLOY_TAG"
+echo "Deploy tag: $DEPLOY_TAG (newest release: $NEWEST_RELEASE, override: $DEPLOY_TAG_OVERRIDE)"
 echo "Started: $PIPELINE_START_ISO"
 echo "========================================"
 echo
@@ -346,7 +391,19 @@ echo
 CURRENT_STEP="11/14: Export consumer formats"
 echo "── $CURRENT_STEP ──"
 uv run python scripts/export_zarr.py --skip-if-unchanged
-uv run python scripts/export_dataframe.py
+
+# The reference set (#678), regenerated from the tracked region definitions
+# after every export, so the region files and their index always describe
+# the store served beside them: index.json takes contract_version and
+# build_commit from that store. It also writes the country-month table
+# (#679), summed from that store over the land_gaul cells (ADR-055). Written straight to the served directory,
+# which the deployment guide creates; a failure here fails the run.
+# Labelled as part of step 11 rather than a new step, so "N/14" and the
+# step numbers the guides name stay true.
+CURRENT_STEP="11/14: Export consumer formats (reference set)"
+uv run python scripts/export_reference_data.py \
+    --store data/assembled/grid.zarr \
+    --output-dir "${REFERENCE_DIR:-/srv/views-data/reference}"
 echo
 
 # Step 12: Health check
@@ -407,7 +464,7 @@ PIPELINE_END=$(date +%s)
 PIPELINE_DURATION=$((PIPELINE_END - PIPELINE_START))
 DURATION_FILE="logs/pipeline_duration.json"
 mkdir -p logs
-echo "{\"deploy_tag\": \"$DEPLOY_TAG\", \"started\": \"$PIPELINE_START_ISO\", \"finished\": \"$(date -Iseconds)\", \"duration_seconds\": $PIPELINE_DURATION}" > "$DURATION_FILE"
+echo "{\"deploy_tag\": \"$DEPLOY_TAG\", \"newest_release\": \"$NEWEST_RELEASE\", \"deploy_tag_override\": $DEPLOY_TAG_OVERRIDE, \"started\": \"$PIPELINE_START_ISO\", \"finished\": \"$(date -Iseconds)\", \"duration_seconds\": $PIPELINE_DURATION}" > "$DURATION_FILE"
 
 echo "========================================"
 echo "Pipeline refresh complete"

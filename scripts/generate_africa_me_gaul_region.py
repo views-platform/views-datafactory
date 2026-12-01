@@ -24,9 +24,13 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-LEGACY_JSON = Path("src/datafactory_query/africa_me_legacy_pgids.json")
-LAND_GAUL_JSON = Path("src/datafactory_query/land_gaul_pgids.json")
-OUTPUT_JSON = Path("src/datafactory_query/africa_me_gaul_pgids.json")
+# Tracked inputs and output (#678): the served reference set is generated
+# from region_definitions/. The package copy is written too, for installed
+# consumers, until ADR-054 part 3 deletes that package.
+LEGACY_JSON = Path("region_definitions/africa_me_legacy_pgids.json")
+LAND_GAUL_JSON = Path("region_definitions/land_gaul_pgids.json")
+OUTPUT_JSON = Path("region_definitions/africa_me_gaul_pgids.json")
+PACKAGE_COPY = Path("src/datafactory_query/africa_me_gaul_pgids.json")
 
 
 def main() -> None:
@@ -47,6 +51,7 @@ def main() -> None:
 
     result = sorted(africa_me_gaul)
     OUTPUT_JSON.write_text(json.dumps(result) + "\n")
+    PACKAGE_COPY.write_text(json.dumps(result) + "\n")
     logger.info("Wrote %s (%d cells)", OUTPUT_JSON, len(result))
 
 

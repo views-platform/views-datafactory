@@ -22,13 +22,17 @@ no run, ever, until a tag containing the change is named in that file. The
 same is true of a change merged to `main` and of a tag that exists but is not
 named there.
 
-Two consequences worth stating plainly:
+Three consequences worth stating plainly:
 
 - Anything that must run on the server has to be released first. There is no
   way to try a new script on the box without tagging it.
 - A deploy is four blocks, not one. Writing the tag file changes intent;
   the checkout and `uv sync` are what change behaviour. Doing only the first
   is the mistake recorded as C-343.
+- Forgetting step 4 is no longer quiet. Since #681 the monthly run refuses
+  to start when the tag file names a release older than the newest one, and
+  says which tag to write. A rollback sets `VIEWS_ALLOW_OLD_TAG=1` for that
+  run (`server_quickref.md`, "Deploy a new version").
 
 ## The order
 
@@ -62,14 +66,16 @@ Three things, in this order. Commands for each are in `server_quickref.md`.
 Caddy serves `/srv/views-data`, so this is the published location, and the
 service account owns it because the service account writes it.
 
-**Generate the reference tables into it.** `export_reference_data.py
---output-dir /srv/views-data/reference` writes nine CSV files from the GAUL
-tables the harvest already wrote. These are the files that let a consumer
+**Generate the reference tables into it.** Since #678 the monthly run does
+this in step 11, after the zarr export; by hand it is
+`export_reference_data.py --store data/assembled/grid.zarr --output-dir
+/srv/views-data/reference`. It writes nine files from the GAUL tables the
+harvest already wrote and the region definitions in `region_definitions/`. These are the files that let a consumer
 turn `gaul0_code` 223 into "Afghanistan" without installing anything.
-Nothing generates them today, so this creates them for the first time.
 
-There is deliberately **no symlink** here, although `grid.zarr`,
-`dataframe.parquet` and `status.html` are all served through one. Those are
+
+There is deliberately **no symlink** here, although `grid.zarr`
+and `status.html` are both served through one. Those are
 pipeline outputs that the pipeline reads back from under `data/` — the
 ADR-041 export-skip gate reads the zarr store — so they have to live there
 and be linked. Nothing reads the reference tables back, so they are written
@@ -103,8 +109,19 @@ producer.
 
 From a laptop with no views-datafactory installed:
 
-- fetch `reference/gaul0_countries.csv` over HTTP and find the row for 223;
-- fetch `grid.zarr/.zattrs` and read `build_tag`.
+```bash
+curl -s -n http://204.168.219.108/reference/gaul0_countries.csv | grep -E '^223,'
+curl -s -n http://204.168.219.108/grid.zarr/.zattrs | python3 -m json.tool | grep build_
+```
 
-If both work, a consumer needs no package. That is the whole point of the
-release, and it is the only step that proves it.
+The first must print `223,Afghanistan,AFG`. The second must print a
+`build_tag`.
+
+`-n` is not optional. Caddy requires HTTP basic authentication, so a fetch
+without a credential returns 401 with an empty body — which looks exactly
+like a missing file. `-n` makes curl read the credential from `~/.netrc`;
+`-u` works too. A consumer needs no Python package, but it does need that
+credential, and it must be told so.
+
+If both commands work, a consumer needs no package. That is the whole point
+of the release, and it is the only step that proves it.

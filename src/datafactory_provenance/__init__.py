@@ -4,7 +4,11 @@ Every datafactory_* operation that produces output records provenance here.
 No outbound imports to other datafactory_* packages.
 """
 
-from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
+from datafactory_provenance.constants import (
+    CONTRACT_VERSION,
+    VIEWPOINT_DECLARATION_KEY,
+    VIEWS_EPOCH_YEAR,
+)
 from datafactory_provenance.digests_and_ledgers import (
     DIGEST_SCHEME,
     LEDGER_VERSION,
@@ -55,6 +59,8 @@ __all__ = [
     "SOURCE_SLO",
     "SkipVerdict",
     "SourceEntry",
+    "CONTRACT_VERSION",
+    "VIEWPOINT_DECLARATION_KEY",
     "VIEWS_EPOCH_YEAR",
     "append_ledger_entry",
     "check_assembly_skip",

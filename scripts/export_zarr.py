@@ -39,6 +39,322 @@ from pathlib import Path
 import zarr
 
 from datafactory_provenance.build_identity import resolve_build_identity
+from datafactory_provenance.constants import CONTRACT_VERSION, VIEWS_EPOCH_YEAR
+
+# ── What this export publishes ─────────────────────────────────────────
+#
+# The store's root attributes are an interface: once nothing is installed
+# they are the only way a consumer learns what it is holding (ADR-054 §2).
+# So what the export builds is declared here, once, and the export refuses
+# to build a key that is not declared. Adding a field means adding it here
+# in the same change — which is the moment to ask whether its value names
+# one source, one operation or one choice, for good.
+#
+# Three declared attributes are dictionaries keyed per source. Their inner
+# keys are declared too, through ASSEMBLED_SOURCES, because a nested name
+# is published exactly as a top-level one is.
+#
+# What this cannot see is a key the writing library adds by itself after
+# the check has passed. The round-trip test in test_synthetic_pipeline.py
+# reads the finished store, so that is where such a key is caught.
+
+#: Written by every export.
+REQUIRED_ATTRS: frozenset[str] = frozenset({
+    "title",
+    "crs",
+    "resolution_degrees",
+    "source",
+    "n_features",
+    "feature_order",
+    "source_digest",
+    "export_timestamp",
+    # Build identity — the seven fields resolve_build_identity returns.
+    "build_tag",
+    "build_commit",
+    "build_tree_dirty",
+    "build_package_version",
+    "build_identity_source",
+    "build_identity_resolved_at",
+    "build_identity_detail",
+    # How to read the store (ADR-054 §2): the layout version, and the year
+    # VIEWS month ids count from. Neither depends on any input.
+    "contract_version",
+    "month_id_epoch",
+})
+
+#: Written only when the thing they describe exists: coverage bounds and
+#: source feature groups when assembly recorded them, aggregation types
+#: when the sidecar matches the grid, the UCDP data boundary when any
+#: UCDP feature holds data. Absent, never null (#476).
+CONDITIONAL_ATTRS: frozenset[str] = frozenset({
+    "first_valid_month_ids",
+    "last_valid_month_ids",
+    "source_features",
+    "feature_agg_types",
+    "last_valid_month_id",
+    "last_valid_date",
+    # What shaped the numbers (ADR-054 §2): each viewpoint's declared
+    # choices and the upstream data it drew on, carried from the viewpoint
+    # through compilation and assembly (#676). Written when assembly
+    # carried a declaration — a raw export has none.
+    "ucdp_viewpoint",
+    "acled_viewpoint",
+})
+
+#: Sources built by a viewpoint, whose declaration the store must publish
+#: whenever their data is in it (ADR-054 §2, #676).
+VIEWPOINT_SOURCES: tuple[str, ...] = ("ucdp", "acled")
+
+#: The per-source coverage dictionaries. In these a null entry would read as
+#: "no coverage", so one is refused rather than published (#476). The
+#: viewpoint dictionaries are different: a null there is a declared value —
+#: no seed, no event filter — and is published as such.
+COVERAGE_ATTRS: frozenset[str] = frozenset({
+    "first_valid_month_ids",
+    "last_valid_month_ids",
+    "source_features",
+})
+
+#: Sources whose coverage bounds and feature lists assembly records, and
+#: which the three per-source dictionaries may therefore name. A bound for
+#: a source not listed here is refused rather than published or dropped.
+ASSEMBLED_SOURCES: tuple[str, ...] = (
+    "acled", "ghspop", "ghsbuilts", "vdem", "shdi",
+)
+
+#: Coordinates written beside the feature arrays, as built by
+#: ``coords_known_before_the_grid`` (a test holds the two equal). The skip
+#: re-exports a store that does not hold exactly these.
+PUBLISHED_COORDS: frozenset[str] = frozenset(
+    {"time", "lat", "lon", "pgid", "month_id"},
+)
+
+
+def check_published_attrs(attrs: dict) -> None:
+    """Refuse to export an attribute set that departs from the declared one.
+
+    Every problem is reported at once. A rename shows up as one undeclared
+    key and one missing key, and naming only the first would send the
+    reader to declare the new name while the old one stayed lost.
+
+    Raises:
+        ValueError: A key is not declared, a required key is missing, or a
+            conditional key was written as null instead of being omitted.
+    """
+    undeclared = sorted(set(attrs) - REQUIRED_ATTRS - CONDITIONAL_ATTRS)
+    missing = sorted(REQUIRED_ATTRS - set(attrs))
+    # Required keys may be null — build_tag is, on any untagged checkout.
+    # A conditional key may not: it is written only when what it describes
+    # exists, and a null would read as "no coverage" (#476).
+    # The same holds one level down: the per-source dictionaries publish
+    # their inner names exactly as top-level ones are published.
+    nulled = sorted(
+        k for k in CONDITIONAL_ATTRS
+        if k in attrs and (
+            attrs[k] is None
+            or (
+                k in COVERAGE_ATTRS
+                and isinstance(attrs[k], dict)
+                and None in attrs[k].values()
+            )
+        )
+    )
+    problems = []
+    if undeclared:
+        problems.append(
+            f"undeclared attribute(s) {undeclared} — declare them in "
+            f"REQUIRED_ATTRS or CONDITIONAL_ATTRS in export_zarr.py, or "
+            f"stop writing them"
+        )
+    if missing:
+        problems.append(f"missing required attribute(s) {missing}")
+    if nulled:
+        problems.append(
+            f"conditional attribute(s) {nulled} written as null, or "
+            f"holding a null entry — omit them instead"
+        )
+    if problems:
+        raise ValueError(
+            "export refused (ADR-054 §2): " + "; ".join(problems)
+        )
+
+
+def attrs_known_before_the_grid(
+    input_dir: Path, feature_names: list[str], n_features: int,
+) -> dict:
+    """Every published attribute whose value does not depend on the grid.
+
+    Constants, the feature list and its aggregation types, and what
+    assembly provenance contributes. The export writes these, and the skip
+    compares a published store against them, so both come from here: a
+    value added or changed in one place cannot be missed by the other.
+
+    Not included, because they are not known before the grid is read or
+    describe the run rather than the data: ``source_digest`` (compared by
+    the digest skip itself), ``export_timestamp``, the build identity, and
+    the last month holding UCDP data.
+
+    Raises:
+        ValueError: Assembly provenance is refused by
+            ``_attrs_from_provenance``.
+    """
+    from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
+
+    attrs: dict = {
+        "title": "VIEWS Conflict Data Factory — Assembled Grid",
+        "crs": "EPSG:4326",
+        "resolution_degrees": DEFAULT_GRID_CONFIG.resolution,
+        "source": "views-datafactory",
+        "n_features": n_features,
+        "feature_order": feature_names,
+        "contract_version": CONTRACT_VERSION,
+        "month_id_epoch": VIEWS_EPOCH_YEAR,
+    }
+    provenance_path = input_dir / "provenance.json"
+    if provenance_path.exists():
+        attrs.update(_attrs_from_provenance(json.loads(provenance_path.read_text())))
+    agg_path = input_dir / "feature_agg_types.json"
+    if agg_path.exists():
+        agg_list = json.loads(agg_path.read_text())
+        if len(agg_list) == n_features:
+            attrs["feature_agg_types"] = agg_list
+        else:
+            print(
+                f"WARNING: feature_agg_types.json has "
+                f"{len(agg_list)} entries, grid has {n_features} "
+                f"features — not embedding (stale sidecar)"
+            )
+    return attrs
+
+
+def coords_known_before_the_grid(input_dir: Path) -> dict:
+    """The coordinates the export writes, built from the small input files.
+
+    The export writes these, and the skip compares a published store's
+    coordinates against them by value, so both come from here.
+
+    ``month_id`` is each time step's VIEWS month id (#677), from
+    ``to_views_month_id``, the function and scale of ``last_valid_month_id``.
+    A reader that selects on it never applies the epoch (#588).
+
+    Raises:
+        ValueError: A time step before January 1980, which has no VIEWS
+            month id (``to_views_month_id`` would return 0 or less).
+    """
+    import numpy as np
+
+    from datafactory_priogrid import to_views_month_id
+    from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
+
+    cfg = DEFAULT_GRID_CONFIG
+    res = cfg.resolution
+    time_steps = np.load(input_dir / "time_steps.npy")
+    month_ids = to_views_month_id(time_steps)
+    if month_ids.size and int(month_ids.min()) < 1:
+        raise ValueError(
+            f"time_steps.npy starts at {time_steps[0]}, before January "
+            f"{VIEWS_EPOCH_YEAR}; such a month has no VIEWS month id"
+        )
+    return {
+        "time": time_steps,
+        "lat": np.linspace(cfg.south + res / 2, cfg.north - res / 2, cfg.nrow),
+        "lon": np.linspace(cfg.west + res / 2, cfg.east - res / 2, cfg.ncol),
+        "pgid": (["lat", "lon"], np.load(input_dir / "pgids.npy")),
+        "month_id": ("time", month_ids),
+    }
+
+
+#: Published attributes the staleness check does not compare by value:
+#: they describe the run that wrote the store, or come from scanning the
+#: grid, whose digest the skip has already found unchanged.
+NOT_COMPARED_BY_VALUE: frozenset[str] = frozenset({
+    "source_digest",
+    "export_timestamp",
+    "build_tag",
+    "build_commit",
+    "build_tree_dirty",
+    "build_package_version",
+    "build_identity_source",
+    "build_identity_resolved_at",
+    "build_identity_detail",
+    "last_valid_month_id",
+    "last_valid_date",
+})
+
+
+def why_store_metadata_is_stale(input_dir: Path, store: Path) -> str | None:
+    """Why an existing store's metadata is out of date, or ``None`` if it is not.
+
+    The export's skip compares the grid's digest, and the grid is not all a
+    store publishes. A release that adds, removes or changes a field, or a
+    viewpoint whose declaration changed over an identical grid, leaves the
+    digest unchanged and the published metadata stale — and a skip would
+    keep it (C-377).
+
+    Compared against ``.zmetadata``, the copy readers open: every published
+    coordinate and every required name must be present, and every published
+    name other than those in ``NOT_COMPARED_BY_VALUE`` must be one this
+    release would write, with the value it would write. A field a later
+    release drops or renames is therefore a difference too. Build identity
+    is not compared by value: a store skipped by a newer release was still
+    written by the older one, and says so truthfully.
+    """
+    zmetadata = store / ".zmetadata"
+    try:
+        combined = json.loads(zmetadata.read_text())["metadata"]
+        published = combined[".zattrs"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "the store's combined metadata is missing or cannot be read"
+
+
+    missing = sorted(REQUIRED_ATTRS - set(published))
+    if missing:
+        return f"the store lacks required attribute(s) {missing}"
+
+    try:
+        import numpy as np
+
+        feature_names = json.loads((input_dir / "feature_names.json").read_text())
+        n_features = int(np.load(input_dir / "grid.npy", mmap_mode="r").shape[-1])
+        expected = attrs_known_before_the_grid(input_dir, feature_names, n_features)
+    except (OSError, ValueError):
+        # Unreadable or refused inputs are the full export's to report.
+        return "the assembled inputs could not be read for comparison"
+
+    compared = (set(expected) | set(published)) - NOT_COMPARED_BY_VALUE
+    differ = sorted(k for k in compared if published.get(k) != expected.get(k))
+    if differ:
+        return f"published attribute(s) {differ} differ from what would be written"
+
+    # Coordinates are arrays, not attributes. The store must hold exactly
+    # the feature arrays and coordinates this release writes — so a
+    # coordinate added later (month_id, #677) reaches a store whose grid has
+    # not changed, and one retired later leaves it — and each coordinate
+    # must hold the values this release would write.
+    arrays = {k.split("/")[0] for k in combined if k.endswith("/.zarray")}
+    if arrays != set(feature_names) | PUBLISHED_COORDS:
+        extra = sorted(arrays - set(feature_names) - PUBLISHED_COORDS)
+        absent = sorted(PUBLISHED_COORDS - arrays)
+        return f"the store's arrays differ: lacks {absent}, has extra {extra}"
+    try:
+        coords = coords_known_before_the_grid(input_dir)
+        # zarr directly, not xarray: the skip path stays light. time is
+        # stored encoded as an offset from a date, so it is not compared
+        # raw; month_id is computed from the same time steps, so a changed
+        # time axis shows up there.
+        group = zarr.open_group(str(store), mode="r")
+        changed = sorted(
+            name for name, value in coords.items()
+            if name != "time" and not np.array_equal(
+                group[name][:],
+                value[1] if isinstance(value, tuple) else value,
+            )
+        )
+    except (OSError, ValueError, KeyError):
+        return "the store's coordinates could not be read for comparison"
+    if changed:
+        return f"coordinate(s) {changed} differ from what would be written"
+    return None
 
 
 def _attrs_from_provenance(prov: dict) -> dict:
@@ -69,6 +385,20 @@ def _attrs_from_provenance(prov: dict) -> dict:
     "not recorded" and "no coverage" are different claims, and a null
     reads as the second.
     """
+    # A source a viewpoint builds must say what shaped it before its numbers
+    # are published (ADR-054 §2). Assembly carries the declaration (#676);
+    # if it carried none, the store would publish the numbers without it,
+    # which is the blank this refuses.
+    sources = prov.get("sources", {})
+    for source in VIEWPOINT_SOURCES:
+        if sources.get(f"{source}_digest") and not sources.get(f"{source}_viewpoint"):
+            raise ValueError(
+                f"assembly provenance has {source.upper()} data but no "
+                f"{source}_viewpoint declaration, so the store could not say "
+                f"what shaped its {source.upper()} numbers. Rebuild the "
+                f"{source.upper()} viewpoint, recompile and reassemble."
+            )
+
     first_valid: dict = {}
     last_valid: dict = {}
     src_feats: dict = {}
@@ -87,6 +417,20 @@ def _attrs_from_provenance(prov: dict) -> dict:
             if k.endswith("_features") and isinstance(v, list):
                 src_feats[k] = v
 
+    declared = (
+        {f"first_valid_{src}_month_id" for src in ASSEMBLED_SOURCES}
+        | {f"last_valid_{src}_month_id" for src in ASSEMBLED_SOURCES}
+        | {f"{src}_features" for src in ASSEMBLED_SOURCES}
+    )
+    unknown = sorted((set(first_valid) | set(last_valid) | set(src_feats)) - declared)
+    if unknown:
+        raise ValueError(
+            f"assembly provenance carries {unknown}, which have the shape of "
+            f"a per-source coverage bound or feature list but name no source "
+            f"in ASSEMBLED_SOURCES. Add the source there to publish them, or "
+            f"rename the key if it is not meant for consumers (ADR-054 §2)."
+        )
+
     attrs: dict = {}
     if first_valid:
         attrs["first_valid_month_ids"] = first_valid
@@ -94,6 +438,16 @@ def _attrs_from_provenance(prov: dict) -> dict:
         attrs["last_valid_month_ids"] = last_valid
     if src_feats:
         attrs["source_features"] = src_feats
+
+    # What each viewpoint declared about itself, published without the
+    # profile name: a profile is registered in code and means whatever that
+    # code says on the day, so the values are published instead (ADR-054 §2).
+    for source in VIEWPOINT_SOURCES:
+        declaration = sources.get(f"{source}_viewpoint")
+        if declaration:
+            attrs[f"{source}_viewpoint"] = {
+                k: v for k, v in declaration.items() if k != "profile"
+            }
     return attrs
 
 
@@ -178,7 +532,13 @@ def main() -> int:
         )
 
         verdict = check_export_skip(provenance_path, output)
-        if verdict.should_skip:
+        stale_metadata = (
+            why_store_metadata_is_stale(args.input, output)
+            if verdict.should_skip else None
+        )
+        if verdict.should_skip and stale_metadata is not None:
+            print(f"Grid unchanged, but {stale_metadata} — re-exporting")
+        elif verdict.should_skip:
             print(f"SKIP: {verdict.reason}")
             sentinel = args.input / ".exports_required"
             if sentinel.exists():
@@ -216,9 +576,19 @@ def main() -> int:
         # printed table and the ledger entry cannot drift apart.
         phase_seconds: dict[str, float] = {}
 
+        # What assembly provenance will contribute to the published
+        # attributes is known before any array is read. Refuse it here,
+        # not after the scan: on the production grid that is the
+        # difference between the first second and the third hour.
+        if provenance_path.exists():
+            try:
+                _attrs_from_provenance(json.loads(provenance_path.read_text()))
+            except ValueError as exc:
+                print(f"ABORT: {exc}")
+                return 1
+
         # Load grid and metadata
         grid = np.load(grid_path, mmap_mode="r")
-        pgids = np.load(pgids_path)
         time_steps = np.load(time_path)
         feature_names = json.loads(features_path.read_text())
 
@@ -230,18 +600,6 @@ def main() -> int:
         print(f"Features ({n_f}): {feature_names}")
         print()
 
-        # Compute lat/lon cell centers from PRIO-GRID convention
-        res = DEFAULT_GRID_CONFIG.resolution
-        lat_centers = np.linspace(
-            DEFAULT_GRID_CONFIG.south + res / 2,
-            DEFAULT_GRID_CONFIG.north - res / 2,
-            n_h,
-        )
-        lon_centers = np.linspace(
-            DEFAULT_GRID_CONFIG.west + res / 2,
-            DEFAULT_GRID_CONFIG.east - res / 2,
-            n_w,
-        )
 
         # Build xarray Dataset — one variable per feature.
         #
@@ -264,12 +622,11 @@ def main() -> int:
             print(f"  {i:2d}: {name}")
         phase_seconds["scan"] = time.monotonic() - _t_scan
 
-        coords = {
-            "time": time_steps,
-            "lat": lat_centers,
-            "lon": lon_centers,
-            "pgid": (["lat", "lon"], pgids),
-        }
+        try:
+            coords = coords_known_before_the_grid(args.input)
+        except ValueError as exc:
+            print(f"ABORT: {exc}")
+            return 1
 
         # Source-digest gate: verify grid.npy matches assembly provenance
         # before exporting. Prevents serving stale data (C-253).
@@ -295,19 +652,13 @@ def main() -> int:
         else:
             print("  provenance.json not found — skipping gate")
 
-        # Provenance metadata
-        attrs = {
-            "title": (
-                "VIEWS Conflict Data Factory "
-                "— Assembled Grid"
-            ),
-            "crs": "EPSG:4326",
-            "resolution_degrees": res,
-            "source": "views-datafactory",
-            "n_features": n_f,
-            "feature_order": feature_names,
-            "source_digest": grid_digest,
-        }
+        # Everything known before the grid is read: constants, the feature
+        # list and its aggregation types, and what assembly provenance
+        # contributes (coverage bounds at both edges, C-300 and #476; the
+        # viewpoint declarations, #671). The skip compares against the same
+        # function, so the two cannot drift.
+        attrs = attrs_known_before_the_grid(args.input, feature_names, n_f)
+        attrs["source_digest"] = grid_digest
 
         # Build identity (#620, #632): which release produced this
         # store. Without it a consumer can say when they read the
@@ -324,25 +675,6 @@ def main() -> int:
             datetime.now(tz=UTC).isoformat()
         )
 
-        # Source metadata (C-300): mirror the npy sidecars into zarr
-        # attrs so remote consumers get coverage bounds at BOTH edges
-        # and type-aware aggregation. Keys match provenance.json.
-        # The trailing edge was computed and dropped here until #476.
-        if provenance_path.exists():
-            prov = json.loads(provenance_path.read_text())
-            attrs.update(_attrs_from_provenance(prov))
-        agg_path = grid_path.parent / "feature_agg_types.json"
-        if agg_path.exists():
-            agg_list = json.loads(agg_path.read_text())
-            if len(agg_list) == n_f:
-                attrs["feature_agg_types"] = agg_list
-            else:
-                print(
-                    f"WARNING: feature_agg_types.json has "
-                    f"{len(agg_list)} entries, grid has {n_f} "
-                    f"features — not embedding (stale sidecar)"
-                )
-
         # Data boundary: last month with real UCDP observations.
         # The grid is pre-allocated through --end-year (ADR-003) but
         # only months through this boundary have observed data; later
@@ -356,17 +688,26 @@ def main() -> int:
             has_data = ucdp_slice.sum(axis=(1, 2, 3)) > 0
             valid_steps = np.where(has_data)[0]
             if len(valid_steps) > 0:
-                from datafactory_priogrid import to_views_month_id
-
                 last_idx = int(valid_steps[-1])
                 last_dt = time_steps[last_idx]
-                last_mid = int(to_views_month_id(last_dt))
+                # Read off the month_id coordinate: same scale by construction.
+                last_mid = int(coords["month_id"][1][last_idx])
                 attrs["last_valid_month_id"] = last_mid
                 attrs["last_valid_date"] = str(last_dt)
                 print(
                     f"Last valid UCDP month: {last_mid} "
                     f"({last_dt})"
                 )
+
+        # The declared set is the interface; a key outside it does not
+        # get published by accident. Printed and returned like this
+        # script's other refusals, so the reason is in the run's output
+        # and not only in a traceback.
+        try:
+            check_published_attrs(attrs)
+        except ValueError as exc:
+            print(f"ABORT: {exc}")
+            return 1
 
         ds = xr.Dataset(
             data_vars=data_vars,

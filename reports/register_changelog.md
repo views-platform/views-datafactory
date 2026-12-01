@@ -17,6 +17,63 @@ entry could.
 
 ---
 
+## 2026-12-01 — C-377 resolved: the export's skip sees what the store says about itself
+
+**Resolved:** C-377 (Tier 3).
+**Source:** story 4 of epic #673 (#671, PR #690); `/code-review high` and an independent guard audit on that PR.
+
+When the digests say "skip", the export now compares the store's combined metadata with what the running release would write. It re-exports on a missing required name, a damaged metadata file, a published name the release would not write, or a differing value known before the grid is read. One function builds those values for both the export and the check. Assembly's half was closed by #676 the same day.
+
+**Skipped, and why.** The review's other findings on PR #690 were defects in the new code and were fixed there. One was declined, not registered: rewriting only the attributes of a stale store, instead of re-exporting it. It would save about five hours once per field-changing release, at the cost of a second write path for the published store; the monthly run already re-exports in full whenever the grid changes, which is most months.
+
+## 2026-12-01 — C-378: activity weights count an event once per surviving row
+
+**Added:** C-378 (Tier 2).
+**Updated:** C-377 (assembly's skip now sees declaration changes; the export's half remains).
+**Source:** `/code-review max`, `/code-review high` and deliberate breakage runs on PR #687, story 3 of epic #673 (#676).
+
+**C-378.** The temporal and spatial activity weights are built from the table after stale-version filtering and before survivorship, so an event present in two releases lends its deaths to its neighbours twice. Totals are conserved; placement is not. Measured on the June local copy only: pool fatalities ×2.04, uneven by year, 12,119 deaths in a different month under the production profile. The same copy holds annual 25.1 twice, from two ingests, which is most of the doubling. Tier 2 because published deaths move with no signal and the doubling does not cancel out of the weights; not Tier 1 because totals hold and production is unmeasured. Filed as #688.
+
+The finding came from a review whose reviewers died on a usage limit before writing up. Their experiments and printed results survived in the session's scratch area and were extracted afterwards; the mechanism and the duplicated release were then re-checked directly.
+
+**Into C-377.** Story 3 made each carried declaration's digest an input to assembly's skip, so the assembly half of C-377 is closed and tested. The export's skip still compares the grid digest only.
+
+**Skipped, and why.** Fourteen other review findings on PR #687 were defects in the new code and were fixed in the same PR, each with its guard broken deliberately and seen red; they are not risks. The usage-limit failure that killed the first review is a tooling event, not a project risk.
+
+## 2026-12-01 — C-377: a release that only changes metadata does not reach a store the export skips
+
+**Added:** C-377 (Tier 3).
+**Merged into:** C-376 (the stamped build identity reached `.zattrs` and not `.zmetadata`), C-375 (the 2026-11-24 measurement was afterwards described as missing).
+**Source:** `/code-review max`, `/review-diff` and an independent `/falsify guard` audit on PR #685, the export-metadata guard (#675).
+
+**C-377.** The export's skip path compares the grid's digest with `source_digest` in the existing store and nothing else. Every field epic #673 adds changes the store's metadata and no grid value, so on a run that skips, the new release's fields never reach the served store and the run prints PASS. The scheduled run will very likely re-export because a new month of data changes the grid; a re-run after deploying a tag will not. Tier 3: no value is wrong and the 168-hour health check bounds the staleness, but the pipeline reports success while the store lacks what the release was cut to publish.
+
+**Into C-376.** Measured on 2026-12-01: the identity stamped on 2026-11-30 is in `.zattrs` (21 keys) and absent from `.zmetadata` (14 keys), the copy the standard reading library opens. The stamp never updates the combined copy. A real export does, so the gap heals when one runs. The new round-trip test guards the export and not the stamp script.
+
+**Into C-375.** ADR-054 §5 and several issue comments called the data path's redirect behaviour "unverified" after C-375 had measured it to forward the credential. An understatement, not a change of conclusion. Recorded because it is this register's own named failure — an entry quoted without reading what had been added to it.
+
+**Skipped, and why.** `test_deploy_epic_issues_closed` failed locally on 2026-12-01 because two newly filed stories had been given the `deploy` label, which that test reads from live GitHub. That the test reads live state and passes silently without `gh` is already recorded in the 2026-11-12 audit notes; the label was a filing mistake, corrected on the issues, and is not a new risk. Thirteen surviving mutations from the guard audit are not registered either: eleven were closed in the same PR, each re-run and seen red, and two are accepted limits named in the PR.
+
+## 2026-11-24 — C-375 and C-376: a guard that covers the wrong path, and a consumer that cannot name its data
+
+**Added:** C-375 (Tier 3), C-376 (Tier 2, trigger fired).
+**Merged into:** C-318 (third exposure axis for the same credential), C-336 (an ADR naming one implementation of two).
+**Source:** an operator question about where a credential invariant should be declared, which turned into a measurement.
+
+**C-375.** The invariant that the data-server credential must not leave the host it was resolved for is declared nowhere, guarded in one place, and false in another. `get_last_valid_month_id()` uses `urllib` with `add_unredirected_header` and is covered by `test_basic_auth_is_added_as_an_unredirected_header`. `_resolve_storage_options()` — the path every data read uses — hands the credential to `aiohttp` as a session-level `auth`. Measured 2026-11-24 with two local servers differing in hostname and port, against the pinned `aiohttp 3.13.5` and `fsspec 2024.12.0`, and confirmed through `fsspec` rather than only raw `aiohttp`: a session-level credential is forwarded across the redirect, a per-request one is not, and moving `auth` out of `client_kwargs` keeps authentication working on the first hop.
+
+Registered at Tier 3 rather than 2 or 4. Reads work and values are unaffected, and C-318 already records this credential as guarding ACLED redistribution courtesy rather than confidentiality while crossing plaintext HTTP on every chunk request — so the marginal exposure is small and requires our own Caddy to redirect. But a security property that an ADR documents, a test appears to guard, and the main path does not hold is more than a code-quality note, and its falseness was invisible from every angle that looked like diligence.
+
+The consequence that is not about security: five consumer notices written the same day argued for keeping a thin client wheel *because four repositories inherit this property for free*. They inherit it on one metadata read and not on the data path, so the argument is false as written and the #619 design question must be re-answered without it.
+
+**C-376.** Eighteen model runs underlying a paper were produced across two store builds. The runs of 2026-11-13 and 2026-11-17 read a store built before the annual-release supersession fix existed — merged 2026-11-19, tagged v1.19.0 on 2026-11-20 — and the run of 2026-11-24 read the 2026-11-22 build that contains it. 321 events and 4,939 deaths across 24 years separate the two.
+
+Neither consumer safeguard could detect it, and both looked like diligence. Their manifests record our library version; the three consumer-facing packages are byte-identical between v1.18.1 and v1.20.0, so that string could not have moved. Their one-cell fingerprint passed identically across the rebuild, because one cell out of roughly 24.9 million cell-months cannot see 4,939 deaths spread over 45 country-years, and the month they chose sits outside the years that moved most.
+
+Tier 2, not Tier 1: our data was correct at every point, and the 2026-11-22 build matches UCDP release 26.1 exactly in all nine measured cells. One correct dataset was silently substituted for another, which is structural fragility with a realized instance rather than silent corruption.
+
+**Skipped, and why.** The session also produced a tooling error of this assistant's — a `pkill` pattern that matched its own shell and killed a render before it ran — and a claim-hygiene failure, the false inheritance argument above. The first is not a project risk. The second is recorded inside C-375 as a consequence and corrected in the five notices, rather than given an entry of its own.
+
 ## The check that looks outside the repository, and the abstraction deliberately not built (2026-11-22)
 
 ~~C-372~~ resolved; **C-374** registered. The two halves are the point: one gap closed, one decision
@@ -1973,6 +2030,9 @@ Moved here as part of #404; the header keeps a pointer.
 - expert-code-review register-risk 2026-06-18
 - test-review v1.4.0 2026-06-24
 - code-review on #596 (annual supersession) 2026-11-18
+- code-review, review-diff and falsify-guard on #685 (export-metadata guard) 2026-12-01
+- code-review max and high on #687 (viewpoint declarations) 2026-12-01
+- code-review, review-diff and falsify-guard on #697 (country-month table) 2026-12-01
 
 ---
 
