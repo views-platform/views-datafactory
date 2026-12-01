@@ -250,7 +250,7 @@ A forgotten step fails a check instead of being found by a consumer.
 That last command must print `223,Afghanistan,AFG`. If it prints nothing, the
 symlink or the generation step did not happen.
 
-Nine files are written, about 2 MB in total:
+Nine files are written:
 
 | File | Rows | What it is |
 |---|---:|---|
@@ -258,7 +258,7 @@ Nine files are written, about 2 MB in total:
 | `gaul1_admin1.csv` | 2,551 | admin-1 code → name |
 | `gaul2_admin2.csv` | 15,890 | admin-2 code → name |
 | `macro_regions.csv` | 268 | which countries each macro-region claims |
-| `region_land.csv` | 64,818 | the cells of `land`, each with its `gaul0_code` (-1 for the 76 with no country) |
+| `region_land.csv` | 64,818 | the cells of `land`, each with its `gaul0_code` (-1 where the cell has no country) |
 | `region_land_gaul.csv` | 64,742 | the cells of `land_gaul`, each with its `gaul0_code` |
 | `region_africa_me_legacy.csv` | 13,110 | |
 | `region_africa_me_gaul.csv` | 13,105 | |
@@ -273,8 +273,8 @@ definitions and the store disagree about which land cells have a country.
 
 The region files list **land cells only**. The package's
 `load_region_pgids("<country>")` returns every grid cell with that country's
-code, sea cells included: on 2026-12-01, 4,771 more cells across 97 of the
-202 countries. Someone moving from the package to the file gets the land
+code, sea cells included: measured on 2026-12-01, 4,771 more cells across
+97 of the 202 countries (#590). Someone moving from the package to the file gets the land
 cells.
 
 **`index.json` also states three things about country coding that surprise
