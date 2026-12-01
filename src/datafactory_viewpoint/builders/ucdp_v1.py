@@ -35,13 +35,14 @@ from datafactory_provenance import (
     compute_file_digest,
 )
 from datafactory_viewpoint.builders import register_builder
+from datafactory_viewpoint.declaration import with_declaration
 from datafactory_viewpoint.spatial_distribution import (
     get_spatial_distribution,
 )
 from datafactory_viewpoint.spatial_weights import (
     build_spatial_weight_map,
 )
-from datafactory_viewpoint.survivorship import get_survivorship
+from datafactory_viewpoint.survivorship import _parse_version, get_survivorship
 from datafactory_viewpoint.temporal_distribution import (
     TemporalStrategy,
     get_distribution,
@@ -97,6 +98,18 @@ def _passes_filters(
     )
 
 
+def _ordered_versions(versions: list[str]) -> list[str]:
+    """Versions in version order, then by their text.
+
+    The text is the tie-break: two spellings that parse to the same
+    version (``26.0.1``, ``26.0.01``) would otherwise keep whatever order
+    they arrived in, which follows a set's iteration order and so can
+    differ between two runs of the same build — and move the digest of a
+    file that declares them.
+    """
+    return sorted(versions, key=lambda v: (_parse_version(v), v))
+
+
 def build_ucdp_v1(
     config: ViewpointConfig,
 ) -> ViewpointResult:
@@ -139,6 +152,23 @@ def build_ucdp_v1(
         logger.error(err_msg)
         raise ValueError(err_msg)
 
+    # Every row the consolidated store holds was tagged with its source
+    # type and version when it was ingested (ADR-013). Checked here, before
+    # anything reads them: stale-version filtering would otherwise drop such
+    # a row as stale or fail on it obscurely, and the declaration written
+    # with the output names releases by these two columns (#676).
+    _untagged_types = table.column("_source_type").null_count
+    _untagged_versions = table.column("_source_version").null_count
+    if _untagged_types or _untagged_versions:
+        err_msg = (
+            f"{_untagged_types} row(s) lack _source_type and "
+            f"{_untagged_versions} lack _source_version; the consolidated "
+            f"store at {config.consolidated_path} is malformed — re-run "
+            f"consolidation before building the viewpoint"
+        )
+        logger.error(err_msg)
+        raise ValueError(err_msg)
+
     logger.info(
         "Read consolidated store: %d events from %s",
         n_read, config.consolidated_path,
@@ -165,8 +195,6 @@ def build_ucdp_v1(
         source_types = table.column("_source_type")
         source_versions = table.column("_source_version")
         n_before = table.num_rows
-
-        from datafactory_viewpoint.survivorship import _parse_version
 
         # (a0) The latest annual release supersedes older ones
         # for the span it covers (#595).
@@ -439,6 +467,12 @@ def build_ucdp_v1(
         c for c in col_names if c not in STRIPPED_FIELDS
     ]
     output_col_names.append("date_month")
+    # The UCDP releases that contributed a row to the output, recorded as
+    # rows are written. Not the releases that were read: survivorship and
+    # the filters after it can discard every row of a release, and a
+    # release that contributed no number must not be named as a source of
+    # the numbers (#676).
+    contributed: set[tuple[str, str]] = set()
     output_columns: dict[str, list] = {
         col: [] for col in output_col_names
     }
@@ -545,6 +579,7 @@ def build_ucdp_v1(
                 continue
             for col in output_col_names:
                 output_columns[col].append(row.get(col))
+            contributed.add((row["_source_type"], row["_source_version"]))
 
         i = j
 
@@ -571,6 +606,34 @@ def build_ucdp_v1(
         for col, vals in output_columns.items()
     }
     output_table = pa.table(pa_columns)
+
+    # What shaped this output, carried inside the file (#676). The values
+    # of the choices, not only the profile name: a name is registered in
+    # code and means whatever that code says on the day (ADR-054 §2).
+    # Every setting that changes which rows reach the output or what they
+    # hold is declared, so two builds whose numbers differ cannot declare
+    # the same thing. Profiles differ in exactly these fields.
+    ucdp_versions: dict[str, list[str]] = {}
+    for source_type, version in contributed:
+        ucdp_versions.setdefault(source_type, []).append(version)
+    output_table = with_declaration(output_table, {
+        "profile": config.version,
+        "survivorship_strategy": config.survivorship_strategy,
+        "distribution_strategy": config.distribution_strategy,
+        "source_distribution_map": config.source_distribution_map,
+        "spatial_distribution_strategy": (
+            config.spatial_distribution_strategy
+        ),
+        "filter_stale_versions": config.filter_stale_versions,
+        "min_priogrid_gid": config.min_priogrid_gid,
+        "max_type_of_violence": config.max_type_of_violence,
+        "exclude_where_prec": list(config.exclude_where_prec),
+        "seed": config.seed,
+        "ucdp_versions": {
+            source_type: _ordered_versions(versions)
+            for source_type, versions in sorted(ucdp_versions.items())
+        },
+    })
 
     # Write output
     config.output_path.parent.mkdir(parents=True, exist_ok=True)

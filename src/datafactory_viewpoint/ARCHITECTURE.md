@@ -64,5 +64,6 @@ datafactory_viewpoint/
 - **Pure function:** Output = f(consolidated store, configuration). No hidden state.
 - **Versioned:** Each viewpoint configuration has a version tag. Multiple versions coexist.
 - **Provenance:** Every build writes a ledger entry: consolidated store digest + config version → output digest.
+- **Self-declaring output:** The UCDP and ACLED builders write what shaped the output into the parquet's own schema metadata, through `with_declaration` — the selection choices and the UCDP versions the kept rows came from, or for ACLED the most recent fetch. Compilation reads it from the same file it compiles, so the declaration cannot go missing or describe another file. It is the only route by which these facts reach the published store (ADR-054 §2).
 - **Fail-loud:** Build failures are logged and raised (ADR-008). No silent fallbacks.
 - **No data invention:** A viewpoint must not contain information absent from the consolidated store.

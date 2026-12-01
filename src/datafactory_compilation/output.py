@@ -34,6 +34,7 @@ def write_compilation_output(
     n_skipped_spatial: int | None = None,
     n_skipped_temporal: int | None = None,
     placement: dict[str, Any] | None = None,
+    viewpoint: dict[str, Any] | None = None,
 ) -> str:
     """Write grid output files, provenance, and ledger entry.
 
@@ -49,7 +50,12 @@ def write_compilation_output(
     reconcile either way. Without this, nothing on disk answers "was
     the declaration honoured when this was built?".
 
-    It is deliberately not added to the ledger entry: the rule at
+    ``viewpoint`` is what the source parquet declared about itself — the
+    selection choices and upstream versions that shaped it — copied here
+    unchanged so the next stage can carry it on towards the published
+    store (ADR-054 §2). ``None`` for a source no viewpoint built.
+
+    Neither is added to the ledger entry: the rule at
     ``digests_and_ledgers`` is to bump ``LEDGER_VERSION`` on a ledger
     schema change, and that constant is shared with the viewpoint
     builders, so an additive field in one layer would version every
@@ -78,6 +84,8 @@ def write_compilation_output(
     }
     if placement is not None:
         provenance["placement"] = placement
+    if viewpoint is not None:
+        provenance["viewpoint"] = viewpoint
     provenance_path = output_dir / "provenance.json"
     provenance_path.write_text(json.dumps(provenance, indent=2))
 

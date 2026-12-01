@@ -55,6 +55,7 @@ datafactory_compilation/
 - **Source digest computed:** SHA-256 of source file bytes computed and recorded in provenance (not cross-checked against an existing ledger -- the compiler records, it does not verify)
 - **Feature list declared:** Features come from CompilationConfig, never inferred from Parquet columns (ADR-003)
 - **Provenance entry:** Written for every compilation, linking source digest + output digest
+- **The source's declaration is carried, not interpreted:** If the source parquet declares what shaped it (a viewpoint does, a raw snapshot does not), `compile_grid` copies that declaration unchanged into `provenance.json` under `viewpoint`, beside the digest of the file it came from. Compilation does not read, check or act on its contents.
 - **Column mapping is source-agnostic:** The compiler reads lat/lon/date columns declared in config, not hardcoded field names. The aggregation field is configurable via `FeatureSpec.value_field` (default `"best"`).
 - **All error paths log before raising** (ADR-008)
 

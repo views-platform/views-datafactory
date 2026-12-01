@@ -13,6 +13,7 @@ tests catch it with known-answer values.
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 import time
@@ -59,6 +60,61 @@ def _run_export(root: Path, *, skip: bool = False) -> subprocess.CompletedProces
     if skip:
         cmd.append("--skip-if-unchanged")
     return subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+
+
+class TestDeclarationsAndTheSkip:
+    """#676. What the viewpoints declared is an input to assembly too."""
+
+    def test_a_changed_declaration_over_an_unchanged_grid_is_rebuilt(
+        self, tmp_path: Path,
+    ) -> None:
+        # The case a re-fetch produces: same events, so the same compiled
+        # grid bytes, but a new fetch time. Skipping would leave the
+        # assembled provenance recording the previous build's declaration.
+        root = tmp_path
+        generate(root)
+        (root / "assembled").mkdir()
+        assert _run_assembly(root).returncode == 0
+
+        changed = {**_mod.ACLED_VIEWPOINT, "profile": "re-fetched"}
+        _mod.write_compiled_provenance(root / "compiled" / "acled", changed)
+        r = _run_assembly(root, skip=True)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        assert "SKIP:" not in r.stdout
+        provenance = root / "assembled" / "provenance.json"
+        sources = json.loads(provenance.read_text())["sources"]
+        assert sources["acled_viewpoint"] == changed
+
+    def test_an_unchanged_declaration_still_skips(self, tmp_path: Path) -> None:
+        # The declaration digest must not defeat the skip it is part of.
+        root = tmp_path
+        generate(root)
+        (root / "assembled").mkdir()
+        assert _run_assembly(root).returncode == 0
+        r = _run_assembly(root, skip=True)
+        assert r.returncode == 0
+        assert "SKIP:" in r.stdout
+
+    def test_a_declaration_for_another_grid_stops_assembly_before_any_work(
+        self, tmp_path: Path,
+    ) -> None:
+        # Refused before the assembled directory is touched, so a previous
+        # good assembly is left as it was rather than half-replaced.
+        root = tmp_path
+        generate(root)
+        (root / "assembled").mkdir()
+        assert _run_assembly(root).returncode == 0
+        before = (root / "assembled" / "grid.npy").read_bytes()
+
+        prov = root / "compiled" / "acled" / "provenance.json"
+        record = json.loads(prov.read_text())
+        record["output_digest"] = "0" * 16
+        prov.write_text(json.dumps(record))
+
+        r = _run_assembly(root)
+        assert r.returncode == 1
+        assert "FAIL:" in r.stdout and "different build" in r.stdout
+        assert (root / "assembled" / "grid.npy").read_bytes() == before
 
 
 class TestFullPipelineThenSkip:
@@ -166,6 +222,13 @@ class TestModifiedInputRebuilds:
         acled_grid = np.load(root / "compiled" / "acled" / "grid.npy")
         acled_grid[0, ROW_A, COL_A, 0] = 99.0
         np.save(root / "compiled" / "acled" / "grid.npy", acled_grid)
+        # A changed input reaches assembly through compilation, which
+        # rewrites the provenance beside the grid. Editing grid.npy alone
+        # leaves a provenance that describes another build, and assembly
+        # refuses to carry a viewpoint declaration across that (#676).
+        _mod.write_compiled_provenance(
+            root / "compiled" / "acled", _mod.ACLED_VIEWPOINT,
+        )
 
         # Second run with skip: should detect change and rebuild
         r = _run_assembly(root, skip=True)

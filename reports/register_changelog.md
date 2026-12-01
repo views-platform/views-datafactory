@@ -17,6 +17,20 @@ entry could.
 
 ---
 
+## 2026-12-03 — C-378: activity weights count an event once per surviving row
+
+**Added:** C-378 (Tier 2).
+**Updated:** C-377 (assembly's skip now sees declaration changes; the export's half remains).
+**Source:** `/code-review max`, `/code-review high` and deliberate breakage runs on PR #687, story 3 of epic #673 (#676).
+
+**C-378.** The temporal and spatial activity weights are built from the table after stale-version filtering and before survivorship, so an event present in two releases lends its deaths to its neighbours twice. Totals are conserved; placement is not. Measured on the June local copy only: pool fatalities ×2.04, uneven by year, 12,119 deaths in a different month under the production profile. The same copy holds annual 25.1 twice, from two ingests, which is most of the doubling. Tier 2 because published deaths move with no signal and the doubling does not cancel out of the weights; not Tier 1 because totals hold and production is unmeasured. Filed as #688.
+
+The finding came from a review whose reviewers died on a usage limit before writing up. Their experiments and printed results survived in the session's scratch area and were extracted afterwards; the mechanism and the duplicated release were then re-checked directly.
+
+**Into C-377.** Story 3 made each carried declaration's digest an input to assembly's skip, so the assembly half of C-377 is closed and tested. The export's skip still compares the grid digest only.
+
+**Skipped, and why.** Fourteen other review findings on PR #687 were defects in the new code and were fixed in the same PR, each with its guard broken deliberately and seen red; they are not risks. The usage-limit failure that killed the first review is a tooling event, not a project risk.
+
 ## 2026-12-01 — C-377: a release that only changes metadata does not reach a store the export skips
 
 **Added:** C-377 (Tier 3).
@@ -2008,6 +2022,7 @@ Moved here as part of #404; the header keeps a pointer.
 - test-review v1.4.0 2026-06-24
 - code-review on #596 (annual supersession) 2026-11-18
 - code-review, review-diff and falsify-guard on #685 (export-metadata guard) 2026-12-01
+- code-review max and high on #687 (viewpoint declarations) 2026-12-03
 
 ---
 
