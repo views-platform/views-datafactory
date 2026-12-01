@@ -129,6 +129,8 @@ def write_store(
     time.attrs.update({"_ARRAY_DIMENSIONS": ["time"],
                        "units": "days since 1970-01-01",
                        "calendar": "proleptic_gregorian"})
+    group.array("month_id", np.array([481], dtype=np.int64)).attrs[
+        "_ARRAY_DIMENSIONS"] = ["time"]
     group.array("ged_sb_count", np.ones((1, 360, 720), dtype=np.float32),
                 fill_value=np.nan).attrs["_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
     group.attrs.update({"feature_order": ["ged_sb_count", "gaul0_code"],

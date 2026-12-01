@@ -302,9 +302,12 @@ def write_country_month(
     year at a time: each month's sums depend only on that month.
 
     Raises:
-        ValueError: The store does not declare its aggregation types, or
-            lacks the country feature. A table without the declaration
-            could not tell a count from an index.
+        ValueError: The store does not declare its features or their
+            aggregation types, or lacks the country feature or the month_id
+            coordinate; or the months summed are not the store's month_id
+            values. A table without the declaration could not tell a count
+            from an index.
+        RuntimeError: The sums do not conserve the grid (ADR-040).
     """
     import numpy as np
     import xarray as xr
@@ -313,12 +316,14 @@ def write_country_month(
     from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
 
     with xr.open_zarr(str(store), consolidated=True) as ds:
-        names = list(ds.attrs["feature_order"])
+        names = list(ds.attrs.get("feature_order") or [])
         declared = ds.attrs.get("feature_agg_types")
-        if declared is None or COUNTRY_FEATURE not in names:
+        needed = COUNTRY_FEATURE in names and "month_id" in ds.variables
+        if declared is None or not needed:
             raise ValueError(
-                f"the store at {store} does not declare feature_agg_types or "
-                f"lacks {COUNTRY_FEATURE}; the country-month table needs both"
+                f"the store at {store} does not declare feature_order and "
+                f"feature_agg_types, or lacks {COUNTRY_FEATURE} or month_id; "
+                "the country-month table needs all four"
             )
         agg_types = dict(zip(names, declared, strict=True))
         features = [f for f in names if agg_types[f] == "extensive"]
@@ -330,15 +335,24 @@ def write_country_month(
             # Read as the installed reader reads it: float32, one feature
             # at a time, fill values decoded to NaN.
             grid = np.stack([part[f].values for f in features], axis=-1)
-            parts.append(grid_to_country_month(
-                grid.astype(np.float32),
+            sums = grid_to_country_month(
+                grid.astype(np.float32, copy=False),
                 pgids,
                 part["time"].values.astype("datetime64[M]"),
                 features,
                 land_pgids=cells,
                 month_id_epoch=VIEWS_EPOCH_YEAR,
                 feature_agg_types=agg_types,
-            ))
+            )
+            # The month numbers are computed from the dates; they must be the
+            # store's own, or the table is on another scale (#680).
+            summed = set(sums.index.get_level_values("month_id").tolist())
+            if summed != set(part["month_id"].values.tolist()):
+                raise ValueError(
+                    f"the country-month table numbers months "
+                    f"{sorted(summed)[:3]}..., not the store's month_id values"
+                )
+            parts.append(sums)
     table = pd.concat(parts).reset_index()
     table.to_csv(output_dir / COUNTRY_MONTH_FILE, index=False)
     return len(table), list(table.columns)
@@ -710,8 +724,9 @@ def main() -> int:
             written, from_store, cells_of, n_units, country_month_columns,
         )
         (staging / "index.json").write_text(json.dumps(index, indent=2) + "\n")
-    except (ValueError, KeyError, OSError) as exc:
-        # Nothing was published; the staging directory goes too.
+    except (ValueError, KeyError, OSError, RuntimeError) as exc:
+        # Nothing was published; the staging directory goes too. RuntimeError
+        # is the country-month table's conservation check (ADR-040).
         shutil.rmtree(staging, ignore_errors=True)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

@@ -398,7 +398,23 @@ class TestTheCountryMonthTable:
                             "feature_agg_types": None})
         r = run(tmp_path, store)
         assert r.returncode == 1, r.stdout
-        assert "does not declare feature_agg_types" in r.stderr
+        assert "does not declare feature_order and feature_agg_types" in r.stderr
+        assert not (tmp_path / "out" / "index.json").exists()
+
+    def test_a_store_whose_month_ids_are_on_another_scale_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # #680's error: months numbered year * 12 + month. The table's month
+        # numbers must be the store's own month_id values.
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        zarr.open_group(str(store), mode="r+")["month_id"][:] = [2020 * 12 + 1]
+        zarr.consolidate_metadata(str(store))
+        r = run(tmp_path, store)
+        assert r.returncode == 1, r.stdout
+        assert "not the store's month_id values" in r.stderr
         assert not (tmp_path / "out" / "index.json").exists()
 
 

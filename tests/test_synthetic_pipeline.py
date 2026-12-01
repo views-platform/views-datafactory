@@ -447,7 +447,10 @@ class TestZarrExport:
         """The reference set generated from this run's store.
 
         Region definitions are made to fit the synthetic grid: land_gaul is
-        the cells the grid gives a country, land adds three it does not.
+        the cells the grid gives a country, land adds three it does not. One
+        coded cell with events is left out of both, as a sea cell that
+        carries a country's code: the country-month table must not count it
+        (ADR-055).
         """
         import shutil
 
@@ -459,7 +462,14 @@ class TestZarrExport:
         with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
             code = ds["gaul0_code"].isel(time=0).values.ravel()
             pgid = ds["pgid"].values.ravel()
-        coded = sorted(int(g) for g in pgid[code != -1])
+            extensive = [f for f, t in zip(ds.attrs["feature_order"],
+                                           ds.attrs["feature_agg_types"], strict=True)
+                         if t == "extensive"]
+            activity = sum(ds[f].sum("time").values.ravel() for f in extensive)
+        active = sorted(int(g) for g in pgid[(code != -1) & (activity > 0)])
+        assert len(active) >= 2, active
+        sea = active[0]
+        coded = sorted(int(g) for g in pgid[code != -1] if g != sea)
         uncoded = sorted(int(g) for g in pgid[code == -1])[:3]
         definitions = tmp / "definitions"
         shutil.copytree(DEFINITIONS, definitions)
