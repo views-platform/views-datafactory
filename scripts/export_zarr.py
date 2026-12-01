@@ -125,7 +125,9 @@ ASSEMBLED_SOURCES: tuple[str, ...] = (
 #: Coordinates written beside the feature arrays. The export builds them
 #: in one literal, so this is not checked when the export runs; the
 #: round-trip test asserts the finished store has exactly these.
-PUBLISHED_COORDS: frozenset[str] = frozenset({"time", "lat", "lon", "pgid"})
+PUBLISHED_COORDS: frozenset[str] = frozenset(
+    {"time", "lat", "lon", "pgid", "month_id"},
+)
 
 
 def check_published_attrs(attrs: dict) -> None:
@@ -252,19 +254,27 @@ def why_store_metadata_is_stale(input_dir: Path, store: Path) -> str | None:
     digest unchanged and the published metadata stale — and a skip would
     keep it (C-377).
 
-    Compared against ``.zmetadata``, the copy readers open: every required
-    name must be present, and every published name other than those in
-    ``NOT_COMPARED_BY_VALUE`` must be one this release would write, with the
-    value it would write. A field a later release drops or renames is
-    therefore a difference too. Build identity is not compared by value: a
-    store skipped by a newer release was still written by the older one,
-    and says so truthfully.
+    Compared against ``.zmetadata``, the copy readers open: every published
+    coordinate and every required name must be present, and every published
+    name other than those in ``NOT_COMPARED_BY_VALUE`` must be one this
+    release would write, with the value it would write. A field a later
+    release drops or renames is therefore a difference too. Build identity
+    is not compared by value: a store skipped by a newer release was still
+    written by the older one, and says so truthfully.
     """
     zmetadata = store / ".zmetadata"
     try:
-        published = json.loads(zmetadata.read_text())["metadata"][".zattrs"]
+        combined = json.loads(zmetadata.read_text())["metadata"]
+        published = combined[".zattrs"]
     except (OSError, ValueError, KeyError, TypeError):
         return "the store's combined metadata is missing or cannot be read"
+
+    # Coordinates are arrays, not attributes, so they are checked by name:
+    # a coordinate added by a later release (month_id, #677) would otherwise
+    # never reach a store whose grid has not changed.
+    absent = sorted(c for c in PUBLISHED_COORDS if f"{c}/.zarray" not in combined)
+    if absent:
+        return f"the store lacks coordinate(s) {absent}"
 
     missing = sorted(REQUIRED_ATTRS - set(published))
     if missing:
@@ -565,11 +575,18 @@ def main() -> int:
             print(f"  {i:2d}: {name}")
         phase_seconds["scan"] = time.monotonic() - _t_scan
 
+        from datafactory_priogrid import to_views_month_id
+
         coords = {
             "time": time_steps,
             "lat": lat_centers,
             "lon": lon_centers,
             "pgid": (["lat", "lon"], pgids),
+            # The VIEWS month id of each time step, as data (#677). A reader
+            # that selects on it never applies the epoch, so cannot apply
+            # the wrong one (#588). Same function and scale as
+            # last_valid_month_id below; month_id_epoch states the epoch.
+            "month_id": ("time", to_views_month_id(time_steps).astype(np.int32)),
         }
 
         # Source-digest gate: verify grid.npy matches assembly provenance
@@ -632,8 +649,6 @@ def main() -> int:
             has_data = ucdp_slice.sum(axis=(1, 2, 3)) > 0
             valid_steps = np.where(has_data)[0]
             if len(valid_steps) > 0:
-                from datafactory_priogrid import to_views_month_id
-
                 last_idx = int(valid_steps[-1])
                 last_dt = time_steps[last_idx]
                 last_mid = int(to_views_month_id(last_dt))
