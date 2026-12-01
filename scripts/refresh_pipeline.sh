@@ -16,7 +16,7 @@
 #   8.  Compile V-Dem grid (viewpoint + compile, no consolidation)
 #   9.  Compile SHDI grid (viewpoint + compile, no consolidation — ADR-036)
 #  10.  Assemble all features (UCDP + ACLED + GHS-POP + GHS-BUILT-S + V-Dem + SHDI + static + admin)
-#  11.  Export to consumer formats (zarr, parquet)
+#  11.  Export to consumer formats (zarr, reference tables)
 #  12.  Run health check
 #  13.  Verify consumer contract — freshness + plausibility (#323)
 #

@@ -63,6 +63,18 @@ def still_served(served_dir: Path, names: tuple[str, ...]) -> list[str]:
     ]
 
 
+def check_withdrawn(served_dir: Path = SYMLINK_DIR) -> None:
+    """Fail one check per withdrawn file still present in ``served_dir``."""
+    left_behind = still_served(served_dir, WITHDRAWN)
+    for name in WITHDRAWN:
+        present = name in left_behind
+        check(
+            f"{name} no longer served",
+            not present,
+            f"remove {served_dir / name}" if present else "",
+        )
+
+
 def check(name: str, condition: bool, detail: str = "") -> None:
     """Record a check result."""
     global passed, failed  # noqa: PLW0603
@@ -259,14 +271,7 @@ def main() -> int:
         else:
             check(f"{name}/ exists", False)
 
-    left_behind = still_served(SYMLINK_DIR, WITHDRAWN)
-    for name in WITHDRAWN:
-        present = name in left_behind
-        check(
-            f"{name} no longer served",
-            not present,
-            f"remove {SYMLINK_DIR / name}" if present else "",
-        )
+    check_withdrawn()
 
     # Caddy traversal
     if SERVICE_HOME.exists():

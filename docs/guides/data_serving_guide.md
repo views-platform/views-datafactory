@@ -129,7 +129,7 @@ other file — consumer downloads the whole thing, opens it in pandas:
 
 ```python
 import pandas as pd
-df = pd.read_parquet("https://yourserver/dataframe.parquet")
+df = pd.read_parquet("https://yourserver/table.parquet")
 ```
 
 No slicing. The consumer gets everything. This is fine for tabular
