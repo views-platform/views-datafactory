@@ -447,8 +447,12 @@ class TestPublishedAttributesAreDeclared:
         export.check_published_attrs(attrs)
 
     def test_an_undeclared_attribute_is_refused_by_name(self) -> None:
+        # The wording is matched as well as the name: a message that called
+        # this key "missing" would send the reader the wrong way.
         attrs = self._required() | {"profile_name": "kgi_kti_activity"}
-        with pytest.raises(ValueError, match="profile_name"):
+        with pytest.raises(
+            ValueError, match=r"undeclared attribute\(s\) \['profile_name'\]",
+        ):
             self._export().check_published_attrs(attrs)
 
     @pytest.mark.parametrize("dropped", ["source_digest", "build_commit"])
@@ -457,7 +461,10 @@ class TestPublishedAttributesAreDeclared:
     ) -> None:
         attrs = self._required()
         del attrs[dropped]
-        with pytest.raises(ValueError, match=dropped):
+        with pytest.raises(
+            ValueError,
+            match=rf"missing required attribute\(s\) \['{dropped}'\]",
+        ):
             self._export().check_published_attrs(attrs)
 
     def test_a_rename_reports_the_lost_name_as_well_as_the_new_one(self) -> None:
@@ -474,6 +481,18 @@ class TestPublishedAttributesAreDeclared:
     def test_a_conditional_attribute_written_as_null_is_refused(self) -> None:
         attrs = self._required() | {"feature_agg_types": None}
         with pytest.raises(ValueError, match="feature_agg_types"):
+            self._export().check_published_attrs(attrs)
+
+    @pytest.mark.parametrize(
+        "key", ["first_valid_month_ids", "last_valid_month_ids", "source_features"],
+    )
+    def test_a_null_entry_inside_a_per_source_dictionary_is_refused(
+        self, key: str,
+    ) -> None:
+        # One level down is published all the same, and the reader in this
+        # repository calls list() on each source_features entry.
+        attrs = self._required() | {key: {"acled": None}}
+        with pytest.raises(ValueError, match=key):
             self._export().check_published_attrs(attrs)
 
     def test_a_required_attribute_may_be_null(self) -> None:
@@ -522,6 +541,30 @@ class TestPerSourceAttributesAreDeclared:
         # could read it is the defect #476 was filed for.
         with pytest.raises(ValueError, match=key):
             self._export()._attrs_from_provenance({key: value})
+
+    @pytest.mark.parametrize(
+        "prov",
+        [
+            {"first_valid_acled_month_id": None},
+            {"last_valid_acled_month_id": None},
+            {"sources": {"acled_features": None}},
+        ],
+    )
+    def test_a_null_for_a_declared_source_is_omitted_not_published(
+        self, prov: dict,
+    ) -> None:
+        # Assembly writes `<source>_features: None` for a source it did not
+        # assemble. Absent and null are different claims (#476).
+        assert self._export()._attrs_from_provenance(prov) == {}
+
+    def test_the_declared_sources_still_include_every_assembled_one(self) -> None:
+        # An independent copy on purpose. Every other test here builds its
+        # input from ASSEMBLED_SOURCES, so a source dropped from that tuple
+        # would pass them all — and the monthly export would then refuse
+        # that source's bounds in its first second.
+        assert set(self._export().ASSEMBLED_SOURCES) >= {
+            "acled", "ghspop", "ghsbuilts", "vdem", "shdi",
+        }
 
     def test_the_same_key_nested_under_sources_is_refused(self) -> None:
         with pytest.raises(ValueError, match="dropped_features"):

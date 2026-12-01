@@ -17,6 +17,20 @@ entry could.
 
 ---
 
+## 2026-12-01 — C-377: a release that only changes metadata does not reach a store the export skips
+
+**Added:** C-377 (Tier 3).
+**Merged into:** C-376 (the stamped build identity reached `.zattrs` and not `.zmetadata`), C-375 (the 2026-11-24 measurement was afterwards described as missing).
+**Source:** `/code-review max`, `/review-diff` and an independent `/falsify guard` audit on PR #685, the export-metadata guard (#675).
+
+**C-377.** The export's skip path compares the grid's digest with `source_digest` in the existing store and nothing else. Every field epic #673 adds changes the store's metadata and no grid value, so on a run that skips, the new release's fields never reach the served store and the run prints PASS. The scheduled run will very likely re-export because a new month of data changes the grid; a re-run after deploying a tag will not. Tier 3: no value is wrong and the 168-hour health check bounds the staleness, but the pipeline reports success while the store lacks what the release was cut to publish.
+
+**Into C-376.** Measured on 2026-12-01: the identity stamped on 2026-11-30 is in `.zattrs` (21 keys) and absent from `.zmetadata` (14 keys), the copy the standard reading library opens. The stamp never updates the combined copy. A real export does, so the gap heals when one runs. The new round-trip test guards the export and not the stamp script.
+
+**Into C-375.** ADR-054 §5 and several issue comments called the data path's redirect behaviour "unverified" after C-375 had measured it to forward the credential. An understatement, not a change of conclusion. Recorded because it is this register's own named failure — an entry quoted without reading what had been added to it.
+
+**Skipped, and why.** `test_deploy_epic_issues_closed` failed locally on 2026-12-01 because two newly filed stories had been given the `deploy` label, which that test reads from live GitHub. That the test reads live state and passes silently without `gh` is already recorded in the 2026-11-12 audit notes; the label was a filing mistake, corrected on the issues, and is not a new risk. Thirteen surviving mutations from the guard audit are not registered either: eleven were closed in the same PR, each re-run and seen red, and two are accepted limits named in the PR.
+
 ## 2026-11-24 — C-375 and C-376: a guard that covers the wrong path, and a consumer that cannot name its data
 
 **Added:** C-375 (Tier 3), C-376 (Tier 2, trigger fired).
@@ -1993,6 +2007,7 @@ Moved here as part of #404; the header keeps a pointer.
 - expert-code-review register-risk 2026-06-18
 - test-review v1.4.0 2026-06-24
 - code-review on #596 (annual supersession) 2026-11-18
+- code-review, review-diff and falsify-guard on #685 (export-metadata guard) 2026-12-01
 
 ---
 

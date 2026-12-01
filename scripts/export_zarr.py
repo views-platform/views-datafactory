@@ -119,8 +119,14 @@ def check_published_attrs(attrs: dict) -> None:
     # Required keys may be null — build_tag is, on any untagged checkout.
     # A conditional key may not: it is written only when what it describes
     # exists, and a null would read as "no coverage" (#476).
+    # The same holds one level down: the per-source dictionaries publish
+    # their inner names exactly as top-level ones are published.
     nulled = sorted(
-        k for k in CONDITIONAL_ATTRS if k in attrs and attrs[k] is None
+        k for k in CONDITIONAL_ATTRS
+        if k in attrs and (
+            attrs[k] is None
+            or (isinstance(attrs[k], dict) and None in attrs[k].values())
+        )
     )
     problems = []
     if undeclared:
@@ -133,8 +139,8 @@ def check_published_attrs(attrs: dict) -> None:
         problems.append(f"missing required attribute(s) {missing}")
     if nulled:
         problems.append(
-            f"conditional attribute(s) {nulled} written as null — omit "
-            f"them instead"
+            f"conditional attribute(s) {nulled} written as null, or "
+            f"holding a null entry — omit them instead"
         )
     if problems:
         raise ValueError(
