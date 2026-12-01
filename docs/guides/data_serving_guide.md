@@ -121,12 +121,15 @@ This is how ERA5 (the world's most-used climate dataset) and CMIP6
 
 ## 5. How parquet download works (simpler)
 
+> **Not served.** This section explains the idea. The one parquet file the
+> server published, `dataframe.parquet`, was withdrawn on 2026-12-01 (#680).
+
 A parquet file is a single file. The web server serves it like any
 other file — consumer downloads the whole thing, opens it in pandas:
 
 ```python
 import pandas as pd
-df = pd.read_parquet("https://yourserver/dataframe.parquet")
+df = pd.read_parquet("https://yourserver/table.parquet")
 ```
 
 No slicing. The consumer gets everything. This is fine for tabular
@@ -205,12 +208,12 @@ scripts/refresh_pipeline.sh  ──→  Runs monthly via cron:
                                     4. compile_grid.py (UCDP)
                                     5. run_acled_pipeline.py (ACLED)
                                     6. assemble_grid.py
-                                    7. export_zarr.py + export_dataframe.py
+                                    7. export_zarr.py + export_reference_data.py
                                     8. check_health.py
                                         │
                                         ▼
                                   data/assembled/grid.zarr/  (1.8 GB)
-                                  data/compiled/dataframe.parquet
+                                  /srv/views-data/reference/
                                         │
                                         ▼
                                   Caddy web server
@@ -222,7 +225,7 @@ scripts/refresh_pipeline.sh  ──→  Runs monthly via cron:
                                         │
 Consumer (Python)  ◀──────────────────────┘
   xr.open_zarr("https://data.views.uu.se/grid.zarr")
-  pd.read_parquet("https://data.views.uu.se/dataframe.parquet")
+  pd.read_csv("https://data.views.uu.se/reference/country_month.csv")
 ```
 
 **What you install on the Hetzner server:**

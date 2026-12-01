@@ -37,10 +37,6 @@ class RemoteConfig:
     def zarr_url(self) -> str:
         return f"{self.scheme}://{self.server}{self.zarr_path}"
 
-    @property
-    def parquet_url(self) -> str:
-        return f"{self.scheme}://{self.server}/dataframe.parquet"
-
 
 DEFAULT_REMOTE = RemoteConfig()
 

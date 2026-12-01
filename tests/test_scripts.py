@@ -1,6 +1,6 @@
 """Tests for consumer-facing scripts.
 
-Verifies that export_dataframe.py and verify_parity.py
+Verifies that verify_parity.py and the export scripts
 exist, are syntactically valid, and have the expected
 entry points.
 """
@@ -9,43 +9,6 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-
-
-class TestExportDataframeGreen:
-
-    def test_script_exists(self) -> None:
-        path = (
-            Path(__file__).parent.parent
-            / "scripts"
-            / "export_dataframe.py"
-        )
-        assert path.exists()
-
-    def test_script_parses(self) -> None:
-        path = (
-            Path(__file__).parent.parent
-            / "scripts"
-            / "export_dataframe.py"
-        )
-        source = path.read_text()
-        tree = ast.parse(source)
-        func_names = [
-            node.name
-            for node in ast.walk(tree)
-            if isinstance(node, ast.FunctionDef)
-        ]
-        assert "main" in func_names
-
-    def test_has_argparse(self) -> None:
-        path = (
-            Path(__file__).parent.parent
-            / "scripts"
-            / "export_dataframe.py"
-        )
-        content = path.read_text()
-        assert "argparse" in content
-        assert "--input" in content
-        assert "--sparse" in content
 
 
 class TestVerifyParityGreen:
@@ -161,24 +124,6 @@ class TestGridValidationOrder:
         )
         unpack = self._first_line_containing(
             lines, "= ucdp_grid.shape"
-        )
-        assert validate is not None
-        assert unpack is not None
-        assert validate < unpack, (
-            "assert_grid_shape must come before .shape unpacking"
-        )
-
-    def test_export_dataframe_validates_before_unpack(
-        self,
-    ) -> None:
-        lines = (
-            self._SCRIPTS_DIR / "export_dataframe.py"
-        ).read_text().splitlines()
-        validate = self._first_line_containing(
-            lines, "assert_grid_shape"
-        )
-        unpack = self._first_line_containing(
-            lines, "= grid.shape"
         )
         assert validate is not None
         assert unpack is not None

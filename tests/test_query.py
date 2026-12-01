@@ -1288,12 +1288,6 @@ class TestRemoteConfigGreen:
             "http://204.168.219.108/grid.zarr"
         )
 
-    def test_parquet_url_construction(self) -> None:
-        """DEFAULT_REMOTE.parquet_url matches expected format."""
-        assert DEFAULT_REMOTE.parquet_url == (
-            "http://204.168.219.108/dataframe.parquet"
-        )
-
     def test_default_remote_is_remote_config(self) -> None:
         """DEFAULT_REMOTE is a RemoteConfig with expected defaults."""
         from datafactory_query.defaults import RemoteConfig

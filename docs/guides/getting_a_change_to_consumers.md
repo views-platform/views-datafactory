@@ -74,8 +74,8 @@ harvest already wrote and the region definitions in `region_definitions/`. These
 turn `gaul0_code` 223 into "Afghanistan" without installing anything.
 
 
-There is deliberately **no symlink** here, although `grid.zarr`,
-`dataframe.parquet` and `status.html` are all served through one. Those are
+There is deliberately **no symlink** here, although `grid.zarr`
+and `status.html` are both served through one. Those are
 pipeline outputs that the pipeline reads back from under `data/` — the
 ADR-041 export-skip gate reads the zarr store — so they have to live there
 and be linked. Nothing reads the reference tables back, so they are written

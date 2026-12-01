@@ -16,7 +16,7 @@
 #   8.  Compile V-Dem grid (viewpoint + compile, no consolidation)
 #   9.  Compile SHDI grid (viewpoint + compile, no consolidation — ADR-036)
 #  10.  Assemble all features (UCDP + ACLED + GHS-POP + GHS-BUILT-S + V-Dem + SHDI + static + admin)
-#  11.  Export to consumer formats (zarr, parquet)
+#  11.  Export to consumer formats (zarr, reference tables)
 #  12.  Run health check
 #  13.  Verify consumer contract — freshness + plausibility (#323)
 #
@@ -391,7 +391,6 @@ echo
 CURRENT_STEP="11/14: Export consumer formats"
 echo "── $CURRENT_STEP ──"
 uv run python scripts/export_zarr.py --skip-if-unchanged
-uv run python scripts/export_dataframe.py
 
 # The reference set (#678), regenerated from the tracked region definitions
 # after every export, so the region files and their index always describe

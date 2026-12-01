@@ -79,17 +79,7 @@ See `docs/guides/zarr_consumer_guide.md` for full usage guide.
 
 ### Option 3: pandas DataFrame (for tabular analysis)
 
-Generate the Parquet first: `uv run python scripts/export_dataframe.py`
-
 ```python
-import pandas as pd
-
-df = pd.read_parquet("data/compiled/dataframe.parquet")
-# MultiIndex: (month_id, priogrid_gid)
-# Columns: one per feature
-
-# Filter to one country (requires joining with admin codes)
-# Or use the programmatic API:
 from datafactory_adapters import grid_to_dataframe
 
 df = grid_to_dataframe(
