@@ -154,6 +154,44 @@ def _load_source_grid(
     return grid, features, offset
 
 
+def _carried_viewpoint(grid_dir: Path, grid_digest: str) -> dict | None:
+    """What the viewpoint behind a compiled grid declared, if anything.
+
+    Compilation writes ``provenance.json`` beside ``grid.npy``. For a
+    source a viewpoint built it holds the viewpoint's declaration — the
+    selection choices and upstream versions behind the numbers — which
+    assembly carries on unchanged, towards the published store
+    (ADR-054 §2, #676).
+
+    It is carried only if that provenance describes the grid being
+    assembled. A ``provenance.json`` left beside a different ``grid.npy``
+    would attach one build's choices to another build's numbers, and
+    nothing downstream could tell.
+
+    Returns ``None`` when there is no provenance file or it carries no
+    declaration: a compiled directory no viewpoint built has neither.
+
+    Raises:
+        ValueError: The provenance carries a declaration but records a
+            different digest from the grid's.
+    """
+    path = grid_dir / "provenance.json"
+    if not path.exists():
+        return None
+    compiled = json.loads(path.read_text())
+    declared = compiled.get("viewpoint")
+    if declared is None:
+        return None
+    if compiled.get("output_digest") != grid_digest:
+        raise ValueError(
+            f"{path} carries a viewpoint declaration but describes a grid "
+            f"with digest {compiled.get('output_digest')}, and the grid "
+            f"beside it has digest {grid_digest}. The declaration belongs "
+            f"to a different build; recompile {grid_dir} before assembling."
+        )
+    return dict(declared)
+
+
 def _composite_parquet_digest(directory: Path) -> str | None:
     """SHA-256 digest of sorted Parquet files in *directory*."""
     from datafactory_provenance import compute_content_digest, compute_file_digest
@@ -784,6 +822,14 @@ def main() -> int:
             if has_shdi else None
         )
 
+        ucdp_viewpoint = _carried_viewpoint(
+            config.ucdp_grid_dir, ucdp_digest,
+        )
+        acled_viewpoint = (
+            _carried_viewpoint(config.acled_grid_dir, acled_digest)
+            if has_acled else None
+        )
+
         static_digest = _composite_parquet_digest(config.static_dir)
         admin_digest = (
             _composite_parquet_digest(config.admin_dir)
@@ -976,11 +1022,13 @@ def main() -> int:
             "sources": {
                 "ucdp_grid": str(grid_path),
                 "ucdp_digest": ucdp_digest,
+                "ucdp_viewpoint": ucdp_viewpoint,
                 "acled_grid": (
                     str(config.acled_grid_dir / "grid.npy")
                     if has_acled else None
                 ),
                 "acled_digest": acled_digest,
+                "acled_viewpoint": acled_viewpoint,
                 "acled_features": acled_features or None,
                 "acled_temporal_offset": (
                     acled_offset if has_acled else None

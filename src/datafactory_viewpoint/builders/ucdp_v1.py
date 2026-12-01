@@ -35,6 +35,7 @@ from datafactory_provenance import (
     compute_file_digest,
 )
 from datafactory_viewpoint.builders import register_builder
+from datafactory_viewpoint.declaration import with_declaration
 from datafactory_viewpoint.spatial_distribution import (
     get_spatial_distribution,
 )
@@ -385,6 +386,24 @@ def build_ucdp_v1(
     # Update count after optional stale filtering
     n_input = table.num_rows
 
+    # Which UCDP releases the rows that go on from here came from, by
+    # source type. Taken after stale-version filtering, so a superseded
+    # annual release is not named as a source of numbers it no longer
+    # contributes. Declared with the output below (#676).
+    from datafactory_viewpoint.survivorship import _parse_version
+
+    _kept_types = table.column("_source_type")
+    _kept_versions = table.column("_source_version")
+    ucdp_versions = {
+        source_type: sorted(
+            pc.filter(
+                _kept_versions, pc.equal(_kept_types, source_type),
+            ).unique().to_pylist(),
+            key=_parse_version,
+        )
+        for source_type in sorted(_kept_types.unique().to_pylist())
+    }
+
     if n_read != n_input + n_stale:
         raise RuntimeError(
             f"Count conservation violation at stale filtering: "
@@ -571,6 +590,20 @@ def build_ucdp_v1(
         for col, vals in output_columns.items()
     }
     output_table = pa.table(pa_columns)
+
+    # What shaped this output, carried inside the file (#676). The values
+    # of the choices, not only the profile name: a name is registered in
+    # code and means whatever that code says on the day (ADR-054 §2).
+    output_table = with_declaration(output_table, {
+        "profile": config.version,
+        "survivorship_strategy": config.survivorship_strategy,
+        "distribution_strategy": config.distribution_strategy,
+        "spatial_distribution_strategy": (
+            config.spatial_distribution_strategy
+        ),
+        "filter_stale_versions": config.filter_stale_versions,
+        "ucdp_versions": ucdp_versions,
+    })
 
     # Write output
     config.output_path.parent.mkdir(parents=True, exist_ok=True)

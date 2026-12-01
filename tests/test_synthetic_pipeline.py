@@ -225,6 +225,20 @@ class TestAssemblyProvenance:
         prov = json.loads(prov_path.read_text())
         assert "output_digest" in prov
 
+    def test_what_the_viewpoints_declared_is_carried_into_assembly(
+        self, pipeline: dict,
+    ) -> None:
+        # #676. The synthetic compiled grids carry planted declarations,
+        # as compilation leaves them beside a real grid. The real assembly
+        # script must bring both into its own provenance unchanged — this
+        # is the file the export reads, and the only route by which the
+        # selection choices and source versions reach the store.
+        sources = json.loads(
+            (pipeline["assembled"] / "provenance.json").read_text()
+        )["sources"]
+        assert sources["ucdp_viewpoint"] == _mod.UCDP_VIEWPOINT
+        assert sources["acled_viewpoint"] == _mod.ACLED_VIEWPOINT
+
 
 # ── Zarr export ────────────────────────────────────────────
 

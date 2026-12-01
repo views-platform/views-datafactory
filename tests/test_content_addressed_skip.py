@@ -166,6 +166,13 @@ class TestModifiedInputRebuilds:
         acled_grid = np.load(root / "compiled" / "acled" / "grid.npy")
         acled_grid[0, ROW_A, COL_A, 0] = 99.0
         np.save(root / "compiled" / "acled" / "grid.npy", acled_grid)
+        # A changed input reaches assembly through compilation, which
+        # rewrites the provenance beside the grid. Editing grid.npy alone
+        # leaves a provenance that describes another build, and assembly
+        # refuses to carry a viewpoint declaration across that (#676).
+        _mod._write_compiled_provenance(
+            root / "compiled" / "acled", _mod.ACLED_VIEWPOINT,
+        )
 
         # Second run with skip: should detect change and rebuild
         r = _run_assembly(root, skip=True)

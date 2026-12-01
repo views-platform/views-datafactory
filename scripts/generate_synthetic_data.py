@@ -336,6 +336,39 @@ def write_synthetic_ucdp_events(path: Path) -> list[dict]:
     return events
 
 
+#: What the synthetic viewpoints "declared". Planted like the grid values:
+#: assembly must carry exactly these into its provenance, and the export
+#: must publish exactly these, so a test can assert on known answers.
+UCDP_VIEWPOINT = {
+    "profile": "synthetic",
+    "survivorship_strategy": "dot9_wins",
+    "distribution_strategy": "activity_weighted",
+    "spatial_distribution_strategy": "proportional",
+    "filter_stale_versions": True,
+    "ucdp_versions": {"annual": ["26.1"], "dot9": ["26.9.2"]},
+}
+ACLED_VIEWPOINT = {
+    "profile": "synthetic",
+    "acled_fetched_at": "2026-05-07T14:54:18.909288+00:00",
+}
+
+
+def _write_compiled_provenance(grid_dir: Path, viewpoint: dict) -> None:
+    """Write the provenance compilation leaves beside a compiled grid.
+
+    The real file is written by ``write_compilation_output``. This holds
+    the two fields assembly reads from it — the grid's digest, and what
+    the viewpoint declared — so the synthetic pipeline exercises the
+    hand-off from compilation to assembly, which starts here.
+    """
+    from datafactory_provenance import compute_file_digest
+
+    (grid_dir / "provenance.json").write_text(json.dumps({
+        "output_digest": compute_file_digest(grid_dir / "grid.npy"),
+        "viewpoint": viewpoint,
+    }, indent=2))
+
+
 def generate(output_dir: Path) -> dict:
     """Create synthetic compiled grids with planted known-answer values.
 
@@ -356,6 +389,7 @@ def generate(output_dir: Path) -> dict:
     np.save(ucdp_dir / "pgids.npy", pgids)
     np.save(ucdp_dir / "time_steps.npy", UCDP_MONTHS)
     (ucdp_dir / "feature_names.json").write_text(json.dumps(UCDP_FEATURES))
+    _write_compiled_provenance(ucdp_dir, UCDP_VIEWPOINT)
 
     print(f"UCDP: [{n_t}, {NROW}, {NCOL}, {n_f}] = {ucdp_grid.nbytes / 1e6:.0f} MB")
 
@@ -371,6 +405,7 @@ def generate(output_dir: Path) -> dict:
     np.save(acled_dir / "pgids.npy", pgids)
     np.save(acled_dir / "time_steps.npy", ACLED_MONTHS)
     (acled_dir / "feature_names.json").write_text(json.dumps(ACLED_FEATURES))
+    _write_compiled_provenance(acled_dir, ACLED_VIEWPOINT)
 
     acled_mb = acled_grid.nbytes / 1e6
     print(f"ACLED: [{n_t_acled}, {NROW}, {NCOL}, {n_f_acled}] = {acled_mb:.0f} MB")

@@ -27,6 +27,7 @@ from datafactory_provenance import (
     compute_file_digest,
 )
 from datafactory_viewpoint.builders import register_builder
+from datafactory_viewpoint.declaration import with_declaration
 from datafactory_viewpoint.viewpoint_result import ViewpointResult
 
 logger = logging.getLogger(__name__)
@@ -171,6 +172,19 @@ def build_acled_v1(
             f"input ({n_input}) != "
             f"output ({n_output}) + filtered ({n_filtered})"
         )
+
+    # When this data was last fetched, carried inside the file (#676).
+    # ACLED does not version its back catalogue, so there is no release to
+    # name; the most recent harvest among the rows read is the honest
+    # field, and it is a fetch time, not a version (ADR-054 §2). The
+    # column is stripped from the output above, so it is read on its own.
+    harvested = pq.read_table(
+        config.consolidated_path, columns=["_harvest_timestamp"],
+    ).column("_harvest_timestamp")
+    table = with_declaration(table, {
+        "profile": config.version,
+        "acled_fetched_at": pc.max(harvested).as_py(),
+    })
 
     config.output_path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(table, config.output_path)
