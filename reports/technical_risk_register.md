@@ -1,9 +1,9 @@
 # Technical Risk Register
 
 **Date:** 2026-03-17 (updated 2026-07-27)
-**Last update:** 2026-12-01 — **C-377** registered (Tier 3) from the review of the export-metadata guard (#675): the export's skip path compares the grid digest only, so a release that changes what the store says about itself does not reach the served store on a run that skips, and that run prints PASS. C-376 gains the finding that the build identity stamped on 2026-11-30 reached `.zattrs` and not `.zmetadata`. C-375 gains a correction: ADR-054 §5 and several issue comments called the data path's redirect behaviour unverified after it had been measured to leak.
-**Source:** 73 audits, reviews, and incidents — multi-expert engineering review, repo assimilation, falsification audits, test reviews, security sweeps, and production incidents. Full list in [`register_changelog.md`](register_changelog.md#where-the-findings-came-from). Add new sources there, not here (#404).
-**Status:** 377 concern IDs assigned (C-28 merged into C-31, C-107 merged into C-60, C-183 merged into C-44, C-44 merged into C-164, C-03 merged into C-176, C-70 merged into C-360, C-352 merged into C-355, C-349 merged into C-336): 320 resolved-or-demoted, 54 open concerns (**0 Tier 1**, 9 Tier 2, 21 Tier 3, 20 Tier 4, 4 deferred by design; 7 with fired trigger); 10 demoted to tech-debt backlog (5 on 2026-08-04, 5 on 2026-11-21), 8 open disagreements. 168 resolved concerns as full entries + 19 early-archive reference rows + 136 struck-through in active register (315 unique after dedup — 8 appear in both archive and active), plus 5 struck as detail sections with no summary row = 320 + 26 resolved disagreements in archive. 42 disagreement IDs total: 34 resolved, 8 open.
+**Last update:** 2026-12-03 — **C-378** registered (Tier 2) from the review of PR #687: UCDP activity weights are built before survivorship, so an event counts once per surviving row — measured on the local store copy, the pool counts fatalities ×2.04 and 12,119 deaths land in a different month; that copy also holds annual 25.1 twice. Production unmeasured (#688). C-377 gains: assembly's skip now sees declaration changes (#676); the export's half remains.
+**Source:** 74 audits, reviews, and incidents — multi-expert engineering review, repo assimilation, falsification audits, test reviews, security sweeps, and production incidents. Full list in [`register_changelog.md`](register_changelog.md#where-the-findings-came-from). Add new sources there, not here (#404).
+**Status:** 378 concern IDs assigned (C-28 merged into C-31, C-107 merged into C-60, C-183 merged into C-44, C-44 merged into C-164, C-03 merged into C-176, C-70 merged into C-360, C-352 merged into C-355, C-349 merged into C-336): 320 resolved-or-demoted, 55 open concerns (**0 Tier 1**, 10 Tier 2, 21 Tier 3, 20 Tier 4, 4 deferred by design; 7 with fired trigger); 10 demoted to tech-debt backlog (5 on 2026-08-04, 5 on 2026-11-21), 8 open disagreements. 168 resolved concerns as full entries + 19 early-archive reference rows + 136 struck-through in active register (315 unique after dedup — 8 appear in both archive and active), plus 5 struck as detail sections with no summary row = 320 + 26 resolved disagreements in archive. 42 disagreement IDs total: 34 resolved, 8 open.
 **Archive:** Resolved concerns and disagreements are in `archive/technical_risk_register_resolved.md`.
 
 **Ranking criteria:** Impact if wrong x likelihood x detectability. Items marked **[DEFER]** are accepted risks or wait for a specific trigger condition. See ADR-020 for governance rationale.
@@ -208,6 +208,7 @@
 | C-375 | 3 | **The documented redirect guard on the data-server credential protects the metadata read and is absent from the data read.** `get_last_valid_month_id()` attaches the netrc credential with `add_unredirected_header` (#388) and a test proves it. `_resolve_storage_options()` — the path `load_dataset` and therefore every data read goes through — hands the credential to `aiohttp` as a session-level `auth`, and a session-level credential **is** forwarded across a redirect to another host while a per-request one is not. Measured 2026-11-24 against the pinned `aiohttp 3.13.5` and `fsspec 2024.12.0`, through `fsspec` itself and not only raw `aiohttp`; the one-line fix is measured to keep authentication working on the first hop. Severity bounded by C-318: this credential guards ACLED redistribution courtesy rather than confidentiality and already crosses plaintext HTTP on every chunk request. The consequence that is not about security is that five consumer notices argue for keeping a client wheel *because consumers inherit this property*, which is false as written | **Before publishing a credential recipe for consumers to implement, before citing "the client holds this property" in the #619 decision, and at any `aiohttp` or `fsspec` upgrade** — the measured behaviour is version-dependent | Server hardening |
 | C-376 | 2 | **A consumer cannot tell which store build it read, and the fingerprint consumers chose instead cannot see a change.** Eighteen model runs underlying a paper were produced across two different store builds: the runs of 2026-11-13 and 2026-11-17 read a store predating the annual-release supersession fix, which was tagged v1.19.0 on 2026-11-20, and the run of 2026-11-24 read the 2026-11-22 build that contains it. 321 events and 4,939 deaths across 24 years separate the two. Neither of the consumer's two safeguards could see it: their manifests record our **library version**, and the three consumer-facing packages are byte-identical between v1.18.1 and v1.20.0, so that string cannot move; and their one-cell fingerprint (cell 148759, month 504) passed identically across the rebuild, because one cell out of ~24.9M cell-months cannot see 4,939 deaths over 45 country-years. `source_digest` in the served attributes would have caught it and is already there; what is missing is the pipeline version that wrote a build | **Fired** — it fires again on every consumer run until the store carries a build identity (#620) and a consumer asserts it (#753) | Consumer contract |
 | C-377 | 3 | **The export's skip path looks at the grid and not at what the store says about itself.** `refresh_pipeline.sh` always calls the export with `--skip-if-unchanged`, and `check_export_skip` compares one thing: the grid's digest against `source_digest` in the existing store. A release that changes only the store's attributes or coordinates — every field epic #673 adds — therefore does not reach the served store on a run whose grid is unchanged, and that run prints PASS and exits 0. | The first release that changes what `export_zarr.py` writes to the store's metadata is deployed (#682), and a run executes whose grid digest equals the served store's — most plausibly a re-run shortly after deploying the tag | Artifact consistency |
+| C-378 | 2 | **UCDP activity weights count each event once per surviving row, not once.** `build_temporal_weight_map` and `build_spatial_weight_map` are given the table after stale-version filtering and before survivorship, so an event still present in two releases lends its deaths to its neighbours twice. Totals are conserved; where imprecisely dated or located deaths land is not. Measured on the local store copy only: pool fatalities ×2.04, uneven by year, 12,119 deaths placed in a different month. | Fires on every monthly build that uses `activity_weighted` or `proportional` — the production profile does. Becomes acute if production's store is shown to hold a release twice, as the local copy does (#688) | Viewpoint allocation |
 | ~~C-303~~ | ~~4~~ | ~~ADR-049 §Validation mandates 3 provenance counters; builder logs only 1~~ | Resolved 2026-06-28 (added `n_excluded_where_prec` and `n_passthrough_where_prec` to builder ledger entry) | ADR-049 provenance |
 | ~~C-304~~ | ~~4~~ | ~~ADR-049 §2 table says `adm_1` field lookup for where_prec 4/5; code uses pgid→gaul1 crosswalk~~ | Resolved 2026-06-28 (ADR-049 §2 table updated to document crosswalk approach) | ADR-049 documentation |
 | ~~C-305~~ | ~~4~~ | ~~ViewpointConfig default crosswalk paths point to `gaul_admin_area_majority/`; pipeline writes to `gaul_admin/`~~ | Resolved 2026-06-28 (config defaults changed to `gaul_admin/`) | ADR-049 pipeline alignment |
@@ -1740,6 +1741,42 @@ Cross-ref: ~~C-372~~ (the defect whose fix moved the numbers), C-373 (the servin
 
 ---
 
+### C-378: UCDP activity weights count each event once per surviving row, not once
+
+**Source:** `/code-review max` on PR #687 (story 3 of epic #673), 2026-12-03. Its reviewers died on a usage limit before writing up; the experiments and their printed results survived in the session's scratch area and were extracted afterwards. The mechanism was then confirmed by reading `build_ucdp_v1`, and the local store's duplicate release was measured directly.
+
+**Trigger:** Fires on every monthly build that uses `activity_weighted` temporal distribution or `proportional` spatial distribution; the production profile `kgi_kti_activity` uses both. **Becomes acute** if production's consolidated store is found to hold a release twice, as the local copy does.
+
+**Location:** `build_ucdp_v1` in `datafactory_viewpoint/builders/ucdp_v1.py`, which calls `build_temporal_weight_map(table)` and `build_spatial_weight_map(table, ...)` before survivorship; the two builders in `temporal_weights.py` and `spatial_weights.py`, whose pools filter on precision only. GitHub: #688.
+
+**Tier 2, not 1 and not 3.** Not Tier 1: totals are conserved, every precisely dated and located event is placed exactly as before, and the size on production is unmeasured — the 12,119 below is from a June local copy. Not Tier 3: published deaths move between months and cells with no error, no warning and no invariant able to see it, and the doubling is uneven across years, so it does not cancel out of the weights. If production holds a release twice, revisit toward Tier 1.
+
+### Measured on the local copy only
+
+Local `data/consolidated/ucdp_store.parquet`, June 2026, annual 25.1. Not production, which holds 26.1.
+
+| | |
+|---|---|
+| rows given to the weight builders | 885,075 for 416,049 events |
+| temporal pool | 569,774 rows for 267,267 events; fatalities 4,211,750 summed over rows against 2,066,043 counted once (×2.04) |
+| rows per event by year of `date_start` | 2.0 in 2015 · 2.46 in 2021 · 2.71 in 2024 · 1.49 in 2026 |
+| production profile, as built vs. one pool row per event | output totals equal; 1,110 event-months differ across 324 events; 12,119 deaths in a different month |
+| annual 25.1 in the store | 769,836 rows for 384,918 ids, from two `_ingested_at` values — the whole release twice |
+
+A three-event case reproduces the mechanism without real data: a summary event split 50/50 becomes 33/67 when one neighbouring event gains a candidate row that loses survivorship. The losing row never reaches the output and still moves the numbers.
+
+### Why nothing caught it
+
+Conservation (ADR-040) checks totals, and totals hold. The docstring of `build_temporal_weight_map` says the table is "after stale-version filtering so that the indicator reflects the same events the viewpoint will emit" — the events, yes, but not one row per event, and nothing asserts the difference.
+
+### What would close this
+
+First, the three numbers for production's store (rows, distinct ids, distinct `_ingested_at` per release), read-only on the host. Then the weight pools built from one row per event. A fix moves where deaths land and is a figure change: sized on the published store and announced to consumers, as with #595.
+
+Cross-ref: C-376 and story 3 of epic #673 (#676), whose declared UCDP versions are exact only once this is fixed — a release whose rows all lose survivorship can still shift placement; ~~C-372~~ (the annual-supersession defect, the last figure change of this kind). GitHub: #688, #687, #676.
+
+---
+
 ### C-377: The export's skip path looks at the grid, not at what the store says about itself
 
 **Source:** `/code-review max` on PR #685 (story 2 of epic #673), 2026-12-01. Reproduced by the reviewer on a scratch copy; the skip path's single comparison was then read in `check_export_skip`.
@@ -1759,6 +1796,10 @@ Reproduced: a store whose consolidated root attributes lack the seven `build_*` 
 ### Why it matters now
 
 Stories 3 to 5 of epic #673 add attributes and a coordinate and change no grid value. They are metadata-only by construction. The declared list introduced in #675 is enforced when the export *writes*; it is not consulted when the export *skips*.
+
+### Update 2026-12-03 — the assembly half is closed
+
+Story 3 (#676, PR #687) made each carried viewpoint declaration's digest an input to assembly's `--skip-if-unchanged`, so a changed declaration over byte-identical grids now rebuilds the assembled provenance instead of keeping the old one. Tested end to end. **The export's skip still compares the grid digest only**, and story 4 (#671) is still where that is decided.
 
 ### What would close this
 
