@@ -196,7 +196,7 @@ class TestPublishing:
         out = tmp_path / "served"
         assert run(tmp_path, store, out=out).returncode == 0
         assert not (out / ".staging").exists()
-        assert len(list(out.iterdir())) == 9
+        assert len(list(out.iterdir())) == 10
 
 
 class TestTheCountryColumn:
@@ -344,6 +344,62 @@ class TestAStoreThatCannotBeTrustedIsRefused:
         n = int((served["gaul0_code"] == 167).sum())
         assert n == 5
         assert f"Western Sahara (code 167, {n} cells in land_gaul)" in json.dumps(index)
+
+
+class TestTheCountryMonthTable:
+    """#679, ADR-055: extensive features summed per country and month over
+    the land_gaul cells. The fixture's ged_sb_count is 1 on every cell, so a
+    country's sum is the number of its cells the table counted."""
+
+    @pytest.fixture
+    def out(self, tmp_path: Path) -> Path:
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        r = run(tmp_path, store)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        return tmp_path / "out"
+
+    def test_it_adds_up_exactly_the_cells_of_the_served_land_gaul_file(
+        self, out: Path,
+    ) -> None:
+        table = pd.read_csv(out / "country_month.csv")
+        region = pd.read_csv(out / "region_land_gaul.csv")
+        cells = region.groupby("gaul0_code").size()
+        counted = table.set_index("country_id")["ged_sb_count"]
+        assert counted.sort_index().astype(int).to_dict() == cells.to_dict()
+
+    def test_a_coded_cell_outside_land_gaul_is_not_counted(self, out: Path) -> None:
+        # The Kuril Islands' cell is off land in the fixture: coded, not land.
+        table = pd.read_csv(out / "country_month.csv")
+        assert 249 not in set(table["country_id"])
+        assert (table["country_id"] > 0).all()
+
+    def test_its_months_are_on_the_views_scale(self, out: Path) -> None:
+        # The fixture's one month is January 2020: (2020 - 1980) * 12 + 1.
+        table = pd.read_csv(out / "country_month.csv")
+        assert set(table["month_id"]) == {481}
+
+    def test_it_holds_only_the_extensive_features(self, out: Path) -> None:
+        table = pd.read_csv(out / "country_month.csv")
+        assert list(table.columns) == ["month_id", "country_id", "ged_sb_count"]
+
+    def test_the_index_lists_it(self, out: Path) -> None:
+        index = json.loads((out / "index.json").read_text())
+        entry = index["files"]["country_month.csv"]
+        table = pd.read_csv(out / "country_month.csv")
+        assert entry["rows"] == len(table)
+        assert entry["columns"] == list(table.columns)
+
+    def test_a_store_that_does_not_declare_aggregation_types_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc",
+                            "feature_agg_types": None})
+        r = run(tmp_path, store)
+        assert r.returncode == 1, r.stdout
+        assert "does not declare feature_agg_types" in r.stderr
+        assert not (tmp_path / "out" / "index.json").exists()
 
 
 class TestTheMonthlyRun:

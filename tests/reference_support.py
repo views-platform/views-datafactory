@@ -97,12 +97,15 @@ def write_store(
     codes: dict[int, int] | None = None,
     disputed_cells: int = 4,
 ) -> None:
-    """A small zarr store with the two arrays the generator reads.
+    """A small zarr store with the arrays the generator reads.
 
     ``pgid`` over the full grid, and a one-step ``gaul0_code`` consistent
     with ``definitions``: code 1 on every land_gaul cell, -1 elsewhere, then
     the fixture codes the tiny GAUL tables use (``fixture_codes``), then
-    ``codes``. Laid out and labelled as the export writes them.
+    ``codes``. One month, January 2020, and one extensive feature,
+    ``ged_sb_count``, equal to 1 on every cell, so a country's sum in the
+    country-month table is its number of cells. Laid out and labelled as the
+    export writes them; ``attrs`` overrides the declared feature list.
     """
     import numpy as np
     import zarr
@@ -122,6 +125,14 @@ def write_store(
     group.array("pgid", pgid).attrs["_ARRAY_DIMENSIONS"] = ["lat", "lon"]
     group.array("gaul0_code", code.reshape(1, 360, 720)).attrs[
         "_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
+    time = group.array("time", np.array([18262], dtype=np.int64))  # 2020-01-01
+    time.attrs.update({"_ARRAY_DIMENSIONS": ["time"],
+                       "units": "days since 1970-01-01",
+                       "calendar": "proleptic_gregorian"})
+    group.array("ged_sb_count", np.ones((1, 360, 720), dtype=np.float32),
+                fill_value=np.nan).attrs["_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
+    group.attrs.update({"feature_order": ["ged_sb_count", "gaul0_code"],
+                        "feature_agg_types": ["extensive", "static"]})
     group.attrs.update(attrs)
     zarr.consolidate_metadata(str(store))
 

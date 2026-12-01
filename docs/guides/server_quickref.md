@@ -271,7 +271,7 @@ A forgotten step fails a check instead of being found by a consumer.
 That last command must print `223,Afghanistan,AFG`. If it prints nothing, the
 symlink or the generation step did not happen.
 
-Nine files are written:
+Ten files are written:
 
 | File | Rows | What it is |
 |---|---:|---|
@@ -283,6 +283,7 @@ Nine files are written:
 | `region_land_gaul.csv` | 64,742 | the cells of `land_gaul`, each with its `gaul0_code` |
 | `region_africa_me_legacy.csv` | 13,110 | |
 | `region_africa_me_gaul.csv` | 13,105 | |
+| `country_month.csv` | about 92,000 (202 countries × every month) | each extensive feature summed per country and month over the `land_gaul` cells (ADR-055) |
 | `index.json` | — | names the others, so a consumer can discover them |
 
 `global` is **not** written: it is every cell, 1 to 259,200. Since #669 one

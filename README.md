@@ -338,6 +338,7 @@ Everything a consumer needs is served:
 | The grid | `http://204.168.219.108/grid.zarr` |
 | The same data as a table | `http://204.168.219.108/dataframe.parquet` |
 | What each code means, which cells are in which region | `http://204.168.219.108/reference/index.json` |
+| Country-month totals, over the land cells that have a country | `http://204.168.219.108/reference/country_month.csv` |
 | Which release built what you read | the `build_*` keys in `grid.zarr/.zattrs` |
 
 `reference/index.json` names every other reference file and states three
