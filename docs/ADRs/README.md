@@ -213,7 +213,9 @@ These ADRs form the architectural constitution of the repository.
   experimental and paper repositories — and views-pipeline-core names no data source; the producer
   therefore serves a `month_id` coordinate, region files with country codes and the country-month
   table (epic #673); the installable program becomes its own later epic; three open questions the
-  accepted clauses already answered are marked resolved.
+  accepted clauses already answered are marked resolved. A second amendment of the same date corrects one
+  statement in §5: the data path's redirect behaviour was measured on 2026-11-24, and it forwards the
+  credential.
 
 These must comply with the constitutional ADRs above.
 

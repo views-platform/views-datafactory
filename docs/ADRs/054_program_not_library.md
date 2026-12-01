@@ -28,7 +28,8 @@
 
 > **Amended 2026-12-01** — see the *Amendment* section at the end. It resolves three of the *Open
 > Questions* below, records where consumer readers live, and moves the installable program into its
-> own later epic. The Decision is unchanged.
+> own later epic. The Decision is unchanged. A second amendment of the same date corrects one
+> statement of fact in §5.
 
 ---
 
@@ -249,6 +250,8 @@ Explicitly out of scope:
    - **It covers the small metadata fetch and not the bulk data read.** `_resolve_storage_options`
      attaches `aiohttp.BasicAuth` through fsspec, a different library whose redirect behaviour is
      unverified here (#645). So the property is asserted on one of this repository's own two paths.
+     — **Corrected by the second Amendment of 2026-12-01 below:** it was measured, and it forwards
+     the credential.
    - **The store is served over plain HTTP.** The credential crosses the network readable, so a
      redirect is not required to obtain it.
 
@@ -944,3 +947,37 @@ stays with the data path, because it is the protection for exactly that meantime
   publication as a step. Both hold in sequence, not at once: publication continues while any
   consumer still installs the distribution, and what becomes of it afterwards is decided with the
   installable-program epic, which is where the host's own need for a numbered artifact is settled.
+
+---
+
+## Amendment 2026-12-01 (second) — the data path's redirect behaviour was measured, not unverified
+
+**The Decision above is unchanged.** This corrects one statement of fact in §5.
+
+§5 says of `_resolve_storage_options` that it "attaches `aiohttp.BasicAuth` through fsspec, a
+different library whose redirect behaviour is unverified here (#645)". That is an understatement.
+The behaviour was measured on 2026-11-24, before this ADR was accepted, and the measurement is on
+#645:
+
+| How the credential is attached | Sent to our server | Sent to the other host on a redirect |
+|---|---|---|
+| `client_kwargs={"auth": BasicAuth(...)}`, as the code does today | yes | **yes — forwarded** |
+| `auth=BasicAuth(...)` outside `client_kwargs` | yes | no |
+
+Measured with the pinned `aiohttp` 3.13.5 and `fsspec` 2024.12.0, between two local servers that
+differ in host and port, through the real `fsspec` session. `aiohttp` drops a credential given per
+request when it follows a redirect and forwards one given to the session.
+
+So the property §5 discusses is not unknown on the path that carries the data. It is known to be
+false there. What was true when §5 was written is narrower: no test covers that path.
+
+**What this changes.** Nothing in the Decision. §5 concludes that the credential property is not a
+reason to keep a library, and a property measured to fail on the data path supports that more
+strongly than one that was merely unverified. The exposure is bounded as §5 already says: the
+credential crosses plain HTTP on every request, and a forward requires our own server to issue a
+redirect, which it does not do.
+
+**What it leaves to do**, tracked on #645: move `auth` out of `client_kwargs`, which is measured to
+keep the first request authenticated; a guard built as the two-server probe rather than a mock;
+and the invariant stated once in ADR-026. All three become unnecessary if #670 removes the
+credential.
