@@ -12,7 +12,7 @@ so it publishes versions rather than shipping a reader (ADR-054, #655).
 
 Format is CSV deliberately, not parquet. These tables are small and their job
 is to be readable by anything — a shell script, R, Stata, a spreadsheet — not
-to be efficient. The largest, the country-month table, is about 10 MB.
+to be efficient. The largest, the country-month table, is about 7 MB.
 
 It also writes the country-month table (#679): the store's extensive features
 summed per country and month over the cells of ``land_gaul`` (ADR-055), with
@@ -605,9 +605,14 @@ def build_index(
                     "number a land or land_gaul request returns. month_id is "
                     "on the grid's month_id scale; country_id is the grid's "
                     "gaul0_code. Cells outside land_gaul are not counted, "
-                    "including sea cells that carry a country's code, so a "
-                    "sum over every coded cell is up to about 1% higher "
-                    "(ADR-055). Intensive features (indices) cannot be "
+                    "including sea cells that carry a country's code "
+                    "(ADR-055). Country codes with no land_gaul cell, mostly "
+                    "overseas territories and small islands, have no rows. "
+                    "For some countries most of a feature lies outside "
+                    "land_gaul, so a row can be far below the country's full "
+                    "total; for UCDP features the gap was at most about 3% "
+                    "when measured. Which cells to count is an open question "
+                    "(issue #699). Intensive features (indices) cannot be "
                     "summed and static ones do not vary by month, so neither "
                     "is in this table; read them from the grid. Months after "
                     "the grid's last_valid_month_id, and before a source's "

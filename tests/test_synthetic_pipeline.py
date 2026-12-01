@@ -528,7 +528,7 @@ class TestZarrExport:
         # the fixture's region cells, since the synthetic grid's countries
         # are not the real ones; everything else is its own path. (A global
         # request also counts coded cells outside land_gaul, so on the real
-        # grid it is up to about 1% higher; ADR-055.)
+        # grid it is higher, for some countries by most of the total; #699.)
         import numpy as np
         import pandas as pd
 

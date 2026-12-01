@@ -2032,6 +2032,7 @@ Moved here as part of #404; the header keeps a pointer.
 - code-review on #596 (annual supersession) 2026-11-18
 - code-review, review-diff and falsify-guard on #685 (export-metadata guard) 2026-12-01
 - code-review max and high on #687 (viewpoint declarations) 2026-12-01
+- code-review, review-diff and falsify-guard on #697 (country-month table) 2026-12-01
 
 ---
 
