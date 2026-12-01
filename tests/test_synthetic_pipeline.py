@@ -440,6 +440,27 @@ class TestZarrExport:
             assert attrs[f"{source}_viewpoint"] == expected
             assert "profile" not in attrs[f"{source}_viewpoint"]
 
+    def test_the_reference_index_names_the_store_it_was_made_with(
+        self, pipeline: dict, tmp_path: Path,
+    ) -> None:
+        # #678: the reference set generated after this export carries the
+        # store's own contract_version and build_commit, so a consumer can
+        # check one against the other.
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "_reference_tests", Path(__file__).parent / "test_reference_data.py",
+        )
+        ref = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+        spec.loader.exec_module(ref)  # type: ignore[union-attr]
+
+        r = ref.run(tmp_path, self._store(pipeline))
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        index = json.loads((tmp_path / "out" / "index.json").read_text())
+        attrs = self._consolidated(pipeline)[".zattrs"]
+        assert index["contract_version"] == attrs["contract_version"]
+        assert index["build_commit"] == attrs["build_commit"]
+
     def test_each_time_step_carries_its_views_month_id(
         self, pipeline: dict,
     ) -> None:

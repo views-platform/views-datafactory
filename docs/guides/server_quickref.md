@@ -213,9 +213,15 @@ by anything — including `grep`.
 sudo install -d -o views-deploy -g views-deploy /srv/views-data/reference
 ```
 
+Since #678 the monthly run generates the set itself, in step 11, right
+after the zarr export: from the region definitions tracked in
+`region_definitions/`, and with `index.json` carrying the `contract_version`
+and `build_commit` of the store it was made with. Step 2 is only for
+regenerating it between runs.
+
 ```bash
-# 2. Generate straight into it (needs data/raw/gaul_admin, from harvest_gaul.py)
-sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/export_reference_data.py --output-dir /srv/views-data/reference'
+# 2. Generate straight into it (needs data/raw/gaul_admin, from harvest_gaul.py, and the exported store)
+sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/export_reference_data.py --store data/assembled/grid.zarr --output-dir /srv/views-data/reference'
 ```
 
 ```bash

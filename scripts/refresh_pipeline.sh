@@ -347,6 +347,18 @@ CURRENT_STEP="11/14: Export consumer formats"
 echo "── $CURRENT_STEP ──"
 uv run python scripts/export_zarr.py --skip-if-unchanged
 uv run python scripts/export_dataframe.py
+
+# The reference set (#678), regenerated from the tracked region definitions
+# after every export, so the region files and their index always describe
+# the store served beside them: index.json takes contract_version and
+# build_commit from that store. Written straight to the served directory,
+# which the deployment guide creates; a failure here fails the run.
+# Labelled as part of step 11 rather than a new step, so "N/14" and the
+# step numbers the guides name stay true.
+CURRENT_STEP="11/14: Export consumer formats (reference set)"
+uv run python scripts/export_reference_data.py \
+    --store data/assembled/grid.zarr \
+    --output-dir "${REFERENCE_DIR:-/srv/views-data/reference}"
 echo
 
 # Step 12: Health check
