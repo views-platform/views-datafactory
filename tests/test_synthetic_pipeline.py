@@ -440,6 +440,68 @@ class TestZarrExport:
             assert attrs[f"{source}_viewpoint"] == expected
             assert "profile" not in attrs[f"{source}_viewpoint"]
 
+    def test_each_time_step_carries_its_views_month_id(
+        self, pipeline: dict,
+    ) -> None:
+        # #677. One integer per time step, equal to the VIEWS convention
+        # computed from the decoded date, written as data.
+        import numpy as np
+        import xarray as xr
+
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
+        try:
+            mid = ds["month_id"]
+            assert mid.dims == ("time",)
+            assert np.issubdtype(mid.dtype, np.integer)
+            assert mid.size == ds.sizes["time"]
+            for t, m in zip(ds["time"].values, mid.values, strict=True):
+                d = np.datetime64(t, "M").astype(object)
+                assert m == (d.year - ds.attrs["month_id_epoch"]) * 12 + d.month
+            # Same scale as last_valid_month_id: it names a month the axis
+            # holds, at the last step with UCDP data.
+            assert ds.attrs["last_valid_month_id"] in mid.values
+            # A coordinate, not a feature.
+            assert "month_id" not in ds.attrs["feature_order"]
+            assert len(ds.data_vars) == ds.attrs["n_features"]
+        finally:
+            ds.close()
+
+    def test_a_month_is_selected_by_its_month_id(self, pipeline: dict) -> None:
+        # The intended use, on record: select by month id without decoding
+        # a date or knowing the epoch.
+        import xarray as xr
+
+        ds = xr.open_zarr(str(self._store(pipeline)), consolidated=True)
+        try:
+            by_id = ds.swap_dims({"time": "month_id"}).sel(month_id=484)
+            k = int((ds["month_id"] == 484).argmax())
+            by_position = ds.isel(time=k)
+            assert by_id["acled_count"].equals(by_position["acled_count"])
+            masked = ds.where(ds["month_id"] == 484, drop=True)
+            assert masked.sizes["time"] == 1
+        finally:
+            ds.close()
+
+    def test_the_existing_reader_gives_the_same_answer_from_either_store(
+        self, pipeline: dict,
+    ) -> None:
+        # #677: the coordinate must not change what the existing reader
+        # returns. The npy directory has no month_id array, so equal output
+        # from the two backends shows the reader ignores it.
+        import pandas as pd
+
+        from datafactory_query.dataset import load_dataset
+
+        kw = {"region": "land", "start": 481, "end": 492}
+        for fmt in ("dataframe", "country_month"):
+            from_zarr = load_dataset(
+                output_format=fmt, data_dir=str(self._store(pipeline)), **kw,
+            )
+            from_npy = load_dataset(
+                output_format=fmt, data_dir=pipeline["assembled"], **kw,
+            )
+            pd.testing.assert_frame_equal(from_zarr, from_npy)
+
     def test_last_valid_month_id_is_the_last_month_holding_ucdp_data(
         self, pipeline: dict,
     ) -> None:

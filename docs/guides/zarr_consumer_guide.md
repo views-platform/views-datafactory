@@ -85,6 +85,7 @@ Coordinates:
   * lat           (lat) float64 -89.75 -89.25 ... 89.25 89.75
   * lon           (lon) float64 -179.75 -179.25 ... 179.25 179.75
     pgid          (lat, lon) int32 ...
+    month_id      (time) int32 109 110 ... 564
 Data variables:
     ged_sb_count  (time, lat, lon) float32 ...
     ged_sb_best   (time, lat, lon) float32 ...
@@ -205,6 +206,24 @@ df = ds["ged_sb_best"].sel(
 Monthly timestamps from 1989-01 to 2026-12. Stored as
 `datetime64[M]`. Use string slicing: `"2020"`, `"2020-01"`,
 `slice("2015", "2020")`.
+
+### month_id
+
+The VIEWS month id of each time step, along `time`: January 1980 is
+1, so January 1989 is 109. The store also states the year it counts
+from, as the attribute `month_id_epoch`. Select on it without
+converting dates:
+
+```python
+# One month, by its id
+ds.swap_dims({"time": "month_id"}).sel(month_id=541)
+
+# A range of ids
+ds.where((ds.month_id >= 529) & (ds.month_id <= 540), drop=True)
+```
+
+Stores exported before December 2026 do not have it; there, compute
+`(year - 1980) * 12 + month` from `time`.
 
 ### lat, lon
 

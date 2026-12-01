@@ -122,10 +122,12 @@ ASSEMBLED_SOURCES: tuple[str, ...] = (
     "acled", "ghspop", "ghsbuilts", "vdem", "shdi",
 )
 
-#: Coordinates written beside the feature arrays. The export builds them
-#: in one literal, so this is not checked when the export runs; the
-#: round-trip test asserts the finished store has exactly these.
-PUBLISHED_COORDS: frozenset[str] = frozenset({"time", "lat", "lon", "pgid"})
+#: Coordinates written beside the feature arrays, as built by
+#: ``coords_known_before_the_grid`` (a test holds the two equal). The skip
+#: re-exports a store that does not hold exactly these.
+PUBLISHED_COORDS: frozenset[str] = frozenset(
+    {"time", "lat", "lon", "pgid", "month_id"},
+)
 
 
 def check_published_attrs(attrs: dict) -> None:
@@ -225,6 +227,43 @@ def attrs_known_before_the_grid(
     return attrs
 
 
+def coords_known_before_the_grid(input_dir: Path) -> dict:
+    """The coordinates the export writes, built from the small input files.
+
+    The export writes these, and the skip compares a published store's
+    coordinates against them by value, so both come from here.
+
+    ``month_id`` is each time step's VIEWS month id (#677), from
+    ``to_views_month_id``, the function and scale of ``last_valid_month_id``.
+    A reader that selects on it never applies the epoch (#588).
+
+    Raises:
+        ValueError: A time step before January 1980, which has no VIEWS
+            month id (``to_views_month_id`` would return 0 or less).
+    """
+    import numpy as np
+
+    from datafactory_priogrid import to_views_month_id
+    from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
+
+    cfg = DEFAULT_GRID_CONFIG
+    res = cfg.resolution
+    time_steps = np.load(input_dir / "time_steps.npy")
+    month_ids = to_views_month_id(time_steps)
+    if month_ids.size and int(month_ids.min()) < 1:
+        raise ValueError(
+            f"time_steps.npy starts at {time_steps[0]}, before January "
+            f"{VIEWS_EPOCH_YEAR}; such a month has no VIEWS month id"
+        )
+    return {
+        "time": time_steps,
+        "lat": np.linspace(cfg.south + res / 2, cfg.north - res / 2, cfg.nrow),
+        "lon": np.linspace(cfg.west + res / 2, cfg.east - res / 2, cfg.ncol),
+        "pgid": (["lat", "lon"], np.load(input_dir / "pgids.npy")),
+        "month_id": ("time", month_ids),
+    }
+
+
 #: Published attributes the staleness check does not compare by value:
 #: they describe the run that wrote the store, or come from scanning the
 #: grid, whose digest the skip has already found unchanged.
@@ -252,19 +291,21 @@ def why_store_metadata_is_stale(input_dir: Path, store: Path) -> str | None:
     digest unchanged and the published metadata stale — and a skip would
     keep it (C-377).
 
-    Compared against ``.zmetadata``, the copy readers open: every required
-    name must be present, and every published name other than those in
-    ``NOT_COMPARED_BY_VALUE`` must be one this release would write, with the
-    value it would write. A field a later release drops or renames is
-    therefore a difference too. Build identity is not compared by value: a
-    store skipped by a newer release was still written by the older one,
-    and says so truthfully.
+    Compared against ``.zmetadata``, the copy readers open: every published
+    coordinate and every required name must be present, and every published
+    name other than those in ``NOT_COMPARED_BY_VALUE`` must be one this
+    release would write, with the value it would write. A field a later
+    release drops or renames is therefore a difference too. Build identity
+    is not compared by value: a store skipped by a newer release was still
+    written by the older one, and says so truthfully.
     """
     zmetadata = store / ".zmetadata"
     try:
-        published = json.loads(zmetadata.read_text())["metadata"][".zattrs"]
+        combined = json.loads(zmetadata.read_text())["metadata"]
+        published = combined[".zattrs"]
     except (OSError, ValueError, KeyError, TypeError):
         return "the store's combined metadata is missing or cannot be read"
+
 
     missing = sorted(REQUIRED_ATTRS - set(published))
     if missing:
@@ -284,6 +325,35 @@ def why_store_metadata_is_stale(input_dir: Path, store: Path) -> str | None:
     differ = sorted(k for k in compared if published.get(k) != expected.get(k))
     if differ:
         return f"published attribute(s) {differ} differ from what would be written"
+
+    # Coordinates are arrays, not attributes. The store must hold exactly
+    # the feature arrays and coordinates this release writes — so a
+    # coordinate added later (month_id, #677) reaches a store whose grid has
+    # not changed, and one retired later leaves it — and each coordinate
+    # must hold the values this release would write.
+    arrays = {k.split("/")[0] for k in combined if k.endswith("/.zarray")}
+    if arrays != set(feature_names) | PUBLISHED_COORDS:
+        extra = sorted(arrays - set(feature_names) - PUBLISHED_COORDS)
+        absent = sorted(PUBLISHED_COORDS - arrays)
+        return f"the store's arrays differ: lacks {absent}, has extra {extra}"
+    try:
+        coords = coords_known_before_the_grid(input_dir)
+        # zarr directly, not xarray: the skip path stays light. time is
+        # stored encoded as an offset from a date, so it is not compared
+        # raw; month_id is computed from the same time steps, so a changed
+        # time axis shows up there.
+        group = zarr.open_group(str(store), mode="r")
+        changed = sorted(
+            name for name, value in coords.items()
+            if name != "time" and not np.array_equal(
+                group[name][:],
+                value[1] if isinstance(value, tuple) else value,
+            )
+        )
+    except (OSError, ValueError, KeyError):
+        return "the store's coordinates could not be read for comparison"
+    if changed:
+        return f"coordinate(s) {changed} differ from what would be written"
     return None
 
 
@@ -519,7 +589,6 @@ def main() -> int:
 
         # Load grid and metadata
         grid = np.load(grid_path, mmap_mode="r")
-        pgids = np.load(pgids_path)
         time_steps = np.load(time_path)
         feature_names = json.loads(features_path.read_text())
 
@@ -531,18 +600,6 @@ def main() -> int:
         print(f"Features ({n_f}): {feature_names}")
         print()
 
-        # Compute lat/lon cell centers from PRIO-GRID convention
-        res = DEFAULT_GRID_CONFIG.resolution
-        lat_centers = np.linspace(
-            DEFAULT_GRID_CONFIG.south + res / 2,
-            DEFAULT_GRID_CONFIG.north - res / 2,
-            n_h,
-        )
-        lon_centers = np.linspace(
-            DEFAULT_GRID_CONFIG.west + res / 2,
-            DEFAULT_GRID_CONFIG.east - res / 2,
-            n_w,
-        )
 
         # Build xarray Dataset — one variable per feature.
         #
@@ -565,12 +622,11 @@ def main() -> int:
             print(f"  {i:2d}: {name}")
         phase_seconds["scan"] = time.monotonic() - _t_scan
 
-        coords = {
-            "time": time_steps,
-            "lat": lat_centers,
-            "lon": lon_centers,
-            "pgid": (["lat", "lon"], pgids),
-        }
+        try:
+            coords = coords_known_before_the_grid(args.input)
+        except ValueError as exc:
+            print(f"ABORT: {exc}")
+            return 1
 
         # Source-digest gate: verify grid.npy matches assembly provenance
         # before exporting. Prevents serving stale data (C-253).
@@ -632,11 +688,10 @@ def main() -> int:
             has_data = ucdp_slice.sum(axis=(1, 2, 3)) > 0
             valid_steps = np.where(has_data)[0]
             if len(valid_steps) > 0:
-                from datafactory_priogrid import to_views_month_id
-
                 last_idx = int(valid_steps[-1])
                 last_dt = time_steps[last_idx]
-                last_mid = int(to_views_month_id(last_dt))
+                # Read off the month_id coordinate: same scale by construction.
+                last_mid = int(coords["month_id"][1][last_idx])
                 attrs["last_valid_month_id"] = last_mid
                 attrs["last_valid_date"] = str(last_dt)
                 print(

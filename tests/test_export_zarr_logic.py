@@ -85,6 +85,7 @@ class TestXarrayConstruction:
             "lat": lat,
             "lon": lon,
             "pgid": (["lat", "lon"], pgids),
+            "month_id": ("time", np.arange(n_t, dtype=np.int32) + 517),
         }
         ds = xr.Dataset(data_vars=data_vars, coords=coords)
 
@@ -494,6 +495,40 @@ class TestPublishedAttributesAreDeclared:
         attrs = self._required() | {key: {"acled": None}}
         with pytest.raises(ValueError, match=key):
             self._export().check_published_attrs(attrs)
+
+    def test_the_coordinates_built_are_the_ones_declared(
+        self, tmp_path: Path,
+    ) -> None:
+        import numpy as np
+
+        np.save(tmp_path / "time_steps.npy",
+                np.arange("1989-01", "1989-04", dtype="datetime64[M]"))
+        np.save(tmp_path / "pgids.npy", np.zeros((360, 720), dtype=np.int32))
+        coords = self._export().coords_known_before_the_grid(tmp_path)
+        assert set(coords) == self._export().PUBLISHED_COORDS
+        assert list(coords["month_id"][1]) == [109, 110, 111]
+
+    def test_a_month_before_1980_is_refused(self, tmp_path: Path) -> None:
+        # It has no VIEWS month id; to_views_month_id would give 0.
+        import numpy as np
+
+        np.save(tmp_path / "time_steps.npy",
+                np.arange("1979-12", "1980-02", dtype="datetime64[M]"))
+        np.save(tmp_path / "pgids.npy", np.zeros((360, 720), dtype=np.int32))
+        with pytest.raises(ValueError, match="before January 1980"):
+            self._export().coords_known_before_the_grid(tmp_path)
+
+    def test_the_remote_verifier_knows_every_published_coordinate(self) -> None:
+        # Otherwise it counts a coordinate as a feature (#677).
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "_verify_remote_for_tests",
+            Path(__file__).resolve().parent.parent / "scripts" / "verify_remote.py",
+        )
+        mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        assert mod.COORDINATES == self._export().PUBLISHED_COORDS
 
     @pytest.mark.parametrize("key", ["ucdp_viewpoint", "acled_viewpoint"])
     def test_a_null_inside_a_viewpoint_declaration_is_a_value(
