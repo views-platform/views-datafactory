@@ -98,6 +98,18 @@ def _passes_filters(
     )
 
 
+def _ordered_versions(versions: list[str]) -> list[str]:
+    """Versions in version order, then by their text.
+
+    The text is the tie-break: two spellings that parse to the same
+    version (``26.0.1``, ``26.0.01``) would otherwise keep whatever order
+    they arrived in, which follows a set's iteration order and so can
+    differ between two runs of the same build — and move the digest of a
+    file that declares them.
+    """
+    return sorted(versions, key=lambda v: (_parse_version(v), v))
+
+
 def build_ucdp_v1(
     config: ViewpointConfig,
 ) -> ViewpointResult:
@@ -137,6 +149,23 @@ def build_ucdp_v1(
     n_read = table.num_rows
     if n_read == 0:
         err_msg = "Consolidated store is empty"
+        logger.error(err_msg)
+        raise ValueError(err_msg)
+
+    # Every row the consolidated store holds was tagged with its source
+    # type and version when it was ingested (ADR-013). Checked here, before
+    # anything reads them: stale-version filtering would otherwise drop such
+    # a row as stale or fail on it obscurely, and the declaration written
+    # with the output names releases by these two columns (#676).
+    _untagged_types = table.column("_source_type").null_count
+    _untagged_versions = table.column("_source_version").null_count
+    if _untagged_types or _untagged_versions:
+        err_msg = (
+            f"{_untagged_types} row(s) lack _source_type and "
+            f"{_untagged_versions} lack _source_version; the consolidated "
+            f"store at {config.consolidated_path} is malformed — re-run "
+            f"consolidation before building the viewpoint"
+        )
         logger.error(err_msg)
         raise ValueError(err_msg)
 
@@ -384,37 +413,6 @@ def build_ucdp_v1(
     # Update count after optional stale filtering
     n_input = table.num_rows
 
-    # Which UCDP releases the rows that go on from here came from, by
-    # source type. Taken after stale-version filtering, so a superseded
-    # annual release is not named as a source of numbers it no longer
-    # contributes. Declared with the output below (#676).
-    _kept_types = table.column("_source_type")
-    _kept_versions = table.column("_source_version")
-    # Every row the consolidated store holds was tagged with both when it
-    # was ingested (ADR-013). A row without them cannot be attributed to a
-    # release, so it cannot honestly be declared and is refused here rather
-    # than failing obscurely in the sort below.
-    _untagged = _kept_types.null_count + _kept_versions.null_count
-    if _untagged:
-        err_msg = (
-            f"{_kept_types.null_count} row(s) lack _source_type and "
-            f"{_kept_versions.null_count} lack _source_version after "
-            f"stale-version filtering; the consolidated store at "
-            f"{config.consolidated_path} is malformed — re-run "
-            f"consolidation before building the viewpoint"
-        )
-        logger.error(err_msg)
-        raise ValueError(err_msg)
-    ucdp_versions = {
-        source_type: sorted(
-            pc.filter(
-                _kept_versions, pc.equal(_kept_types, source_type),
-            ).unique().to_pylist(),
-            key=_parse_version,
-        )
-        for source_type in sorted(_kept_types.unique().to_pylist())
-    }
-
     if n_read != n_input + n_stale:
         raise RuntimeError(
             f"Count conservation violation at stale filtering: "
@@ -469,6 +467,12 @@ def build_ucdp_v1(
         c for c in col_names if c not in STRIPPED_FIELDS
     ]
     output_col_names.append("date_month")
+    # The UCDP releases that contributed a row to the output, recorded as
+    # rows are written. Not the releases that were read: survivorship and
+    # the filters after it can discard every row of a release, and a
+    # release that contributed no number must not be named as a source of
+    # the numbers (#676).
+    contributed: set[tuple[str, str]] = set()
     output_columns: dict[str, list] = {
         col: [] for col in output_col_names
     }
@@ -575,6 +579,7 @@ def build_ucdp_v1(
                 continue
             for col in output_col_names:
                 output_columns[col].append(row.get(col))
+            contributed.add((row["_source_type"], row["_source_version"]))
 
         i = j
 
@@ -605,15 +610,29 @@ def build_ucdp_v1(
     # What shaped this output, carried inside the file (#676). The values
     # of the choices, not only the profile name: a name is registered in
     # code and means whatever that code says on the day (ADR-054 §2).
+    # Every setting that changes which rows reach the output or what they
+    # hold is declared, so two builds whose numbers differ cannot declare
+    # the same thing. Profiles differ in exactly these fields.
+    ucdp_versions: dict[str, list[str]] = {}
+    for source_type, version in contributed:
+        ucdp_versions.setdefault(source_type, []).append(version)
     output_table = with_declaration(output_table, {
         "profile": config.version,
         "survivorship_strategy": config.survivorship_strategy,
         "distribution_strategy": config.distribution_strategy,
+        "source_distribution_map": config.source_distribution_map,
         "spatial_distribution_strategy": (
             config.spatial_distribution_strategy
         ),
         "filter_stale_versions": config.filter_stale_versions,
-        "ucdp_versions": ucdp_versions,
+        "min_priogrid_gid": config.min_priogrid_gid,
+        "max_type_of_violence": config.max_type_of_violence,
+        "exclude_where_prec": list(config.exclude_where_prec),
+        "seed": config.seed,
+        "ucdp_versions": {
+            source_type: _ordered_versions(versions)
+            for source_type, versions in sorted(ucdp_versions.items())
+        },
     })
 
     # Write output

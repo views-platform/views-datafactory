@@ -25,7 +25,7 @@ def with_declaration(table: pa.Table, declaration: dict) -> pa.Table:
     and therefore the same file digest.
     """
     metadata = dict(table.schema.metadata or {})
-    metadata[VIEWPOINT_DECLARATION_KEY.encode()] = json.dumps(
+    metadata[VIEWPOINT_DECLARATION_KEY] = json.dumps(
         declaration, sort_keys=True,
     ).encode()
     return table.replace_schema_metadata(metadata)

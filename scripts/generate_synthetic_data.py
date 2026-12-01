@@ -337,8 +337,9 @@ def write_synthetic_ucdp_events(path: Path) -> list[dict]:
 
 
 #: What the synthetic viewpoints "declared". Planted like the grid values:
-#: assembly must carry exactly these into its provenance, and the export
-#: must publish exactly these, so a test can assert on known answers.
+#: assembly must carry exactly these into its provenance, so a test can
+#: assert on known answers. Which of them the export publishes is decided
+#: there (#671); the profile name is carried, not published (ADR-054 §2).
 UCDP_VIEWPOINT = {
     "profile": "synthetic",
     "survivorship_strategy": "dot9_wins",
@@ -349,7 +350,11 @@ UCDP_VIEWPOINT = {
 }
 ACLED_VIEWPOINT = {
     "profile": "synthetic",
-    "acled_fetched_at": "2026-05-07T14:54:18.909288+00:00",
+    "event_type_filter": None,
+    "acled_fetched_per_batch": {
+        "2020_2025": "2026-05-06T12:07:26.294400+00:00",
+        "2026_2026": "2026-05-07T14:54:18.909288+00:00",
+    },
 }
 
 

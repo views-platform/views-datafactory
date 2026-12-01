@@ -172,22 +172,32 @@ def _carried_viewpoint(grid_dir: Path, grid_digest: str) -> dict | None:
     declaration: a compiled directory no viewpoint built has neither.
 
     Raises:
-        ValueError: The provenance carries a declaration but records a
-            different digest from the grid's.
+        ValueError: The provenance records a different digest from the
+            grid's, or carries a declaration that is empty or not an object.
     """
     path = grid_dir / "provenance.json"
     if not path.exists():
         return None
     compiled = json.loads(path.read_text())
+    # Checked whether or not it declares anything: a record left beside a
+    # grid it does not describe is stale either way, and a stale record
+    # without a declaration would otherwise read as "no viewpoint built
+    # this", which is a different claim.
+    if compiled.get("output_digest") != grid_digest:
+        raise ValueError(
+            f"{path} describes a grid with digest "
+            f"{compiled.get('output_digest')}, and the grid beside it has "
+            f"digest {grid_digest}. The record belongs to a different build; "
+            f"recompile {grid_dir} before assembling."
+        )
     declared = compiled.get("viewpoint")
     if declared is None:
         return None
-    if compiled.get("output_digest") != grid_digest:
+    if not isinstance(declared, dict) or not declared:
         raise ValueError(
-            f"{path} carries a viewpoint declaration but describes a grid "
-            f"with digest {compiled.get('output_digest')}, and the grid "
-            f"beside it has digest {grid_digest}. The declaration belongs "
-            f"to a different build; recompile {grid_dir} before assembling."
+            f"{path} carries a viewpoint declaration that is empty or not a "
+            f"JSON object ({declared!r}); it cannot be carried towards the "
+            f"published store. Rebuild the viewpoint and recompile."
         )
     return dict(declared)
 
@@ -395,6 +405,37 @@ def main() -> int:
     print("=" * 60)
     print()
 
+    # What the viewpoints behind the compiled grids declared (#676).
+    # Resolved before any work is done, so a declaration that belongs to a
+    # different build stops the run before the assembled directory is
+    # touched, and so the skip below can see a changed declaration.
+    from datafactory_provenance import compute_content_digest, compute_file_digest
+
+    try:
+        ucdp_viewpoint = _carried_viewpoint(
+            config.ucdp_grid_dir, compute_file_digest(grid_path),
+        )
+        acled_viewpoint = (
+            _carried_viewpoint(
+                config.acled_grid_dir,
+                compute_file_digest(config.acled_grid_dir / "grid.npy"),
+            )
+            if has_acled else None
+        )
+    except ValueError as exc:
+        print(f"FAIL: {exc}")
+        return 1
+
+    def _declaration_digest(declaration: dict | None) -> str | None:
+        if declaration is None:
+            return None
+        return compute_content_digest(
+            json.dumps(declaration, sort_keys=True).encode(),
+        )
+
+    ucdp_viewpoint_digest = _declaration_digest(ucdp_viewpoint)
+    acled_viewpoint_digest = _declaration_digest(acled_viewpoint)
+
     # Content-addressed skip (ADR-041): compare input digests against
     # previous run, verify output integrity, record outcome in ledger.
     if args.skip_if_unchanged and not args.force:
@@ -434,6 +475,14 @@ def main() -> int:
             current_digests["shdi_digest"] = compute_file_digest(
                 config.shdi_grid_dir / "grid.npy"
             )
+
+        # A changed declaration over a byte-identical grid is still a
+        # changed input: the assembled provenance would otherwise go on
+        # recording what the previous build declared (#676).
+        if ucdp_viewpoint_digest is not None:
+            current_digests["ucdp_viewpoint_digest"] = ucdp_viewpoint_digest
+        if acled_viewpoint_digest is not None:
+            current_digests["acled_viewpoint_digest"] = acled_viewpoint_digest
 
         static_digest = _composite_parquet_digest(config.static_dir)
         if static_digest is not None:
@@ -822,14 +871,6 @@ def main() -> int:
             if has_shdi else None
         )
 
-        ucdp_viewpoint = _carried_viewpoint(
-            config.ucdp_grid_dir, ucdp_digest,
-        )
-        acled_viewpoint = (
-            _carried_viewpoint(config.acled_grid_dir, acled_digest)
-            if has_acled else None
-        )
-
         static_digest = _composite_parquet_digest(config.static_dir)
         admin_digest = (
             _composite_parquet_digest(config.admin_dir)
@@ -1023,12 +1064,14 @@ def main() -> int:
                 "ucdp_grid": str(grid_path),
                 "ucdp_digest": ucdp_digest,
                 "ucdp_viewpoint": ucdp_viewpoint,
+                "ucdp_viewpoint_digest": ucdp_viewpoint_digest,
                 "acled_grid": (
                     str(config.acled_grid_dir / "grid.npy")
                     if has_acled else None
                 ),
                 "acled_digest": acled_digest,
                 "acled_viewpoint": acled_viewpoint,
+                "acled_viewpoint_digest": acled_viewpoint_digest,
                 "acled_features": acled_features or None,
                 "acled_temporal_offset": (
                     acled_offset if has_acled else None

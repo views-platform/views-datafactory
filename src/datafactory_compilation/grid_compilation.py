@@ -314,11 +314,22 @@ def compile_grid(config: CompilationConfig) -> Path:
     # was just taken — so it cannot describe some other parquet. Absent on
     # a source no viewpoint built, such as a raw snapshot (#676).
     _declared = (source_schema.metadata or {}).get(
-        VIEWPOINT_DECLARATION_KEY.encode(),
+        VIEWPOINT_DECLARATION_KEY,
     )
-    viewpoint_declaration = (
-        json.loads(_declared) if _declared is not None else None
-    )
+    viewpoint_declaration = None
+    if _declared is not None:
+        try:
+            viewpoint_declaration = json.loads(_declared)
+        except json.JSONDecodeError as exc:
+            viewpoint_declaration = exc
+        if not isinstance(viewpoint_declaration, dict):
+            err_msg = (
+                f"{config.source_path} carries a viewpoint declaration that "
+                f"is not a JSON object; it cannot be carried towards the "
+                f"published store. Rebuild the viewpoint."
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg)
     missing_cols = needed_cols - available_cols
     if missing_cols:
         err_msg = (
