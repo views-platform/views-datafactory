@@ -446,15 +446,9 @@ class TestZarrExport:
         # #678: the reference set generated after this export carries the
         # store's own contract_version and build_commit, so a consumer can
         # check one against the other.
-        import importlib.util
+        from reference_support import run
 
-        spec = importlib.util.spec_from_file_location(
-            "_reference_tests", Path(__file__).parent / "test_reference_data.py",
-        )
-        ref = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-        spec.loader.exec_module(ref)  # type: ignore[union-attr]
-
-        r = ref.run(tmp_path, self._store(pipeline))
+        r = run(tmp_path, self._store(pipeline))
         assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
         index = json.loads((tmp_path / "out" / "index.json").read_text())
         attrs = self._consolidated(pipeline)[".zattrs"]

@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -179,16 +181,47 @@ def read_from_store(store: Path) -> dict:
         attrs = json.loads(path.read_text())["metadata"][".zattrs"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ValueError(f"cannot read the store's metadata at {path}: {exc}") from exc
-    missing = [k for k in FROM_THE_STORE if k not in attrs]
+    # A null is refused like an absence: the store may publish a null build
+    # identity when git could not answer, and an index naming a null commit
+    # cannot be matched against anything.
+    missing = [k for k in FROM_THE_STORE if attrs.get(k) is None]
     if missing:
         raise ValueError(f"the store at {store} does not publish {missing}")
     return {k: attrs[k] for k in FROM_THE_STORE}
 
 
-def cells_per_country(gaul_dir: Path) -> dict[int, int]:
-    """How many grid cells carry each gaul0_code, as the grid publishes it."""
-    codes = pd.read_parquet(gaul_dir / "gaul0_code.parquet")["value"]
+def cells_per_country(gaul_dir: Path, cells: set[int]) -> dict[int, int]:
+    """How many of ``cells`` carry each gaul0_code.
+
+    Counted over a served region, not over the whole grid: a consumer who
+    filters ``land_gaul`` for a code finds this many cells. Over the whole
+    grid the counts include cells outside every served region, which is
+    how the index came to publish 102 cells for Western Sahara (101 in
+    land_gaul) and 16 for the Kuril Islands (none) — #667.
+    """
+    table = pd.read_parquet(gaul_dir / "gaul0_code.parquet")
+    codes = table.loc[table["gid"].isin(cells), "value"]
     return {int(k): int(v) for k, v in codes.value_counts().items()}
+
+
+def check_disputed_units(countries: pd.DataFrame) -> None:
+    """Refuse a named disputed unit whose code GAUL does not give that name.
+
+    The codes in ``DISPUTED_UNITS`` are typed; a GAUL release that
+    renumbers one would otherwise publish a count for some other unit.
+
+    Raises:
+        ValueError: A code is absent from GAUL, or names a different unit.
+    """
+    names = {int(c): str(n) for c, n in
+             zip(countries["gaul0_code"], countries["gaul0_name"], strict=True)}
+    for name, code, _ in DISPUTED_UNITS:
+        found = names.get(code)
+        if found is None or found.casefold() != name.casefold():
+            raise ValueError(
+                f"DISPUTED_UNITS names code {code} {name!r}, but GAUL gives "
+                f"that code {found!r}; update the list for this GAUL release"
+            )
 
 
 # Disputed territories with their own country code, named for the index.
@@ -199,6 +232,12 @@ DISPUTED_UNITS: tuple[tuple[str, int, str], ...] = (
     ("Arunachal Pradesh", 226, "not in India"),
     ("Kuril Islands", 249, "not in Russia"),
     ("Aksai Chin", 224, "not in China or India"),
+    ("Hala'ib Triangle", 133, ""),
+    ("Ilemi Triangle", 135, ""),
+    ("Abyei", 100, ""),
+    ("Senkaku Islands", 268, ""),
+    ("Scarborough Reef", 267, ""),
+    ("Palestine", 261, ""),
 )
 
 
@@ -206,6 +245,7 @@ def build_index(
     written: dict[str, int],
     from_store: dict,
     cells_of: dict[int, int],
+    cells_of_all: dict[int, int],
 ) -> dict:
     """Describe what was published, so a consumer can discover it.
 
@@ -223,6 +263,9 @@ def build_index(
     no_country = land - land_gaul
     legacy = written["region_africa_me_legacy.csv"]
     legacy_gaul = written["region_africa_me_gaul.csv"]
+    # Units in the country table, not counting the -1 "no unit" row.
+    n_units = len([c for c in cells_of_all if c != NO_UNIT_CODE])
+    n_units_served = len([c for c in cells_of if c != NO_UNIT_CODE])
     return {
         # The store this set was generated with (#678). A consumer checks
         # these against the store's own attributes before using both.
@@ -316,12 +359,13 @@ def build_index(
                 ),
                 "known_cases": [
                     *(
-                        f"{name} (code {code}, {cells_of.get(code, 0)} cells) "
-                        f"{where}"
+                        f"{name} (code {code}, {cells_of[code]} cells in "
+                        f"land_gaul){' ' + where if where else ''}"
+                        if cells_of.get(code)
+                        else f"{name} (code {code}){' ' + where if where else ''}"
+                        "; no cells in any served region"
                         for name, code, where in DISPUTED_UNITS
                     ),
-                    "Hala'ib Triangle, Ilemi Triangle, Abyei, Bir Tawil",
-                    "Senkaku Islands, Scarborough Reef, Palestine",
                 ],
             },
         },
@@ -329,7 +373,12 @@ def build_index(
             "gaul0_countries.csv": {
                 "columns": ["gaul0_code", "gaul0_name", "iso3"],
                 "rows": written["gaul0_countries.csv"],
-                "describes": "the gaul0_code feature in the grid",
+                "describes": (
+                    "the gaul0_code feature in the grid. Of its "
+                    f"{n_units} units, {n_units_served} have cells in land "
+                    "or land_gaul; filtering those regions for any of the "
+                    "others returns nothing, with no error."
+                ),
             },
             "gaul1_admin1.csv": {
                 "columns": ["gaul1_code", "gaul1_name"],
@@ -405,32 +454,60 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
+    from datafactory_provenance.pipeline_lock import hold_pipeline_lock
+
+    # Inside the monthly run this is a no-op (the run holds the lock); run
+    # by hand it refuses to write while the run is writing the same files.
+    hold_pipeline_lock()
+
+    # Everything is written to a staging directory first and published by
+    # rename, index.json last. A failure part-way leaves the served set as
+    # it was, and a consumer never reads a half-written file (C-144, as in
+    # export_zarr.py).
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    staging = args.output_dir / ".staging"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir()
 
-    tables = {
-        "gaul0_countries.csv": build_country_table(args.gaul_dir),
-        "gaul1_admin1.csv": build_admin_table(args.gaul_dir, 1),
-        "gaul2_admin2.csv": build_admin_table(args.gaul_dir, 2),
-    }
+    try:
+        tables = {
+            "gaul0_countries.csv": build_country_table(args.gaul_dir),
+            "gaul1_admin1.csv": build_admin_table(args.gaul_dir, 1),
+            "gaul2_admin2.csv": build_admin_table(args.gaul_dir, 2),
+        }
+        check_disputed_units(tables["gaul0_countries.csv"])
 
-    written: dict[str, int] = {}
-    for filename, table in tables.items():
-        path = args.output_dir / filename
-        table.to_csv(path, index=False)
-        written[filename] = len(table)
-        print(f"  {filename:<24} {len(table):>6} rows  {path.stat().st_size:>8} bytes")
+        written: dict[str, int] = {}
+        for filename, table in tables.items():
+            path = staging / filename
+            table.to_csv(path, index=False)
+            written[filename] = len(table)
+            print(f"  {filename:<24} {len(table):>6} rows  "
+                  f"{path.stat().st_size:>8} bytes")
 
-    written.update(write_region_files(args.output_dir, args.definitions_dir))
-    written["macro_regions.csv"] = write_macro_regions(
-        args.output_dir, tables["gaul0_countries.csv"], args.definitions_dir,
-    )
+        written.update(write_region_files(staging, args.definitions_dir))
+        written["macro_regions.csv"] = write_macro_regions(
+            staging, tables["gaul0_countries.csv"], args.definitions_dir,
+        )
 
-    index_path = args.output_dir / "index.json"
-    index = build_index(written, from_store, cells_per_country(args.gaul_dir))
-    index_path.write_text(json.dumps(index, indent=2) + "\n")
-    print(f"  {'index.json':<24} {'':>6}       {index_path.stat().st_size:>8} bytes")
+        land_gaul = set(read_region(args.definitions_dir, "land_gaul"))
+        everything = set(range(1, N_CELLS + 1))
+        index = build_index(
+            written, from_store,
+            cells_per_country(args.gaul_dir, land_gaul),
+            cells_per_country(args.gaul_dir, everything),
+        )
+        (staging / "index.json").write_text(json.dumps(index, indent=2) + "\n")
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
-    print(f"\nWrote {len(written) + 1} files to {args.output_dir}")
+    for filename in [*sorted(written), "index.json"]:
+        os.replace(staging / filename, args.output_dir / filename)
+    staging.rmdir()
+
+    print(f"\nPublished {len(written) + 1} files to {args.output_dir}")
     return 0
 
 

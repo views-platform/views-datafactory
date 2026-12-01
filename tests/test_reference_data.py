@@ -8,73 +8,18 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
-import sys
 from pathlib import Path
 
-import pandas as pd
 import pytest
-
-ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "scripts" / "export_reference_data.py"
-DEFINITIONS = ROOT / "region_definitions"
-PACKAGE = ROOT / "src" / "datafactory_query"
-REGION_FILES = (
-    "land_pgids.json",
-    "land_gaul_pgids.json",
-    "africa_me_legacy_pgids.json",
-    "africa_me_gaul_pgids.json",
+from reference_support import (
+    DEFINITIONS,
+    PACKAGE,
+    REGION_FILES,
+    ROOT,
+    run,
+    write_gaul,
+    write_store,
 )
-
-# Runs the generator with the reader package made unimportable, so any
-# import of it — direct or through a helper — fails the run.
-_WITHOUT_THE_READER = (
-    "import runpy, sys; sys.modules['datafactory_query'] = None; "
-    "sys.argv = [sys.argv[1]] + sys.argv[2:]; "
-    "runpy.run_path(sys.argv[0], run_name='__main__')"
-)
-
-
-def write_gaul(gaul_dir: Path, disputed_cells: int = 4) -> None:
-    """A tiny GAUL table set: two countries, and one disputed unit (167)."""
-    gaul_dir.mkdir(parents=True, exist_ok=True)
-    gids = list(range(1, 12 + disputed_cells))
-    code0 = [1] * 5 + [2] * 5 + [-1] + [167] * disputed_cells
-    tables = {
-        "gaul0_code": code0,
-        "gaul0_name": [{1: "Alpha", 2: "Beta", -1: "", 167: "Western Sahara"}[c]
-                       for c in code0],
-        "iso3_code": [{1: "ALP", 2: "BET", -1: "", 167: "ESH"}[c] for c in code0],
-        "gaul1_code": [c * 10 for c in code0],
-        "gaul1_name": [f"unit {c * 10}" for c in code0],
-        "gaul2_code": [c * 100 for c in code0],
-        "gaul2_name": [f"unit {c * 100}" for c in code0],
-    }
-    for name, values in tables.items():
-        pd.DataFrame({"gid": gids, "value": values}).to_parquet(
-            gaul_dir / f"{name}.parquet", index=False,
-        )
-
-
-def write_store(store: Path, attrs: dict) -> None:
-    store.mkdir(parents=True, exist_ok=True)
-    (store / ".zmetadata").write_text(json.dumps(
-        {"metadata": {".zattrs": attrs}, "zarr_consolidated_format": 1},
-    ))
-
-
-def run(tmp: Path, store: Path, definitions: Path = DEFINITIONS,
-        gaul: Path | None = None) -> subprocess.CompletedProcess:
-    if gaul is None:
-        gaul = tmp / "gaul"
-        write_gaul(gaul)
-    return subprocess.run(
-        [sys.executable, "-c", _WITHOUT_THE_READER, str(SCRIPT),
-         "--store", str(store), "--gaul-dir", str(gaul),
-         "--definitions-dir", str(definitions),
-         "--output-dir", str(tmp / "out")],
-        capture_output=True, text=True, cwd=ROOT, timeout=120,
-    )
 
 
 class TestTheDefinitionsLiveOutsideThePackage:
@@ -155,10 +100,96 @@ class TestTheIndex:
         assert f"all {n_land:,} land cells. {n_land - n_land_gaul} of them" in text
         assert f"the {n_land_gaul:,} land cells that do have a country" in text
         assert f"Africa and the Middle East, {len(legacy) - 2:,} and" in text
-        assert "Western Sahara (code 167, 9 cells)" in text
+        assert "Western Sahara (code 167, 9 cells in land_gaul)" in text
         files = index["files"]
         assert files["region_land.csv"]["rows"] == n_land
         assert files["region_land_gaul.csv"]["rows"] == n_land_gaul
+
+
+class TestTheIndexStatesOnlyWhatIsTrue:
+
+    @pytest.fixture
+    def index(self, tmp_path: Path) -> dict:
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        r = run(tmp_path, store)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        return json.loads((tmp_path / "out" / "index.json").read_text())
+
+    def test_a_unit_with_no_cells_in_a_served_region_says_so(
+        self, index: dict,
+    ) -> None:
+        # #667: the Kuril Islands carry a code, on cells outside every
+        # served region. A count over the whole grid published 16.
+        cases = index["country_coding"]["disputed_units_kept_separate"]["known_cases"]
+        kuril = next(c for c in cases if c.startswith("Kuril Islands"))
+        assert "no cells in any served region" in kuril
+        assert "cells in land_gaul" not in kuril
+
+    def test_it_says_how_many_units_the_served_regions_hold(
+        self, index: dict,
+    ) -> None:
+        # #667: the country table lists units the served regions never
+        # contain. Fixture: 2 countries + 11 disputed units, of which the
+        # Kuril Islands are outside every served region.
+        n_named = len(__import__("reference_support").generator().DISPUTED_UNITS)
+        describes = index["files"]["gaul0_countries.csv"]["describes"]
+        assert f"Of its {2 + n_named} units, {2 + n_named - 1} have cells" in describes
+
+    def test_a_disputed_code_that_names_another_unit_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # A GAUL release that renumbers a unit must not publish a count for
+        # whatever now has its code.
+        gaul = tmp_path / "gaul"
+        write_gaul(gaul, rename={245: "Somewhere Else"})
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        r = run(tmp_path, store, gaul=gaul)
+        assert r.returncode == 1
+        assert "code 245" in r.stderr and "Traceback" not in r.stderr
+
+    def test_a_null_build_commit_is_refused(self, tmp_path: Path) -> None:
+        # The store may publish a null build identity when git did not
+        # answer; an index naming a null commit matches nothing.
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": None})
+        r = run(tmp_path, store)
+        assert r.returncode == 1
+        assert "does not publish ['build_commit']" in r.stderr
+
+
+class TestPublishing:
+
+    def test_a_failed_run_leaves_the_served_set_as_it_was(
+        self, tmp_path: Path,
+    ) -> None:
+        # The set is written aside and published by rename, index last. A
+        # run that fails part-way changes nothing a consumer can read.
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        out = tmp_path / "served"
+        assert run(tmp_path, store, out=out).returncode == 0
+        before = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+
+        definitions = tmp_path / "definitions"
+        shutil.copytree(DEFINITIONS, definitions)
+        (definitions / "macro_regions.json").write_text("not json")
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "def"})
+        r = run(tmp_path, store, definitions=definitions, out=out)
+        assert r.returncode != 0
+        after = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+        assert after == before
+
+    def test_a_successful_run_leaves_nothing_but_the_set(
+        self, tmp_path: Path,
+    ) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        out = tmp_path / "served"
+        assert run(tmp_path, store, out=out).returncode == 0
+        assert not (out / ".staging").exists()
+        assert len(list(out.iterdir())) == 9
 
 
 class TestTheMonthlyRun:
