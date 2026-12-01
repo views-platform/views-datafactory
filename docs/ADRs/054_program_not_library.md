@@ -26,6 +26,10 @@
 > has not found a defect in this ADR, and the reasoning does not depend on any of these figures
 > holding. Where a number is load-bearing it is named as such at the point of use.
 
+> **Amended 2026-12-01** — see the *Amendment* section at the end. It resolves three of the *Open
+> Questions* below, records where consumer readers live, and moves the installable program into its
+> own later epic. The Decision is unchanged.
+
 ---
 
 ## Context
@@ -398,11 +402,12 @@ Then, in order and not before:
    the distribution's bundled data redundant.
 6. Remove the six pipeline-internal packages from the consumer-facing surface. No consumer imports
    them. Whether they stay in the operator-facing distribution is a separate question, since the
-   host does need them.
+   host does need them. — **Corrected by the Amendment of 2026-12-01 below:** the count is seven.
 
 Guardrails against regression:
 
 - The release ritual in the server quick reference must stop naming publication as a step.
+  — **Qualified by the Amendment of 2026-12-01 below.**
 - Any proposal to add a consumer-facing capability to the distribution is answered by §4 of the
   Decision, and the proposal becomes a served-artifact proposal instead.
 - No check introduced under this ADR may require a human to read a number and compare it by eye.
@@ -440,11 +445,14 @@ It should be reconsidered if:
 
 - **Is the distribution eventually deleted, or frozen indefinitely?** This ADR freezes it and does
   not decide. #619's options 2 and 3 remain the live pair, and §3 of the Decision is the gate.
+  — **Resolved by the Amendment of 2026-12-01 below:** §5 of the Decision deletes it on a stated
+  condition.
 - **Does region resolution become a served file or a separate data-only package?** A data-only
   package has none of the version-skew properties argued against above, because it would carry no
-  logic. Not decided here.
+  logic. Not decided here. — **Resolved by the Amendment of 2026-12-01 below:** a served file.
 - **What are the two new attributes called, and who asserts them?** The views-models session has
   offered to assert them downstream once named. #620 is where that is settled.
+  — **Resolved by the Amendment of 2026-12-01 below:** §2 of the Decision names them.
 - **Does `provenance.json` get served or get removed from the documentation?** It returns 404 on the
   served store today while code and docs still refer to it.
 - **Does the monthly artifact need to be fetchable in parts?** Only this would make a query endpoint
@@ -861,3 +869,78 @@ those terms. Named so they can be acquired: Humble & Farley, *Continuous Deliver
 stewardship", *Scientific Data* 3 (2016); Raemaekers et al., "Semantic versioning versus breaking
 changes"; and any treatment of consumer-driven contract testing. Every "FAIR" match currently held
 is fair scoring rules for forecasts, which is a different subject entirely.
+
+---
+
+## Amendment 2026-12-01 — readers live at the edge, and the installable program is its own epic
+
+**The Decision above is unchanged.** This amendment records two decisions the operator took on
+2026-12-01 about how the Decision is carried out, and closes five places where this document's
+later sections had fallen behind its own accepted clauses.
+
+### 1. Three open questions the accepted clauses already answer
+
+- **Whether the distribution is ever deleted.** §5 decides it: the distribution is deleted when no
+  import of `datafactory_*` remains in any consumer repository.
+- **Whether region resolution is a served file or a data-only package.** §3 decides it: served.
+  Four region files, three code-to-name tables and the macro-region memberships are served already.
+- **What the new attributes are called.** §2 names them. The build identity is written to the
+  store's `.zattrs`, but not yet to the combined metadata that the standard reading library opens,
+  so a reader using that library does not see it until the next export writes both (#682). #671
+  owns `contract_version`, the decoding conventions and the upstream source versions; #609 owns the
+  four selection choices. #620, named in the original question, is closed.
+
+### 2. Where a consumer's reader lives
+
+§1 says no consumer installs anything in order to read data, and that each consumer therefore reads
+the served files with code of its own. It did not say *which* repositories are consumers. They are:
+
+- **views-models**, to get data to its models, through one adapter module of its own;
+- **views-postprocessing**, to combine forecasts with historical data;
+- **experimental and paper repositories**, such as views-bayesian, which download directly;
+- **views-featurefactory**, when it exists.
+
+**views-pipeline-core is not one of them.** Today it is the pass-through: every model that uses
+this repository's data, and both postprocessors, reach `load_dataset` through its data loader,
+which picks between hard-coded sources by name. The direction is that this stops — knowledge of
+this repository ends at views-models, in its adapter, and the framework names no data source. Martin
+describes the arrangement in ch. 17: *"The business rules don't need to know about the schema, or
+the query language, or any of the other details about the database. All the business rules need to
+know is that there is a set of functions that can be used to fetch or save data."* The framework
+owns that set of functions; a data source plugs in behind it.
+
+That change is made in views-pipeline-core and views-models and is theirs to design. It is recorded
+here because it fixes what this repository owes: **a reader that lives at the edge has to be small,
+so the artifact has to be easy to read.**
+
+### 3. Serve more, read less
+
+So the producer takes on what would otherwise be reader logic, which is §3 applied:
+
+- a `month_id` coordinate in the store, so no reader computes a month id or applies an epoch;
+- region cell lists carrying each cell's country code, so one country's or one macro-region's
+  cells are a filter on a small served file;
+- the country-month table, so no reader sums cells into countries or re-implements the
+  conservation check that guards that sum.
+
+Each is an addition. Nothing a current reader uses is removed or renamed while that reader still
+exists. This is tracked as epic #673.
+
+### 4. The installable program is a later epic
+
+Implementation Notes 3 and 4 — package the pipeline with entry points, deploy by installing one
+numbered version, delete the hand-edited tag file on the host — are **not withdrawn**. They are
+sequenced after the data path, as an epic of their own. The tag file can be lived with meanwhile:
+its recorded failures delayed a release, and none is recorded as having changed a published number.
+Implementation Note 2, the pipeline reporting that its pinned tag is behind the newest release,
+stays with the data path, because it is the protection for exactly that meantime.
+
+### 5. Two corrections
+
+- **Implementation Note 6 says six pipeline-internal packages. There are seven.** Nine packages
+  ship; two are consumer-facing, `datafactory_query` and `datafactory_adapters`.
+- **The guardrail about publication, read with §4 of the Decision.** §4 keeps publishing a numbered
+  release as the deployment mechanism; the guardrail says the release ritual must stop naming
+  publication as a step. Both hold in sequence, not at once: publication continues while any
+  consumer still installs the distribution, and what becomes of it afterwards is decided with the
+  installable-program epic, which is where the host's own need for a numbered artifact is settled.
