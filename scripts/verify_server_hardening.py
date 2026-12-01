@@ -32,10 +32,7 @@ SYMLINK_DIR = Path("/srv/views-data")
 # Pipeline outputs served through a symlink in SYMLINK_DIR, because the
 # pipeline also reads them back from under data/ (the ADR-041 skip gate reads
 # the zarr store), so they cannot simply be written to the served path.
-SERVED_LINKS = (
-    "grid.zarr",
-    "dataframe.parquet",
-)
+SERVED_LINKS = ("grid.zarr",)
 
 # Served directories the producing script writes into directly, needing no
 # link. Nygard's argument in Release It! §17.4 is that a symlink is the
@@ -44,8 +41,26 @@ SERVED_LINKS = (
 # and be owned by the service account, since the pipeline writes them.
 SERVED_DIRS = ("reference",)
 
+# Files once served and since withdrawn. Nothing regenerates them, so a link
+# left behind keeps serving a stale copy; each must be absent from SYMLINK_DIR.
+# dataframe.parquet carried months on the wrong scale and had no reader (#680).
+WITHDRAWN = ("dataframe.parquet",)
+
 passed = 0
 failed = 0
+
+
+def still_served(served_dir: Path, names: tuple[str, ...]) -> list[str]:
+    """Return the names that are still present in ``served_dir``.
+
+    A dangling link counts as present: Caddy answers 404 for it today, but
+    rolling back to a release that still wrote the file would fill it again
+    and serve it.
+    """
+    return [
+        name for name in names
+        if (served_dir / name).exists() or (served_dir / name).is_symlink()
+    ]
 
 
 def check(name: str, condition: bool, detail: str = "") -> None:
@@ -243,6 +258,15 @@ def main() -> int:
             )
         else:
             check(f"{name}/ exists", False)
+
+    left_behind = still_served(SYMLINK_DIR, WITHDRAWN)
+    for name in WITHDRAWN:
+        present = name in left_behind
+        check(
+            f"{name} no longer served",
+            not present,
+            f"remove {SYMLINK_DIR / name}" if present else "",
+        )
 
     # Caddy traversal
     if SERVICE_HOME.exists():

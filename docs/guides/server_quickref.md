@@ -250,7 +250,7 @@ sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv 
 curl -s -n http://204.168.219.108/reference/gaul0_countries.csv | grep -E '^223,'
 ```
 
-**No symlink.** `grid.zarr`, `dataframe.parquet` and `status.html` are served
+**No symlink.** `grid.zarr` and `status.html` are served
 through links because the pipeline reads them back from under `data/` — the
 ADR-041 export-skip gate reads the zarr store — so they must live there.
 Nothing reads the reference tables back, and the script takes `--output-dir`,

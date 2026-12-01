@@ -324,16 +324,11 @@ This uses the GAUL admin boundary Parquet files to identify which PRIO-GRID cell
 
 ---
 
-## Server endpoints: zarr vs parquet
+## Server endpoints
 
-The server at `http://204.168.219.108` serves two endpoints with **different feature sets**:
+The server at `http://204.168.219.108` serves the grid at `/grid.zarr`: **79 features** (6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 22 V-Dem + 4 SHDI + 34 static + 3 GAUL), from `data/assembled/`. Beside it, `/reference/` holds the region files, the code tables and the country-month table; `/reference/index.json` lists them.
 
-| Endpoint | Features | Source | Use case |
-|----------|----------|--------|----------|
-| `/grid.zarr` | **79 features** (6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 22 V-Dem + 4 SHDI + 34 static + 3 GAUL) | `data/assembled/` | Full grid access, `load_dataset()`, research |
-| `/dataframe.parquet` | **6 features** (UCDP conflict only) | `data/compiled/` | Lightweight conflict-only download |
-
-This is intentional. The zarr store contains the full assembled grid (all 7 data sources). The parquet export contains only the compiled UCDP conflict features (counts + best estimates for state-based, non-state, and one-sided violence). Use zarr for training and analysis; use parquet for quick conflict-data checks.
+**Withdrawn 2026-12-01:** `/dataframe.parquet`, a table of the six UCDP features only. Its `month_id` was year × 12 + month (23869–24324) instead of the VIEWS month id (109–564), and nothing in the platform read it (#680). A grid-cell table is one read of `grid.zarr` away: `load_dataset(output_format="dataframe")`, or any zarr reader.
 
 ---
 
