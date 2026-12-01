@@ -117,6 +117,12 @@ class TestDeclarationsAndTheSkip:
         assert (root / "assembled" / "grid.npy").read_bytes() == before
 
 
+def _mod_contract_version() -> str:
+    from datafactory_provenance import CONTRACT_VERSION
+
+    return CONTRACT_VERSION
+
+
 class TestExportSkipSeesStaleMetadata:
     """C-377, the export's half. The grid is not all a store publishes."""
 
@@ -151,6 +157,63 @@ class TestExportSkipSeesStaleMetadata:
         assert "SKIP:" not in r.stdout
         assert "build_tag" in r.stdout
         assert "build_tag" in self._published(root)
+
+    @pytest.mark.parametrize(
+        "damage",
+        ["old_contract_version", "retired_field", "truncated", "no_metadata_key"],
+    )
+    def test_a_store_whose_metadata_is_out_of_date_is_rewritten(
+        self, tmp_path: Path, damage: str,
+    ) -> None:
+        # Each is a store the digest skip would keep: an old layout version
+        # (a field re-meant without one added), a field this release no
+        # longer publishes, and a combined-metadata file that is damaged.
+        root = tmp_path
+        self._built(root)
+        zmeta = root / "assembled" / "grid.zarr" / ".zmetadata"
+        meta = json.loads(zmeta.read_text())
+        if damage == "old_contract_version":
+            meta["metadata"][".zattrs"]["contract_version"] = "0.9.0"
+            zmeta.write_text(json.dumps(meta))
+        elif damage == "retired_field":
+            meta["metadata"][".zattrs"]["retired_field"] = 1
+            zmeta.write_text(json.dumps(meta))
+        elif damage == "truncated":
+            zmeta.write_text(zmeta.read_text()[:40])
+        else:
+            zmeta.write_text(json.dumps({"zarr_consolidated_format": 1}))
+
+        r = _run_export(root, skip=True)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        assert "SKIP:" not in r.stdout
+        published = self._published(root)
+        assert published["contract_version"] == _mod_contract_version()
+        assert "retired_field" not in published
+
+    @pytest.mark.parametrize("change", ["changed", "removed"])
+    def test_a_changed_aggregation_type_over_an_unchanged_grid_is_published(
+        self, tmp_path: Path, change: str,
+    ) -> None:
+        # "removed": the store publishes a field this release would no
+        # longer write. Only the comparison over published names sees it.
+        root = tmp_path
+        self._built(root)
+        agg_path = root / "assembled" / "feature_agg_types.json"
+        agg = json.loads(agg_path.read_text())
+        if change == "changed":
+            agg[0] = "intensive" if agg[0] != "intensive" else "extensive"
+            agg_path.write_text(json.dumps(agg))
+        else:
+            agg_path.unlink()
+
+        r = _run_export(root, skip=True)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        assert "SKIP:" not in r.stdout
+        published = self._published(root)
+        if change == "changed":
+            assert published["feature_agg_types"] == agg
+        else:
+            assert "feature_agg_types" not in published
 
     def test_a_changed_declaration_over_an_unchanged_grid_is_published(
         self, tmp_path: Path,

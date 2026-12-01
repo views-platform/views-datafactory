@@ -515,7 +515,12 @@ class TestPublishedAttributesAreDeclared:
     ) -> None:
         # #671: its numbers would be published without saying what shaped
         # them. Refused before any array is read.
-        prov = {"sources": {f"{source}_digest": "abc", f"{source}_viewpoint": None}}
+        for declared in (None, {}):
+            prov = {"sources": {f"{source}_digest": "abc",
+                                f"{source}_viewpoint": declared}}
+            with pytest.raises(ValueError, match=f"{source}_viewpoint"):
+                self._export()._attrs_from_provenance(prov)
+        prov = {"sources": {f"{source}_digest": "abc"}}
         with pytest.raises(ValueError, match=f"{source}_viewpoint"):
             self._export()._attrs_from_provenance(prov)
 

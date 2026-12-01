@@ -13,8 +13,11 @@ VIEWPOINT_DECLARATION_KEY: bytes = b"views_datafactory.viewpoint"
 
 #: The version of the layout the published store is written in (ADR-054
 #: §2, ADR-050). The export writes it into the store, so a reader with
-#: nothing installed can refuse a layout it does not know. Incremented when
-#: a published field is added, removed, renamed or re-meant. The reader
+#: nothing installed can refuse a layout it does not know. 1.0.0 is the
+#: first layout to carry it, and covers every field the store held when it
+#: was introduced (#671); a store with no ``contract_version`` predates it.
+#: From 1.0.0 on, incremented when a published field is added, removed,
+#: renamed or re-meant. The reader
 #: package keeps its own copy (``datafactory_query.output_format``), which
 #: it may not import from here; a test keeps the two equal until that
 #: package is deleted.
