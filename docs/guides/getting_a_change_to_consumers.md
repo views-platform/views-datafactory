@@ -22,13 +22,17 @@ no run, ever, until a tag containing the change is named in that file. The
 same is true of a change merged to `main` and of a tag that exists but is not
 named there.
 
-Two consequences worth stating plainly:
+Three consequences worth stating plainly:
 
 - Anything that must run on the server has to be released first. There is no
   way to try a new script on the box without tagging it.
 - A deploy is four blocks, not one. Writing the tag file changes intent;
   the checkout and `uv sync` are what change behaviour. Doing only the first
   is the mistake recorded as C-343.
+- Forgetting step 4 is no longer quiet. Since #681 the monthly run refuses
+  to start when the tag file names a release older than the newest one, and
+  says which tag to write. A rollback sets `VIEWS_ALLOW_OLD_TAG=1` for that
+  run (`server_quickref.md`, "Deploy a new version").
 
 ## The order
 
