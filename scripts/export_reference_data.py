@@ -112,17 +112,105 @@ def read_region(definitions_dir: Path, region: str) -> list[int]:
     return sorted(json.loads((definitions_dir / f"{region}_pgids.json").read_text()))
 
 
-def write_region_files(output_dir: Path, definitions_dir: Path) -> dict[str, int]:
-    """Write one cell-id list per served region, from its tracked file."""
+#: Served regions whose file carries each cell's country code (#669), so one
+#: country's cells, or one macro-region's, are a filter on a small file.
+REGIONS_WITH_COUNTRY = ("land", "land_gaul")
+
+
+def country_codes_from_store(store: Path) -> dict[int, int]:
+    """Each cell's gaul0_code, as the store publishes it.
+
+    Read from the exported store, not from GAUL, so the code a region file
+    gives a cell, and every count in the index, is by construction the code
+    the grid gives it. The feature is static: the first time step is read.
+
+    Raises:
+        ValueError: The store lacks either array, lays them out other than
+            as ``gaul0_code (time, lat, lon)`` and ``pgid (lat, lon)``, or
+            holds a code that is not a whole number.
+    """
+    import numpy as np
+    import zarr
+
+    try:
+        group = zarr.open_consolidated(str(store), mode="r")
+        pgid, code = group["pgid"], group["gaul0_code"]
+        dims = (
+            pgid.attrs.get("_ARRAY_DIMENSIONS"),
+            code.attrs.get("_ARRAY_DIMENSIONS"),
+        )
+    except (KeyError, OSError, ValueError) as exc:
+        msg = f"cannot read pgid and gaul0_code from {store}: {exc}"
+        raise ValueError(msg) from exc
+    if dims != (["lat", "lon"], ["time", "lat", "lon"]) or code.shape[1:] != pgid.shape:
+        raise ValueError(
+            f"the store at {store} lays out pgid {dims[0]} {pgid.shape} and "
+            f"gaul0_code {dims[1]} {code.shape}; expected (lat, lon) and "
+            "(time, lat, lon) over the same cells"
+        )
+    codes = code[0].ravel()
+    if not np.isfinite(codes).all() or (codes != np.round(codes)).any():
+        raise ValueError(
+            f"the store at {store} has gaul0_code values that are not whole "
+            "numbers"
+        )
+    return dict(zip(pgid[:].ravel().tolist(), codes.astype(int).tolist(), strict=True))
+
+
+def write_region_files(
+    output_dir: Path,
+    definitions_dir: Path,
+    code_of: dict[int, int],
+) -> dict[str, int]:
+    """Write one cell-id list per served region, from its tracked file.
+
+    ``land`` and ``land_gaul`` also carry each cell's ``gaul0_code`` (#669).
+
+    Raises:
+        ValueError: The definitions and the store disagree: a land_gaul cell
+            with no country in the store, or a land cell outside land_gaul
+            with one. The definitions are then stale against the grid, and
+            the file would describe cells the grid does not.
+    """
+    land = set(read_region(definitions_dir, "land"))
+    land_gaul = set(read_region(definitions_dir, "land_gaul"))
+    served = set().union(*(read_region(definitions_dir, r) for r in SERVED_REGIONS))
+    absent = sorted(served - set(code_of))
+    if absent:
+        raise ValueError(
+            f"{len(absent)} served cell(s) are not in the store's pgid "
+            f"(first: {absent[:5]}); the definitions describe another grid"
+        )
+    if not land_gaul <= land:
+        raise ValueError(
+            f"{len(land_gaul - land)} land_gaul cell(s) are not in land; "
+            "land_gaul must be a subset of land"
+        )
+    disagree = sorted(
+        g for g in land if (code_of[g] == NO_UNIT_CODE) == (g in land_gaul)
+    )
+    if disagree:
+        raise ValueError(
+            f"{len(disagree)} land cell(s) disagree between region_definitions "
+            f"and the store's gaul0_code (first: {disagree[:5]}): land_gaul "
+            "must be exactly the land cells with a country. Regenerate the "
+            "definitions with scripts/generate_land_gaul_region.py."
+        )
+
     written: dict[str, int] = {}
     for region in SERVED_REGIONS:
         pgids = read_region(definitions_dir, region)
         filename = f"region_{region}.csv"
         path = output_dir / filename
         with path.open("w") as handle:
-            handle.write("priogrid_id\n")
-            for pgid in pgids:
-                handle.write(f"{pgid}\n")
+            if region in REGIONS_WITH_COUNTRY:
+                handle.write("priogrid_id,gaul0_code\n")
+                for pgid in pgids:
+                    handle.write(f"{pgid},{code_of[pgid]}\n")
+            else:
+                handle.write("priogrid_id\n")
+                for pgid in pgids:
+                    handle.write(f"{pgid}\n")
         written[filename] = len(pgids)
         print(f"  {filename:<24} {len(pgids):>6} rows  {path.stat().st_size:>8} bytes")
     return written
@@ -190,18 +278,41 @@ def read_from_store(store: Path) -> dict:
     return {k: attrs[k] for k in FROM_THE_STORE}
 
 
-def cells_per_country(gaul_dir: Path, cells: set[int]) -> dict[int, int]:
-    """How many of ``cells`` carry each gaul0_code.
+def cells_per_country(code_of: dict[int, int], cells: set[int]) -> dict[int, int]:
+    """How many of ``cells`` carry each gaul0_code, as the store gives it.
 
     Counted over a served region, not over the whole grid: a consumer who
     filters ``land_gaul`` for a code finds this many cells. Over the whole
     grid the counts include cells outside every served region, which is
     how the index came to publish 102 cells for Western Sahara (101 in
-    land_gaul) and 16 for the Kuril Islands (none) — #667.
+    land_gaul) and 16 for the Kuril Islands (none) — #667. Taken from the
+    store's codes, the same ones the region files carry, so the count and
+    a filter of the file always agree.
     """
-    table = pd.read_parquet(gaul_dir / "gaul0_code.parquet")
-    codes = table.loc[table["gid"].isin(cells), "value"]
-    return {int(k): int(v) for k, v in codes.value_counts().items()}
+    counts: dict[int, int] = {}
+    for cell in cells:
+        counts[code_of[cell]] = counts.get(code_of[cell], 0) + 1
+    return counts
+
+
+def check_codes_are_named(cells_of: dict[int, int], countries: pd.DataFrame) -> None:
+    """Refuse a code the store gives land cells that the country table lacks.
+
+    The region files take codes from the store and the country table takes
+    names from GAUL. A code in one and not the other means the store was
+    exported from a different GAUL than the one read here.
+
+    Raises:
+        ValueError: The store gives a land_gaul cell an unnamed code.
+    """
+    named = set(countries["gaul0_code"].astype(int))
+    unnamed = sorted(c for c in cells_of if c != NO_UNIT_CODE and c not in named)
+    if unnamed:
+        raise ValueError(
+            f"the store gives land cells gaul0_code(s) {unnamed[:5]} that "
+            "gaul0_countries.csv does not name; the store and the GAUL "
+            "tables come from different GAUL data"
+        )
 
 
 def check_disputed_units(countries: pd.DataFrame) -> None:
@@ -245,7 +356,7 @@ def build_index(
     written: dict[str, int],
     from_store: dict,
     cells_of: dict[int, int],
-    cells_of_all: dict[int, int],
+    n_units: int,
 ) -> dict:
     """Describe what was published, so a consumer can discover it.
 
@@ -263,8 +374,6 @@ def build_index(
     no_country = land - land_gaul
     legacy = written["region_africa_me_legacy.csv"]
     legacy_gaul = written["region_africa_me_gaul.csv"]
-    # Units in the country table, not counting the -1 "no unit" row.
-    n_units = len([c for c in cells_of_all if c != NO_UNIT_CODE])
     n_units_served = len([c for c in cells_of if c != NO_UNIT_CODE])
     return {
         # The store this set was generated with (#678). A consumer checks
@@ -296,6 +405,18 @@ def build_index(
                 "what country-level aggregation needs. land if you want all "
                 f"land and can tolerate {no_country} cells with no country."
             ),
+            "one_country": (
+                "the land cells of one country: filter region_land_gaul.csv "
+                "on gaul0_code, with the code from gaul0_countries.csv. The "
+                "code in that file is the grid's own gaul0_code for the cell. "
+                "Only land cells are listed; cells of a country's code at "
+                "sea are in the grid's gaul0_code feature only."
+            ),
+            "one_macro_region": (
+                "filter region_land_gaul.csv on the gaul0_codes that "
+                "macro_regions.csv lists for that region. A country it lists "
+                "with an empty code has no cells."
+            ),
             "africa_me_legacy_and_africa_me_gaul": (
                 f"Africa and the Middle East, {legacy:,} and {legacy_gaul:,} "
                 "cells. The same distinction: _gaul excludes cells with no "
@@ -306,11 +427,6 @@ def build_index(
             "global": (
                 f"every cell, priogrid_id 1 to {N_CELLS} inclusive. Not "
                 "served because it is a range."
-            ),
-            "country": (
-                "the cells of one country: filter the grid's gaul0_code "
-                "feature by the code in gaul0_countries.csv. Not served "
-                "because the grid already carries it."
             ),
         },
         "country_coding": {
@@ -401,7 +517,10 @@ def build_index(
             },
             **{
                 f"region_{region}.csv": {
-                    "columns": ["priogrid_id"],
+                    "columns": (
+                        ["priogrid_id", "gaul0_code"]
+                        if region in REGIONS_WITH_COUNTRY else ["priogrid_id"]
+                    ),
                     "rows": written[f"region_{region}.csv"],
                     "describes": f"the cells of region '{region}'",
                 }
@@ -486,20 +605,23 @@ def main() -> int:
             print(f"  {filename:<24} {len(table):>6} rows  "
                   f"{path.stat().st_size:>8} bytes")
 
-        written.update(write_region_files(staging, args.definitions_dir))
+        code_of = country_codes_from_store(args.store)
+        written.update(write_region_files(staging, args.definitions_dir, code_of))
         written["macro_regions.csv"] = write_macro_regions(
             staging, tables["gaul0_countries.csv"], args.definitions_dir,
         )
 
+        countries = tables["gaul0_countries.csv"]
         land_gaul = set(read_region(args.definitions_dir, "land_gaul"))
-        everything = set(range(1, N_CELLS + 1))
-        index = build_index(
-            written, from_store,
-            cells_per_country(args.gaul_dir, land_gaul),
-            cells_per_country(args.gaul_dir, everything),
-        )
+        cells_of = cells_per_country(code_of, land_gaul)
+        check_codes_are_named(cells_of, countries)
+        # Units in the country table, not counting the -1 "no unit" row.
+        n_units = int((countries["gaul0_code"] != NO_UNIT_CODE).sum())
+        index = build_index(written, from_store, cells_of, n_units)
         (staging / "index.json").write_text(json.dumps(index, indent=2) + "\n")
-    except ValueError as exc:
+    except (ValueError, KeyError, OSError) as exc:
+        # Nothing was published; the staging directory goes too.
+        shutil.rmtree(staging, ignore_errors=True)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

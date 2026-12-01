@@ -10,6 +10,7 @@ import json
 import shutil
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from reference_support import (
     DEFINITIONS,
@@ -44,9 +45,9 @@ class TestTheDefinitionsLiveOutsideThePackage:
         assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
         for name in REGION_FILES:
             region = name.removesuffix("_pgids.json")
-            served = (tmp_path / "out" / f"region_{region}.csv").read_text().split()
+            served = pd.read_csv(tmp_path / "out" / f"region_{region}.csv")
             tracked = sorted(json.loads((DEFINITIONS / name).read_text()))
-            assert served == ["priogrid_id", *map(str, tracked)]
+            assert served["priogrid_id"].tolist() == tracked
 
 
 class TestTheIndex:
@@ -84,13 +85,19 @@ class TestTheIndex:
         land_gaul = json.loads((definitions / "land_gaul_pgids.json").read_text())
         legacy_path = definitions / "africa_me_legacy_pgids.json"
         legacy = json.loads(legacy_path.read_text())
-        (definitions / "land_pgids.json").write_text(json.dumps(land[:-7]))
+        # Drop 3 land_gaul cells from both lists, and 4 more land cells
+        # that have no country: land_gaul stays a subset of land.
+        no_country = sorted(set(land) - set(land_gaul))[:4]
+        dropped = set(land_gaul[-3:]) | set(no_country)
+        (definitions / "land_pgids.json").write_text(
+            json.dumps([g for g in land if g not in dropped]))
         (definitions / "land_gaul_pgids.json").write_text(json.dumps(land_gaul[:-3]))
         legacy_path.write_text(json.dumps(legacy[:-2]))
         gaul = tmp_path / "gaul"
         write_gaul(gaul, disputed_cells=9)
         store = tmp_path / "grid.zarr"
-        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
+                    definitions=definitions, disputed_cells=9)
 
         r = run(tmp_path, store, definitions=definitions, gaul=gaul)
         assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
@@ -190,6 +197,153 @@ class TestPublishing:
         assert run(tmp_path, store, out=out).returncode == 0
         assert not (out / ".staging").exists()
         assert len(list(out.iterdir())) == 9
+
+
+class TestTheCountryColumn:
+    """#669: land and land_gaul carry each cell's gaul0_code."""
+
+    @pytest.fixture
+    def out(self, tmp_path: Path) -> Path:
+        store = tmp_path / "grid.zarr"
+        # The first land_gaul cell is country 1 in the GAUL fixture; the
+        # store gives it 2, to show the file's code is read from the store.
+        first = json.loads((DEFINITIONS / "land_gaul_pgids.json").read_text())[0]
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
+                    codes={first: 2})
+        r = run(tmp_path, store)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        return tmp_path / "out"
+
+    def test_both_files_have_exactly_the_two_columns(self, out: Path) -> None:
+        for region, name in (("land", "land_pgids.json"),
+                             ("land_gaul", "land_gaul_pgids.json")):
+            served = pd.read_csv(out / f"region_{region}.csv")
+            assert list(served.columns) == ["priogrid_id", "gaul0_code"]
+            assert len(served) == len(json.loads((DEFINITIONS / name).read_text()))
+
+    def test_the_cells_with_no_country_are_the_land_cells_outside_land_gaul(
+        self, out: Path,
+    ) -> None:
+        land = set(json.loads((DEFINITIONS / "land_pgids.json").read_text()))
+        land_gaul = set(json.loads((DEFINITIONS / "land_gaul_pgids.json").read_text()))
+        served_land = pd.read_csv(out / "region_land.csv")
+        served_land_gaul = pd.read_csv(out / "region_land_gaul.csv")
+        # Computed from the inputs, not typed.
+        assert (served_land["gaul0_code"] == -1).sum() == len(land - land_gaul)
+        assert (served_land_gaul["gaul0_code"] == -1).sum() == 0
+
+    def test_the_code_is_the_stores(self, out: Path) -> None:
+        first = json.loads((DEFINITIONS / "land_gaul_pgids.json").read_text())[0]
+        served = pd.read_csv(out / "region_land_gaul.csv").set_index("priogrid_id")
+        assert served.loc[first, "gaul0_code"] == 2
+
+    def test_the_other_regions_are_unchanged(self, out: Path) -> None:
+        for region in ("africa_me_legacy", "africa_me_gaul"):
+            assert list(pd.read_csv(out / f"region_{region}.csv").columns) == [
+                "priogrid_id",
+            ]
+
+    def test_country_is_no_longer_listed_as_derivable(self, out: Path) -> None:
+        index = json.loads((out / "index.json").read_text())
+        assert "country" not in index["derivable_without_a_file"]
+        assert "one_country" in index["choosing_a_region"]
+
+    @pytest.mark.parametrize("which", ["land_gaul cell without a code",
+                                       "outside cell with a code"])
+    def test_definitions_that_disagree_with_the_store_are_refused(
+        self, tmp_path: Path, which: str,
+    ) -> None:
+        land = json.loads((DEFINITIONS / "land_pgids.json").read_text())
+        land_gaul = json.loads((DEFINITIONS / "land_gaul_pgids.json").read_text())
+        outside = sorted(set(land) - set(land_gaul))[0]
+        cell, code = ((land_gaul[0], -1) if which.startswith("land_gaul")
+                      else (outside, 5))
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
+                    codes={cell: code})
+        r = run(tmp_path, store)
+        assert r.returncode == 1
+        assert "disagree between region_definitions" in r.stderr
+        assert "Traceback" not in r.stderr
+
+
+class TestAStoreThatCannotBeTrustedIsRefused:
+    """Each refusal ends in the script's own message, with nothing published."""
+
+    ATTRS = {"contract_version": "9.9.9", "build_commit": "abc"}
+
+    def _refused(self, tmp_path: Path, store: Path, says: str,
+                 definitions: Path = DEFINITIONS) -> None:
+        r = run(tmp_path, store, definitions=definitions)
+        assert r.returncode == 1, r.stdout
+        assert says in r.stderr, r.stderr
+        assert "Traceback" not in r.stderr
+        out = tmp_path / "out"
+        assert not (out / "index.json").exists()
+        assert not (out / ".staging").exists()
+
+    def test_a_code_that_is_not_a_whole_number(self, tmp_path: Path) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, codes={5: float("nan")})
+        self._refused(tmp_path, store, "not whole numbers")
+
+    def test_a_store_without_the_country_feature(self, tmp_path: Path) -> None:
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS)
+        del zarr.open_group(str(store), mode="r+")["gaul0_code"]
+        zarr.consolidate_metadata(str(store))
+        self._refused(tmp_path, store, "cannot read pgid and gaul0_code")
+
+    def test_an_unlabelled_layout(self, tmp_path: Path) -> None:
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS)
+        del zarr.open_group(str(store), mode="r+")["gaul0_code"].attrs[
+            "_ARRAY_DIMENSIONS"]
+        zarr.consolidate_metadata(str(store))
+        self._refused(tmp_path, store, "lays out")
+
+    def test_a_store_of_another_grid(self, tmp_path: Path) -> None:
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS)
+        group = zarr.open_group(str(store), mode="r+")
+        group["pgid"][:] = group["pgid"][:] + 300000
+        self._refused(tmp_path, store, "not in the store's pgid")
+
+    def test_land_gaul_outside_land(self, tmp_path: Path) -> None:
+        definitions = tmp_path / "definitions"
+        shutil.copytree(DEFINITIONS, definitions)
+        land = json.loads((definitions / "land_pgids.json").read_text())
+        land_gaul = json.loads((definitions / "land_gaul_pgids.json").read_text())
+        (definitions / "land_pgids.json").write_text(
+            json.dumps([g for g in land if g != land_gaul[0]]))
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, definitions=definitions)
+        self._refused(tmp_path, store, "must be a subset of land", definitions)
+
+    def test_a_code_the_country_table_does_not_name(self, tmp_path: Path) -> None:
+        first = json.loads((DEFINITIONS / "land_gaul_pgids.json").read_text())[0]
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, codes={first: 777})
+        self._refused(tmp_path, store, "does not name")
+
+    def test_the_index_counts_the_stores_codes(self, tmp_path: Path) -> None:
+        # The count a consumer reads and the count a filter of the file
+        # gives come from the same codes: give one more cell code 167.
+        land_gaul = json.loads((DEFINITIONS / "land_gaul_pgids.json").read_text())
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, codes={land_gaul[-1]: 167})
+        assert run(tmp_path, store).returncode == 0
+        index = json.loads((tmp_path / "out" / "index.json").read_text())
+        served = pd.read_csv(tmp_path / "out" / "region_land_gaul.csv")
+        n = int((served["gaul0_code"] == 167).sum())
+        assert n == 5
+        assert f"Western Sahara (code 167, {n} cells in land_gaul)" in json.dumps(index)
 
 
 class TestTheMonthlyRun:

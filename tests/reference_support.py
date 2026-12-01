@@ -41,27 +41,37 @@ def generator():
     return mod
 
 
+def fixture_codes(disputed_cells: int = 4) -> dict[int, int]:
+    """The cells the tiny fixtures give a code, and the code.
+
+    On real land_gaul cells: two ordinary countries, Western Sahara (167) on
+    ``disputed_cells`` cells, and one cell for every other named disputed
+    unit except the Kuril Islands. Off land: one cell with no unit, and the
+    Kuril Islands (249), which are in no served region. Both the GAUL tables
+    and the store use this, so they agree as the real ones do.
+    """
+    land_gaul = sorted(json.loads((DEFINITIONS / "land_gaul_pgids.json").read_text()))
+    land = set(json.loads((DEFINITIONS / "land_pgids.json").read_text()))
+    on_land = [1] * 5 + [2] * 5 + [167] * disputed_cells
+    on_land += [c for _, c, _ in generator().DISPUTED_UNITS if c not in (167, 249)]
+    off_land = [g for g in range(1, 259201) if g not in land][:2]
+    codes = dict(zip(land_gaul, on_land, strict=False))
+    codes.update({off_land[0]: NO_UNIT, off_land[1]: 249})
+    return codes
+
+
 def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
                rename: dict[int, str] | None = None) -> None:
-    """A tiny GAUL table set on real land_gaul cells.
+    """A tiny GAUL table set over ``fixture_codes``.
 
-    Two ordinary countries, one cell with no unit, Western Sahara (167) on
-    ``disputed_cells`` cells, one cell for every other named disputed unit,
-    and the Kuril Islands (249) on a cell outside every served region.
     ``rename`` gives a code a different name, to test the name check.
     """
     gaul_dir.mkdir(parents=True, exist_ok=True)
-    land_gaul = sorted(json.loads((DEFINITIONS / "land_gaul_pgids.json").read_text()))
-    land = set(json.loads((DEFINITIONS / "land_pgids.json").read_text()))
+    codes = fixture_codes(disputed_cells)
     names = {1: "Alpha", 2: "Beta", NO_UNIT: ""}
     names.update({code: name for name, code, _ in generator().DISPUTED_UNITS})
     names.update(rename or {})
-    code0 = [1] * 5 + [2] * 5 + [NO_UNIT] + [167] * disputed_cells
-    code0 += [c for _, c, _ in generator().DISPUTED_UNITS if c not in (167, 249)]
-    gids = land_gaul[:len(code0)]
-    # The Kuril Islands on a cell that is in no served region at all.
-    gids.append(next(g for g in range(1, 259201) if g not in land))
-    code0.append(249)
+    gids, code0 = list(codes), list(codes.values())
     tables = {
         "gaul0_code": code0,
         "gaul0_name": [names[c] for c in code0],
@@ -80,11 +90,40 @@ def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
 NO_UNIT = -1
 
 
-def write_store(store: Path, attrs: dict) -> None:
-    store.mkdir(parents=True, exist_ok=True)
-    (store / ".zmetadata").write_text(json.dumps(
-        {"metadata": {".zattrs": attrs}, "zarr_consolidated_format": 1},
-    ))
+def write_store(
+    store: Path,
+    attrs: dict,
+    definitions: Path = DEFINITIONS,
+    codes: dict[int, int] | None = None,
+    disputed_cells: int = 4,
+) -> None:
+    """A small zarr store with the two arrays the generator reads.
+
+    ``pgid`` over the full grid, and a one-step ``gaul0_code`` consistent
+    with ``definitions``: code 1 on every land_gaul cell, -1 elsewhere, then
+    the fixture codes the tiny GAUL tables use (``fixture_codes``), then
+    ``codes``. Laid out and labelled as the export writes them.
+    """
+    import numpy as np
+    import zarr
+
+    land_gaul = json.loads((definitions / "land_gaul_pgids.json").read_text())
+    pgid = np.arange(1, 360 * 720 + 1, dtype=np.int32).reshape(360, 720)
+    code = np.full(360 * 720, -1, dtype=np.float32)
+    code[np.asarray(land_gaul) - 1] = 1
+    in_land_gaul = set(land_gaul)
+    for cell, value in fixture_codes(disputed_cells).items():
+        # Only where it keeps land_gaul exactly the land cells with a code.
+        if (cell in in_land_gaul) == (value != NO_UNIT):
+            code[cell - 1] = value
+    for cell, value in (codes or {}).items():
+        code[cell - 1] = value
+    group = zarr.open_group(str(store), mode="w")
+    group.array("pgid", pgid).attrs["_ARRAY_DIMENSIONS"] = ["lat", "lon"]
+    group.array("gaul0_code", code.reshape(1, 360, 720)).attrs[
+        "_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
+    group.attrs.update(attrs)
+    zarr.consolidate_metadata(str(store))
 
 
 def run(tmp: Path, store: Path, definitions: Path = DEFINITIONS,
