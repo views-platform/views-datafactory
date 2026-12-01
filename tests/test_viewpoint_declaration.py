@@ -103,6 +103,11 @@ def _ucdp_event(
         "high": 15,
         "type_of_violence": 1,
         "where_prec": 1,
+        # Read by activity-weighted temporal distribution, which one
+        # registered profile uses.
+        "conflict_new_id": 1,
+        "dyad_new_id": 1,
+        "side_b_new_id": 1,
         "_source_type": source_type,
         "_source_version": source_version,
         "_ingested_at": "2026-03-21T10:00:00Z",
@@ -131,49 +136,93 @@ def _ucdp_config(tmp_path: Path, events: list[dict], **overrides) -> ViewpointCo
 
 class TestUcdpViewpointDeclares:
 
-    def test_the_choices_declared_are_the_ones_the_build_ran_with(
-        self, tmp_path: Path,
-    ) -> None:
-        # Every declared field is set away from its default, so a builder
-        # that declared the class defaults, or literals, would fail here.
-        from dataclasses import fields
+    #: Two configurations that differ in every declared setting. A builder
+    #: that declared a default or any fixed value instead of the setting it
+    #: ran with matches at most one of them, so it fails here.
+    _CHOICES = (
+        {
+            "version": "first",
+            "survivorship_strategy": "dot9_wins",
+            "distribution_strategy": "ceil_split",
+            "source_distribution_map": {"annual": "date_end_only"},
+            "filter_stale_versions": False,
+            "min_priogrid_gid": 1,
+            "max_type_of_violence": 3,
+            "exclude_where_prec": (4, 6),
+            "seed": 7,
+        },
+        {
+            "version": "second",
+            "survivorship_strategy": "annual_wins",
+            "distribution_strategy": "even_split",
+            "source_distribution_map": None,
+            "filter_stale_versions": True,
+            "min_priogrid_gid": 5,
+            "max_type_of_violence": 2,
+            "exclude_where_prec": (),
+            "seed": 11,
+        },
+    )
 
+    def test_the_two_choice_sets_differ_in_every_setting(self) -> None:
+        first, second = self._CHOICES
+        assert first.keys() == second.keys()
+        assert all(first[k] != second[k] for k in first)
+
+    @pytest.mark.parametrize("choices", _CHOICES, ids=["first", "second"])
+    def test_the_choices_declared_are_the_ones_the_build_ran_with(
+        self, tmp_path: Path, choices: dict,
+    ) -> None:
         config = _ucdp_config(
-            tmp_path, [_ucdp_event(1, "annual", "26.1")],
-            version="not_the_default",
-            survivorship_strategy="dot9_wins",
-            distribution_strategy="ceil_split",
-            source_distribution_map={"annual": "date_end_only"},
-            filter_stale_versions=False,
-            min_priogrid_gid=1,
-            max_type_of_violence=3,
-            exclude_where_prec=(4, 6),
-            seed=7,
+            tmp_path, [_ucdp_event(1, "annual", "26.1")], **choices,
         )
-        defaults = {f.name: f.default for f in fields(ViewpointConfig)}
         build_ucdp_v1(config)
         declared = _declared(config.output_path)
 
         expected = {
-            "profile": "not_the_default",
-            "survivorship_strategy": "dot9_wins",
-            "distribution_strategy": "ceil_split",
-            "source_distribution_map": {"annual": "date_end_only"},
+            **{k: v for k, v in choices.items() if k != "version"},
+            "profile": choices["version"],
+            "exclude_where_prec": list(choices["exclude_where_prec"]),
             "spatial_distribution_strategy": config.spatial_distribution_strategy,
-            "filter_stale_versions": False,
-            "min_priogrid_gid": 1,
-            "max_type_of_violence": 3,
-            "exclude_where_prec": [4, 6],
-            "seed": 7,
         }
         for key, value in expected.items():
             assert declared[key] == value, key
-        # And the test is worth something: each value differs from the
-        # default the builder could have declared by mistake.
-        for key in ("survivorship_strategy", "distribution_strategy",
-                    "filter_stale_versions", "min_priogrid_gid",
-                    "max_type_of_violence", "seed"):
-            assert getattr(config, key) != defaults.get(key), key
+
+    @pytest.mark.parametrize(
+        "name", sorted(__import__(
+            "datafactory_viewpoint.profiles", fromlist=["PROFILES"],
+        ).PROFILES),
+    )
+    def test_each_registered_profile_declares_its_own_choices(
+        self, tmp_path: Path, name: str,
+    ) -> None:
+        # #671: what is published equals what the profile registered.
+        # Spatial distribution is overridden (no crosswalk in this fixture)
+        # and checked against the override, not the profile.
+        from datafactory_viewpoint.profiles import PROFILES, load_profile
+
+        events = [_ucdp_event(1, "annual", "26.1")]
+        base = _ucdp_config(tmp_path, events)
+        config = load_profile(
+            name, base.consolidated_path,
+            output_path=base.output_path, ledger_path=base.ledger_path,
+            spatial_distribution_strategy="passthrough",
+        )
+        build_ucdp_v1(config)
+        declared = _declared(config.output_path)
+
+        # Every setting the profile registers, whatever it is called. One a
+        # declaration does not carry fails here, so a setting added to a
+        # profile cannot go unpublished.
+        for key, value in PROFILES[name].items():
+            if key == "version":
+                assert declared["profile"] == value
+            elif key == "spatial_distribution_strategy":
+                assert declared[key] == "passthrough"  # overridden above
+            elif isinstance(value, tuple):
+                assert declared[key] == list(value), key
+            else:
+                assert declared[key] == value, key
 
     def test_a_superseded_annual_release_is_not_declared(
         self, tmp_path: Path,

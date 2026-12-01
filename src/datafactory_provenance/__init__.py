@@ -5,6 +5,7 @@ No outbound imports to other datafactory_* packages.
 """
 
 from datafactory_provenance.constants import (
+    CONTRACT_VERSION,
     VIEWPOINT_DECLARATION_KEY,
     VIEWS_EPOCH_YEAR,
 )
@@ -58,6 +59,7 @@ __all__ = [
     "SOURCE_SLO",
     "SkipVerdict",
     "SourceEntry",
+    "CONTRACT_VERSION",
     "VIEWPOINT_DECLARATION_KEY",
     "VIEWS_EPOCH_YEAR",
     "append_ledger_entry",

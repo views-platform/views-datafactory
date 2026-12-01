@@ -39,6 +39,7 @@ from pathlib import Path
 import zarr
 
 from datafactory_provenance.build_identity import resolve_build_identity
+from datafactory_provenance.constants import CONTRACT_VERSION, VIEWS_EPOCH_YEAR
 
 # ── What this export publishes ─────────────────────────────────────────
 #
@@ -75,6 +76,10 @@ REQUIRED_ATTRS: frozenset[str] = frozenset({
     "build_identity_source",
     "build_identity_resolved_at",
     "build_identity_detail",
+    # How to read the store (ADR-054 §2): the layout version, and the year
+    # VIEWS month ids count from. Neither depends on any input.
+    "contract_version",
+    "month_id_epoch",
 })
 
 #: Written only when the thing they describe exists: coverage bounds and
@@ -88,6 +93,26 @@ CONDITIONAL_ATTRS: frozenset[str] = frozenset({
     "feature_agg_types",
     "last_valid_month_id",
     "last_valid_date",
+    # What shaped the numbers (ADR-054 §2): each viewpoint's declared
+    # choices and the upstream data it drew on, carried from the viewpoint
+    # through compilation and assembly (#676). Written when assembly
+    # carried a declaration — a raw export has none.
+    "ucdp_viewpoint",
+    "acled_viewpoint",
+})
+
+#: Sources built by a viewpoint, whose declaration the store must publish
+#: whenever their data is in it (ADR-054 §2, #676).
+VIEWPOINT_SOURCES: tuple[str, ...] = ("ucdp", "acled")
+
+#: The per-source coverage dictionaries. In these a null entry would read as
+#: "no coverage", so one is refused rather than published (#476). The
+#: viewpoint dictionaries are different: a null there is a declared value —
+#: no seed, no event filter — and is published as such.
+COVERAGE_ATTRS: frozenset[str] = frozenset({
+    "first_valid_month_ids",
+    "last_valid_month_ids",
+    "source_features",
 })
 
 #: Sources whose coverage bounds and feature lists assembly records, and
@@ -125,7 +150,11 @@ def check_published_attrs(attrs: dict) -> None:
         k for k in CONDITIONAL_ATTRS
         if k in attrs and (
             attrs[k] is None
-            or (isinstance(attrs[k], dict) and None in attrs[k].values())
+            or (
+                k in COVERAGE_ATTRS
+                and isinstance(attrs[k], dict)
+                and None in attrs[k].values()
+            )
         )
     )
     problems = []
@@ -146,6 +175,116 @@ def check_published_attrs(attrs: dict) -> None:
         raise ValueError(
             "export refused (ADR-054 §2): " + "; ".join(problems)
         )
+
+
+def attrs_known_before_the_grid(
+    input_dir: Path, feature_names: list[str], n_features: int,
+) -> dict:
+    """Every published attribute whose value does not depend on the grid.
+
+    Constants, the feature list and its aggregation types, and what
+    assembly provenance contributes. The export writes these, and the skip
+    compares a published store against them, so both come from here: a
+    value added or changed in one place cannot be missed by the other.
+
+    Not included, because they are not known before the grid is read or
+    describe the run rather than the data: ``source_digest`` (compared by
+    the digest skip itself), ``export_timestamp``, the build identity, and
+    the last month holding UCDP data.
+
+    Raises:
+        ValueError: Assembly provenance is refused by
+            ``_attrs_from_provenance``.
+    """
+    from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
+
+    attrs: dict = {
+        "title": "VIEWS Conflict Data Factory — Assembled Grid",
+        "crs": "EPSG:4326",
+        "resolution_degrees": DEFAULT_GRID_CONFIG.resolution,
+        "source": "views-datafactory",
+        "n_features": n_features,
+        "feature_order": feature_names,
+        "contract_version": CONTRACT_VERSION,
+        "month_id_epoch": VIEWS_EPOCH_YEAR,
+    }
+    provenance_path = input_dir / "provenance.json"
+    if provenance_path.exists():
+        attrs.update(_attrs_from_provenance(json.loads(provenance_path.read_text())))
+    agg_path = input_dir / "feature_agg_types.json"
+    if agg_path.exists():
+        agg_list = json.loads(agg_path.read_text())
+        if len(agg_list) == n_features:
+            attrs["feature_agg_types"] = agg_list
+        else:
+            print(
+                f"WARNING: feature_agg_types.json has "
+                f"{len(agg_list)} entries, grid has {n_features} "
+                f"features — not embedding (stale sidecar)"
+            )
+    return attrs
+
+
+#: Published attributes the staleness check does not compare by value:
+#: they describe the run that wrote the store, or come from scanning the
+#: grid, whose digest the skip has already found unchanged.
+NOT_COMPARED_BY_VALUE: frozenset[str] = frozenset({
+    "source_digest",
+    "export_timestamp",
+    "build_tag",
+    "build_commit",
+    "build_tree_dirty",
+    "build_package_version",
+    "build_identity_source",
+    "build_identity_resolved_at",
+    "build_identity_detail",
+    "last_valid_month_id",
+    "last_valid_date",
+})
+
+
+def why_store_metadata_is_stale(input_dir: Path, store: Path) -> str | None:
+    """Why an existing store's metadata is out of date, or ``None`` if it is not.
+
+    The export's skip compares the grid's digest, and the grid is not all a
+    store publishes. A release that adds, removes or changes a field, or a
+    viewpoint whose declaration changed over an identical grid, leaves the
+    digest unchanged and the published metadata stale — and a skip would
+    keep it (C-377).
+
+    Compared against ``.zmetadata``, the copy readers open: every required
+    name must be present, and every published name other than those in
+    ``NOT_COMPARED_BY_VALUE`` must be one this release would write, with the
+    value it would write. A field a later release drops or renames is
+    therefore a difference too. Build identity is not compared by value: a
+    store skipped by a newer release was still written by the older one,
+    and says so truthfully.
+    """
+    zmetadata = store / ".zmetadata"
+    try:
+        published = json.loads(zmetadata.read_text())["metadata"][".zattrs"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "the store's combined metadata is missing or cannot be read"
+
+    missing = sorted(REQUIRED_ATTRS - set(published))
+    if missing:
+        return f"the store lacks required attribute(s) {missing}"
+
+    try:
+        import numpy as np
+
+        feature_names = json.loads((input_dir / "feature_names.json").read_text())
+        n_features = int(np.load(input_dir / "grid.npy", mmap_mode="r").shape[-1])
+        expected = attrs_known_before_the_grid(input_dir, feature_names, n_features)
+    except (OSError, ValueError):
+        # Unreadable or refused inputs are the full export's to report.
+        return "the assembled inputs could not be read for comparison"
+
+    compared = (set(expected) | set(published)) - NOT_COMPARED_BY_VALUE
+    differ = sorted(k for k in compared if published.get(k) != expected.get(k))
+    if differ:
+        return f"published attribute(s) {differ} differ from what would be written"
+    return None
 
 
 def _attrs_from_provenance(prov: dict) -> dict:
@@ -176,6 +315,20 @@ def _attrs_from_provenance(prov: dict) -> dict:
     "not recorded" and "no coverage" are different claims, and a null
     reads as the second.
     """
+    # A source a viewpoint builds must say what shaped it before its numbers
+    # are published (ADR-054 §2). Assembly carries the declaration (#676);
+    # if it carried none, the store would publish the numbers without it,
+    # which is the blank this refuses.
+    sources = prov.get("sources", {})
+    for source in VIEWPOINT_SOURCES:
+        if sources.get(f"{source}_digest") and not sources.get(f"{source}_viewpoint"):
+            raise ValueError(
+                f"assembly provenance has {source.upper()} data but no "
+                f"{source}_viewpoint declaration, so the store could not say "
+                f"what shaped its {source.upper()} numbers. Rebuild the "
+                f"{source.upper()} viewpoint, recompile and reassemble."
+            )
+
     first_valid: dict = {}
     last_valid: dict = {}
     src_feats: dict = {}
@@ -215,6 +368,16 @@ def _attrs_from_provenance(prov: dict) -> dict:
         attrs["last_valid_month_ids"] = last_valid
     if src_feats:
         attrs["source_features"] = src_feats
+
+    # What each viewpoint declared about itself, published without the
+    # profile name: a profile is registered in code and means whatever that
+    # code says on the day, so the values are published instead (ADR-054 §2).
+    for source in VIEWPOINT_SOURCES:
+        declaration = sources.get(f"{source}_viewpoint")
+        if declaration:
+            attrs[f"{source}_viewpoint"] = {
+                k: v for k, v in declaration.items() if k != "profile"
+            }
     return attrs
 
 
@@ -299,7 +462,13 @@ def main() -> int:
         )
 
         verdict = check_export_skip(provenance_path, output)
-        if verdict.should_skip:
+        stale_metadata = (
+            why_store_metadata_is_stale(args.input, output)
+            if verdict.should_skip else None
+        )
+        if verdict.should_skip and stale_metadata is not None:
+            print(f"Grid unchanged, but {stale_metadata} — re-exporting")
+        elif verdict.should_skip:
             print(f"SKIP: {verdict.reason}")
             sentinel = args.input / ".exports_required"
             if sentinel.exists():
@@ -427,19 +596,13 @@ def main() -> int:
         else:
             print("  provenance.json not found — skipping gate")
 
-        # Provenance metadata
-        attrs = {
-            "title": (
-                "VIEWS Conflict Data Factory "
-                "— Assembled Grid"
-            ),
-            "crs": "EPSG:4326",
-            "resolution_degrees": res,
-            "source": "views-datafactory",
-            "n_features": n_f,
-            "feature_order": feature_names,
-            "source_digest": grid_digest,
-        }
+        # Everything known before the grid is read: constants, the feature
+        # list and its aggregation types, and what assembly provenance
+        # contributes (coverage bounds at both edges, C-300 and #476; the
+        # viewpoint declarations, #671). The skip compares against the same
+        # function, so the two cannot drift.
+        attrs = attrs_known_before_the_grid(args.input, feature_names, n_f)
+        attrs["source_digest"] = grid_digest
 
         # Build identity (#620, #632): which release produced this
         # store. Without it a consumer can say when they read the
@@ -455,25 +618,6 @@ def main() -> int:
         attrs["export_timestamp"] = (
             datetime.now(tz=UTC).isoformat()
         )
-
-        # Source metadata (C-300): mirror the npy sidecars into zarr
-        # attrs so remote consumers get coverage bounds at BOTH edges
-        # and type-aware aggregation. Keys match provenance.json.
-        # The trailing edge was computed and dropped here until #476.
-        if provenance_path.exists():
-            prov = json.loads(provenance_path.read_text())
-            attrs.update(_attrs_from_provenance(prov))
-        agg_path = grid_path.parent / "feature_agg_types.json"
-        if agg_path.exists():
-            agg_list = json.loads(agg_path.read_text())
-            if len(agg_list) == n_f:
-                attrs["feature_agg_types"] = agg_list
-            else:
-                print(
-                    f"WARNING: feature_agg_types.json has "
-                    f"{len(agg_list)} entries, grid has {n_f} "
-                    f"features — not embedding (stale sidecar)"
-                )
 
         # Data boundary: last month with real UCDP observations.
         # The grid is pre-allocated through --end-year (ADR-003) but

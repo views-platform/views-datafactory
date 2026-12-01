@@ -403,6 +403,43 @@ class TestZarrExport:
         finally:
             ds.close()
 
+    def test_the_layout_version_and_month_epoch_are_published(
+        self, pipeline: dict,
+    ) -> None:
+        # #671. A reader with nothing installed learns from the store which
+        # layout it holds and where month ids count from.
+        from datafactory_provenance.constants import (
+            CONTRACT_VERSION,
+            VIEWS_EPOCH_YEAR,
+        )
+        from datafactory_query import output_format
+
+        attrs = self._consolidated(pipeline)[".zattrs"]
+        assert attrs["contract_version"] == CONTRACT_VERSION
+        assert attrs["month_id_epoch"] == VIEWS_EPOCH_YEAR
+        # The reader package keeps its own copy and may not import the
+        # program's; the two, and the language-neutral contract file, stay
+        # equal until that package is deleted (ADR-054 §5).
+        contract = json.loads(
+            (Path(__file__).parent / "fixtures" / "feature_frame_contract"
+             / "contract.json").read_text(),
+        )
+        assert output_format.CONTRACT_VERSION == CONTRACT_VERSION
+        assert contract["contract_version"] == CONTRACT_VERSION
+
+    def test_what_the_viewpoints_declared_is_published_without_the_profile(
+        self, pipeline: dict,
+    ) -> None:
+        # #671. The choices and upstream versions behind the numbers, as the
+        # viewpoints declared them and assembly carried them — values, not
+        # the profile name (ADR-054 §2).
+        attrs = self._consolidated(pipeline)[".zattrs"]
+        for source, planted in (("ucdp", _mod.UCDP_VIEWPOINT),
+                                ("acled", _mod.ACLED_VIEWPOINT)):
+            expected = {k: v for k, v in planted.items() if k != "profile"}
+            assert attrs[f"{source}_viewpoint"] == expected
+            assert "profile" not in attrs[f"{source}_viewpoint"]
+
     def test_last_valid_month_id_is_the_last_month_holding_ucdp_data(
         self, pipeline: dict,
     ) -> None:

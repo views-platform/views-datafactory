@@ -495,6 +495,48 @@ class TestPublishedAttributesAreDeclared:
         with pytest.raises(ValueError, match=key):
             self._export().check_published_attrs(attrs)
 
+    @pytest.mark.parametrize("key", ["ucdp_viewpoint", "acled_viewpoint"])
+    def test_a_null_inside_a_viewpoint_declaration_is_a_value(
+        self, key: str,
+    ) -> None:
+        # "No seed", "no event filter": declared settings, published as such.
+        # The nested-null refusal is for the coverage dictionaries only.
+        attrs = self._required() | {key: {"seed": None, "event_type_filter": None}}
+        self._export().check_published_attrs(attrs)
+
+    def test_a_viewpoint_declaration_written_as_null_is_refused(self) -> None:
+        attrs = self._required() | {"ucdp_viewpoint": None}
+        with pytest.raises(ValueError, match="ucdp_viewpoint"):
+            self._export().check_published_attrs(attrs)
+
+    @pytest.mark.parametrize("source", ["ucdp", "acled"])
+    def test_a_viewpoint_source_without_a_declaration_is_refused(
+        self, source: str,
+    ) -> None:
+        # #671: its numbers would be published without saying what shaped
+        # them. Refused before any array is read.
+        for declared in (None, {}):
+            prov = {"sources": {f"{source}_digest": "abc",
+                                f"{source}_viewpoint": declared}}
+            with pytest.raises(ValueError, match=f"{source}_viewpoint"):
+                self._export()._attrs_from_provenance(prov)
+        prov = {"sources": {f"{source}_digest": "abc"}}
+        with pytest.raises(ValueError, match=f"{source}_viewpoint"):
+            self._export()._attrs_from_provenance(prov)
+
+    def test_a_source_that_was_not_assembled_needs_no_declaration(self) -> None:
+        prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
+                            "acled_digest": None, "acled_viewpoint": None}}
+        attrs = self._export()._attrs_from_provenance(prov)
+        assert attrs["ucdp_viewpoint"] == {"seed": 1}
+        assert "acled_viewpoint" not in attrs
+
+    def test_the_profile_name_is_not_published(self) -> None:
+        prov = {"sources": {"ucdp_digest": "abc",
+                            "ucdp_viewpoint": {"profile": "p", "seed": 1}}}
+        attrs = self._export()._attrs_from_provenance(prov)
+        assert attrs["ucdp_viewpoint"] == {"seed": 1}
+
     def test_a_required_attribute_may_be_null(self) -> None:
         # build_tag is null on any checkout that is not exactly a tag.
         attrs = self._required() | {"build_tag": None}

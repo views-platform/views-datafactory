@@ -17,6 +17,15 @@ entry could.
 
 ---
 
+## 2026-12-03 — C-377 resolved: the export's skip sees what the store says about itself
+
+**Resolved:** C-377 (Tier 3).
+**Source:** story 4 of epic #673 (#671, PR #690); `/code-review high` and an independent guard audit on that PR.
+
+When the digests say "skip", the export now compares the store's combined metadata with what the running release would write. It re-exports on a missing required name, a damaged metadata file, a published name the release would not write, or a differing value known before the grid is read. One function builds those values for both the export and the check. Assembly's half was closed by #676 the same day.
+
+**Skipped, and why.** The review's other findings on PR #690 were defects in the new code and were fixed there. One was declined, not registered: rewriting only the attributes of a stale store, instead of re-exporting it. It would save about five hours once per field-changing release, at the cost of a second write path for the published store; the monthly run already re-exports in full whenever the grid changes, which is most months.
+
 ## 2026-12-03 — C-378: activity weights count an event once per surviving row
 
 **Added:** C-378 (Tier 2).
