@@ -447,7 +447,10 @@ class TestZarrExport:
         """The reference set generated from this run's store.
 
         Region definitions are made to fit the synthetic grid: land_gaul is
-        the cells the grid gives a country, land adds three it does not.
+        the cells the grid gives a country, land adds three it does not. One
+        coded cell with events is left out of both, as a sea cell that
+        carries a country's code: the country-month table must not count it
+        (ADR-055).
         """
         import shutil
 
@@ -459,7 +462,14 @@ class TestZarrExport:
         with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
             code = ds["gaul0_code"].isel(time=0).values.ravel()
             pgid = ds["pgid"].values.ravel()
-        coded = sorted(int(g) for g in pgid[code != -1])
+            extensive = [f for f, t in zip(ds.attrs["feature_order"],
+                                           ds.attrs["feature_agg_types"], strict=True)
+                         if t == "extensive"]
+            activity = sum(ds[f].sum("time").values.ravel() for f in extensive)
+        active = sorted(int(g) for g in pgid[(code != -1) & (activity > 0)])
+        assert len(active) >= 2, active
+        sea = active[0]
+        coded = sorted(int(g) for g in pgid[code != -1] if g != sea)
         uncoded = sorted(int(g) for g in pgid[code == -1])[:3]
         definitions = tmp / "definitions"
         shutil.copytree(DEFINITIONS, definitions)
@@ -502,6 +512,104 @@ class TestZarrExport:
             for cell, code in zip(served["priogrid_id"], served["gaul0_code"],
                                   strict=True):
                 assert code == grid[cell], (region, cell)
+
+    @staticmethod
+    def _served_country_month(reference: Path):
+        import pandas as pd
+
+        return pd.read_csv(reference / "country_month.csv").set_index(
+            ["month_id", "country_id"])
+
+    def test_the_served_country_month_table_is_what_the_reader_returns(
+        self, pipeline: dict, reference: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # #679, ADR-055: a land or land_gaul country-month request through
+        # the installed reader equals the served table. The reader is given
+        # the fixture's region cells, since the synthetic grid's countries
+        # are not the real ones; everything else is its own path. (A global
+        # request also counts coded cells outside land_gaul, so on the real
+        # grid it is higher, for some countries by most of the total; #699.)
+        import numpy as np
+        import pandas as pd
+
+        from datafactory_query import regions
+        from datafactory_query.dataset import load_dataset
+
+        cells = {
+            r: set(json.loads((reference.parent / "definitions" / f"{r}_pgids.json")
+                              .read_text()))
+            for r in ("land", "land_gaul")
+        }
+        monkeypatch.setattr(regions, "_load_land_pgids", lambda: cells["land"])
+        monkeypatch.setattr(regions, "_load_land_gaul_pgids",
+                            lambda: cells["land_gaul"])
+        attrs = self._consolidated(pipeline)[".zattrs"]
+        extensive = [f for f, t in zip(attrs["feature_order"],
+                                       attrs["feature_agg_types"], strict=True)
+                     if t == "extensive"]
+        served = self._served_country_month(reference)
+        assert list(served.columns) == extensive
+        assert len(served) > 0
+        for region in ("land", "land_gaul"):
+            read = load_dataset(
+                region=region, output_format="country_month",
+                features=[*extensive, "gaul0_code"],
+                data_dir=str(self._store(pipeline)),
+            )
+            pd.testing.assert_frame_equal(
+                served.astype(np.float32), read, check_dtype=False,
+            )
+
+    def test_reading_several_months_at_a_time_gives_the_same_table(
+        self, pipeline: dict, reference: Path, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The synthetic grid has 12 months, one read; read 5 at a time so a
+        # second and a partial read are exercised, and every month is kept.
+        import pandas as pd
+        from reference_support import generator
+
+        mod = generator()
+        monkeypatch.setattr(mod, "MONTHS_PER_READ", 5)
+        land_gaul = set(json.loads(
+            (reference.parent / "definitions" / "land_gaul_pgids.json").read_text()))
+        mod.write_country_month(tmp_path, self._store(pipeline), land_gaul)
+        pd.testing.assert_frame_equal(
+            self._served_country_month(tmp_path), self._served_country_month(reference))
+
+    def test_the_served_country_month_table_is_on_the_grids_month_scale(
+        self, pipeline: dict, reference: Path,
+    ) -> None:
+        # #679: the table's months are the store's month_id coordinate,
+        # not year * 12 + month (the dataframe.parquet error, #680).
+        import xarray as xr
+
+        with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
+            month_ids = sorted(int(m) for m in ds["month_id"].values)
+        served = self._served_country_month(reference)
+        assert sorted(served.index.get_level_values("month_id").unique()) == month_ids
+
+    def test_the_served_country_month_table_conserves_the_grid(
+        self, pipeline: dict, reference: Path,
+    ) -> None:
+        # #679: for each month, each extensive feature summed over the
+        # table's countries equals the grid summed over the land_gaul
+        # cells, read here through xarray, not the aggregation function.
+        import numpy as np
+        import xarray as xr
+
+        land_gaul = json.loads(
+            (reference.parent / "definitions" / "land_gaul_pgids.json").read_text())
+        served = self._served_country_month(reference)
+        with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
+            cells = np.isin(ds["pgid"].values, land_gaul)
+            for feature in served.columns:
+                grid = ds[feature].values[:, cells]
+                by_month = served[feature].groupby(level="month_id").sum()
+                assert np.allclose(by_month.values, np.nansum(grid, axis=1),
+                                   rtol=1e-6), feature
+        # Not vacuous: the synthetic events fall on land_gaul cells.
+        assert served.to_numpy().sum() > 0
 
     def test_each_time_step_carries_its_views_month_id(
         self, pipeline: dict,

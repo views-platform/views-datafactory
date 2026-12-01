@@ -5,6 +5,10 @@
 **Deciders:** Simon Polichinel von der Maase
 **Applies:** ADR-048 (Declared Feature Aggregation Types), ADR-054 (Program, Not Library)
 
+> **Amended 2026-12-01** — see the *Amendment* section at the end. The "under 1%" figures below
+> are shares of the world total, not of each country's total; per country the gap can be large,
+> and 53 country codes have no cell in the table. The decision stands, as an open question (#699).
+
 ---
 
 ## Context
@@ -58,7 +62,8 @@ So one served table cannot equal all three of today's answers. A definition has 
   country and sums the store gets the same number as the table. One definition, served twice,
   instead of two that disagree.
 - What it leaves out is small. The cells it drops are coastal cells that are mostly sea; they hold
-  under 1% of every country total measured above.
+  under 1% of every country total measured above. — **Corrected by the Amendment of 2026-12-01
+  below:** under 1% of the world total; per country it can be most of the total.
 
 ---
 
@@ -90,7 +95,8 @@ So one served table cannot equal all three of today's answers. A definition has 
 - The one configuration that requests `global` country-month data will see its country totals
   fall by up to the shares above (largest for ACLED riots, about 0.9% in the most recent year)
   once it reads the served table instead of calling our reader. Its owner must be told before it
-  moves.
+  moves. — **Corrected by the Amendment of 2026-12-01 below:** those are world shares; for single
+  countries the fall can be most of the total, and 53 country codes disappear.
 - Coastal events that the grid places in a sea cell do not appear in any country's total in the
   served table. They remain in the cell-level store.
 
@@ -127,3 +133,39 @@ So one served table cannot equal all three of today's answers. A definition has 
 - #669 — region files carry the country code.
 - #673 — epic: ADR-054, part 1.
 - ADR-054 — Amendment 2026-12-01, "readers live at the edge".
+
+---
+
+## Amendment 2026-12-01: the gap per country, and the choice held open
+
+**Why.** The shares in *Context* were measured over all countries together. Measured per country
+on the served store (2025 data, over HTTP; story #679), the cells outside `land_gaul` are not small
+for every country.
+
+**Measured on 2026-12-01:**
+
+- 53 of the 255 country codes in the grid have no `land_gaul` cell, so they have no row in the
+  table. Most are overseas territories and small islands: Puerto Rico, Réunion, Guadeloupe,
+  Mayotte, French Polynesia, New Caledonia and others. Together they hold about 7.0 million people
+  and 745 ACLED events in 2025, and no UCDP events.
+- For some countries that are in the table, most of a feature lies outside `land_gaul`. The share
+  of 2025 ACLED events outside it was 100% for Greenland, 94% for Martinique, 93% for Viet Nam and
+  93% for French Guiana. For population, 14 countries lose more than 5% and 8 more than 20%.
+- For UCDP the largest share outside `land_gaul` is 3% (the Philippines).
+
+Part of this may come from how the `land` region is built rather than from this decision (#698).
+
+**What changes.**
+
+- The decision stands: the table sums the `land_gaul` cells. It is still the number the `land` and
+  `land_gaul` requests return today.
+- The *Rationale* claim that what the table leaves out is small holds for the world total and for
+  UCDP, not for every country and feature.
+- The second *Negative* consequence is extended: places and events whose cells are not in
+  `land_gaul` are absent from the table, not only coastal sea cells.
+- The served `index.json` states the per-country gap instead of a single percentage.
+- The choice is held open until the table has been used. #699 tracks the question and what would
+  close it: feedback from at least one consumer, then a further amendment that keeps, switches or
+  adds a definition. Once consumers read the table, a change of definition should add a file rather
+  than change this one, so nobody's numbers change under them.
+

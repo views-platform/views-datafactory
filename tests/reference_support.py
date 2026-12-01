@@ -89,6 +89,9 @@ def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
 
 NO_UNIT = -1
 
+# Not a whole number, so a table that rounds its sums is caught.
+CELL_VALUE = 0.25
+
 
 def write_store(
     store: Path,
@@ -97,12 +100,17 @@ def write_store(
     codes: dict[int, int] | None = None,
     disputed_cells: int = 4,
 ) -> None:
-    """A small zarr store with the two arrays the generator reads.
+    """A small zarr store with the arrays the generator reads.
 
     ``pgid`` over the full grid, and a one-step ``gaul0_code`` consistent
     with ``definitions``: code 1 on every land_gaul cell, -1 elsewhere, then
     the fixture codes the tiny GAUL tables use (``fixture_codes``), then
-    ``codes``. Laid out and labelled as the export writes them.
+    ``codes``. One month, January 2020; one extensive feature,
+    ``ged_sb_count``, equal to ``CELL_VALUE`` on every cell, so a country's
+    sum in the country-month table is that times its number of cells; and
+    one static feature, ``landarea``, which the table must leave out. Laid
+    out and labelled as the export writes them; ``attrs`` overrides the
+    declared feature list.
     """
     import numpy as np
     import zarr
@@ -122,6 +130,18 @@ def write_store(
     group.array("pgid", pgid).attrs["_ARRAY_DIMENSIONS"] = ["lat", "lon"]
     group.array("gaul0_code", code.reshape(1, 360, 720)).attrs[
         "_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
+    time = group.array("time", np.array([18262], dtype=np.int64))  # 2020-01-01
+    time.attrs.update({"_ARRAY_DIMENSIONS": ["time"],
+                       "units": "days since 1970-01-01",
+                       "calendar": "proleptic_gregorian"})
+    group.array("month_id", np.array([481], dtype=np.int64)).attrs[
+        "_ARRAY_DIMENSIONS"] = ["time"]
+    for name, value in (("ged_sb_count", CELL_VALUE), ("landarea", 1.0)):
+        array = group.array(name, np.full((1, 360, 720), value, dtype=np.float32),
+                            fill_value=np.nan)
+        array.attrs["_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
+    group.attrs.update({"feature_order": ["ged_sb_count", "landarea", "gaul0_code"],
+                        "feature_agg_types": ["extensive", "static", "static"]})
     group.attrs.update(attrs)
     zarr.consolidate_metadata(str(store))
 

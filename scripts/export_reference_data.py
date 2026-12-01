@@ -12,7 +12,12 @@ so it publishes versions rather than shipping a reader (ADR-054, #655).
 
 Format is CSV deliberately, not parquet. These tables are small and their job
 is to be readable by anything — a shell script, R, Stata, a spreadsheet — not
-to be efficient. The largest is under 300 KB.
+to be efficient. The largest, the country-month table, is about 7 MB.
+
+It also writes the country-month table (#679): the store's extensive features
+summed per country and month over the cells of ``land_gaul`` (ADR-055), with
+the same function the installed reader uses, so a consumer reading the file
+gets the numbers a ``land`` or ``land_gaul`` request returns today.
 
 It reads the region definitions from ``region_definitions/``, not from the
 Python package, so nothing served depends on anything a consumer installs
@@ -64,6 +69,13 @@ SERVED_REGIONS = (
     "africa_me_legacy",
     "africa_me_gaul",
 )
+
+# The country-month table (#679), over the land_gaul cells (ADR-055): the feature
+# that names each cell's country, and how many months are read at once — the
+# store's time chunk, about 200 MB of the 15 extensive features.
+COUNTRY_MONTH_FILE = "country_month.csv"
+COUNTRY_FEATURE = "gaul0_code"
+MONTHS_PER_READ = 12
 
 # -1 is emitted by the grid for cells with no administrative unit — ocean,
 # and land GAUL does not cover. A consumer meeting it in the data needs to
@@ -278,6 +290,74 @@ def read_from_store(store: Path) -> dict:
     return {k: attrs[k] for k in FROM_THE_STORE}
 
 
+def write_country_month(
+    output_dir: Path, store: Path, cells: set[int],
+) -> tuple[int, list[str]]:
+    """Write the country-month table over ``cells``; return rows and columns.
+
+    Every extensive feature, summed per (month_id, country_id) by
+    ``grid_to_country_month`` — the function the installed reader calls —
+    on the VIEWS month scale. Intensive features are not summable and static
+    ones are not per-month (ADR-048), so neither is in the table. Read a
+    year at a time: each month's sums depend only on that month.
+
+    Raises:
+        ValueError: The store does not declare its features or their
+            aggregation types, or lacks the country feature or the month_id
+            coordinate; or the months summed are not the store's month_id
+            values. A table without the declaration could not tell a count
+            from an index.
+        RuntimeError: The sums do not conserve the grid (ADR-040).
+    """
+    import numpy as np
+    import xarray as xr
+
+    from datafactory_adapters.grid_to_country_month import grid_to_country_month
+    from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
+
+    with xr.open_zarr(str(store), consolidated=True) as ds:
+        names = list(ds.attrs.get("feature_order") or [])
+        declared = ds.attrs.get("feature_agg_types")
+        needed = COUNTRY_FEATURE in names and "month_id" in ds.variables
+        if declared is None or not needed:
+            raise ValueError(
+                f"the store at {store} does not declare feature_order and "
+                f"feature_agg_types, or lacks {COUNTRY_FEATURE} or month_id; "
+                "the country-month table needs all four"
+            )
+        agg_types = dict(zip(names, declared, strict=True))
+        features = [f for f in names if agg_types[f] == "extensive"]
+        features.append(COUNTRY_FEATURE)
+        pgids = ds["pgid"].values
+        parts = []
+        for start in range(0, ds.sizes["time"], MONTHS_PER_READ):
+            part = ds.isel(time=slice(start, start + MONTHS_PER_READ))
+            # Read as the installed reader reads it: float32, one feature
+            # at a time, fill values decoded to NaN.
+            grid = np.stack([part[f].values for f in features], axis=-1)
+            sums = grid_to_country_month(
+                grid.astype(np.float32, copy=False),
+                pgids,
+                part["time"].values.astype("datetime64[M]"),
+                features,
+                land_pgids=cells,
+                month_id_epoch=VIEWS_EPOCH_YEAR,
+                feature_agg_types=agg_types,
+            )
+            # The month numbers are computed from the dates; they must be the
+            # store's own, or the table is on another scale (#680).
+            summed = set(sums.index.get_level_values("month_id").tolist())
+            if summed != set(part["month_id"].values.tolist()):
+                raise ValueError(
+                    f"the country-month table numbers months "
+                    f"{sorted(summed)[:3]}..., not the store's month_id values"
+                )
+            parts.append(sums)
+    table = pd.concat(parts).reset_index()
+    table.to_csv(output_dir / COUNTRY_MONTH_FILE, index=False)
+    return len(table), list(table.columns)
+
+
 def cells_per_country(code_of: dict[int, int], cells: set[int]) -> dict[int, int]:
     """How many of ``cells`` carry each gaul0_code, as the store gives it.
 
@@ -357,6 +437,7 @@ def build_index(
     from_store: dict,
     cells_of: dict[int, int],
     n_units: int,
+    country_month_columns: list[str],
 ) -> dict:
     """Describe what was published, so a consumer can discover it.
 
@@ -515,6 +596,29 @@ def build_index(
                     "and the grid has no cells for it."
                 ),
             },
+            COUNTRY_MONTH_FILE: {
+                "columns": country_month_columns,
+                "rows": written[COUNTRY_MONTH_FILE],
+                "describes": (
+                    "each extensive feature summed per country and month over "
+                    f"the {land_gaul:,} cells of region_land_gaul.csv: the "
+                    "number a land or land_gaul request returns. month_id is "
+                    "on the grid's month_id scale; country_id is the grid's "
+                    "gaul0_code. Cells outside land_gaul are not counted, "
+                    "including sea cells that carry a country's code "
+                    "(ADR-055). Country codes with no land_gaul cell, mostly "
+                    "overseas territories and small islands, have no rows. "
+                    "For some countries most of a feature lies outside "
+                    "land_gaul, so a row can be far below the country's full "
+                    "total; for UCDP features the gap was at most about 3% "
+                    "when measured. Which cells to count is an open question "
+                    "(issue #699). Intensive features (indices) cannot be "
+                    "summed and static ones do not vary by month, so neither "
+                    "is in this table; read them from the grid. Months after "
+                    "the grid's last_valid_month_id, and before a source's "
+                    "first_valid_month_ids, hold zeros that were not observed."
+                ),
+            },
             **{
                 f"region_{region}.csv": {
                     "columns": (
@@ -617,10 +721,17 @@ def main() -> int:
         check_codes_are_named(cells_of, countries)
         # Units in the country table, not counting the -1 "no unit" row.
         n_units = int((countries["gaul0_code"] != NO_UNIT_CODE).sum())
-        index = build_index(written, from_store, cells_of, n_units)
+        # ADR-055: the table adds up exactly the land_gaul cells.
+        written[COUNTRY_MONTH_FILE], country_month_columns = write_country_month(
+            staging, args.store, land_gaul,
+        )
+        index = build_index(
+            written, from_store, cells_of, n_units, country_month_columns,
+        )
         (staging / "index.json").write_text(json.dumps(index, indent=2) + "\n")
-    except (ValueError, KeyError, OSError) as exc:
-        # Nothing was published; the staging directory goes too.
+    except (ValueError, KeyError, OSError, RuntimeError) as exc:
+        # Nothing was published; the staging directory goes too. RuntimeError
+        # is the country-month table's conservation check (ADR-040).
         shutil.rmtree(staging, ignore_errors=True)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

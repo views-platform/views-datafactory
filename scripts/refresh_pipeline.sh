@@ -396,7 +396,8 @@ uv run python scripts/export_dataframe.py
 # The reference set (#678), regenerated from the tracked region definitions
 # after every export, so the region files and their index always describe
 # the store served beside them: index.json takes contract_version and
-# build_commit from that store. Written straight to the served directory,
+# build_commit from that store. It also writes the country-month table
+# (#679), summed from that store over the land_gaul cells (ADR-055). Written straight to the served directory,
 # which the deployment guide creates; a failure here fails the run.
 # Labelled as part of step 11 rather than a new step, so "N/14" and the
 # step numbers the guides name stay true.
