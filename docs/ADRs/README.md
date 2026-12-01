@@ -209,6 +209,11 @@ These ADRs form the architectural constitution of the repository.
   client library written by the server's own authors. Open questions are deliberately deferred and
   named: transport security and whether a credential is needed at all (#670, its own ADR), the
   per-country cell list (#669), region definitions as served files (#651). **Accepted 2026-12-01.**
+  **Amended 2026-12-01**: consumer readers live at the edge — views-models, views-postprocessing,
+  experimental and paper repositories — and views-pipeline-core names no data source; the producer
+  therefore serves a `month_id` coordinate, region files with country codes and the country-month
+  table (epic #673); the installable program becomes its own later epic; three open questions the
+  accepted clauses already answered are marked resolved.
 
 These must comply with the constitutional ADRs above.
 
