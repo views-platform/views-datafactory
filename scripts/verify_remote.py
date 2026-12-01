@@ -41,6 +41,10 @@ from datafactory_provenance.source_registry import (
 )
 from datafactory_query.defaults import DEFAULT_REMOTE
 
+#: Arrays in the store that are coordinates, not features. Kept equal to
+#: PUBLISHED_COORDS in export_zarr.py by a test.
+COORDINATES: frozenset[str] = frozenset({"time", "lat", "lon", "pgid", "month_id"})
+
 DEFAULT_SERVER = DEFAULT_REMOTE.server
 DEFAULT_PORT = 80
 
@@ -192,7 +196,7 @@ def main() -> int:
             k.split("/")[0]
             for k in meta_keys
             if k.endswith("/.zarray")
-            and k.split("/")[0] not in ("time", "lat", "lon", "pgid")
+            and k.split("/")[0] not in COORDINATES
         ]
         n_vars = len(data_vars)
         ok = _result(step, True, f".zmetadata: {n_vars} features")
@@ -294,7 +298,7 @@ def main() -> int:
                 k.split("/")[0]
                 for k in meta_keys
                 if k.endswith("/.zarray")
-                and k.split("/")[0] not in ("time", "lat", "lon", "pgid")
+                and k.split("/")[0] not in COORDINATES
             }
             missing = EXPECTED_FEATURES - found_vars
             if missing:

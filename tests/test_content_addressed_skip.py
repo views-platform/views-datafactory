@@ -197,6 +197,31 @@ class TestExportSkipSeesStaleMetadata:
         assert "retired_field" not in published
         combined = json.loads(zmeta.read_text())["metadata"]
         assert "month_id/.zarray" in combined
+        if damage == "missing_coordinate":
+            assert "month_id" in r.stdout
+
+    def test_a_store_whose_month_ids_are_wrong_is_rewritten(
+        self, tmp_path: Path,
+    ) -> None:
+        # A coordinate present but holding other values than this release
+        # writes — a fixed month-id bug, say — over an unchanged grid.
+        import xarray as xr
+
+        root = tmp_path
+        self._built(root)
+        store = root / "assembled" / "grid.zarr"
+        with xr.open_zarr(str(store), consolidated=True) as ds:
+            right = ds["month_id"].values.copy()
+        import zarr
+
+        z = zarr.open_group(str(store), mode="r+")
+        z["month_id"][:] = right + 1
+
+        r = _run_export(root, skip=True)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        assert "SKIP:" not in r.stdout and "month_id" in r.stdout
+        with xr.open_zarr(str(store), consolidated=True) as ds:
+            assert (ds["month_id"].values == right).all()
 
     @pytest.mark.parametrize("change", ["changed", "removed"])
     def test_a_changed_aggregation_type_over_an_unchanged_grid_is_published(
