@@ -1,4 +1,4 @@
-# Product Development Plan v12 — current through v1.21, 11 registry sources, 79 Features, on PyPI
+# Product Development Plan v12 — current through v1.22, 11 registry sources, 79 Features, on PyPI
 
 **Date:** 2026-06-29 (v1.10 addendum 2026-07-31)
 **Supersedes:** product_development_plan11.md (2026-05-08)
@@ -6,6 +6,48 @@
 **Goal:** A data factory that training scripts can depend on — robust subsetting, multiple output formats, verified parity, and data across conflict, population, built environment, democracy, and human development. Counted three ways, because one number was never right: **11** harvest entries in the source registry, **8** distinct upstream providers (UCDP is three entries, one provider), **6** sources wired into `assemble_grid.py`. Earlier revisions said "9 data sources", which matched none of these — see C-164's 2026-07-31 addendum.
 
 ---
+
+## v1.22 Addendum (2026-12-01)
+
+**v1.22.0 (the served store describes itself).** Epic #673, ADR-054 part 1. No change to what the
+pipeline computes for any existing feature. This release adds what a consumer with nothing
+installed needs in order to read the store, select months and regions, get country totals, and
+name exactly which build and which upstream data it read.
+
+**What shipped.**
+
+- **ADR-054 decided and amended.** This repository is a program that publishes files, not a library
+  (#643). The amendment: readers live at the edge, in each consumer; the installable program is its
+  own later epic (#674).
+- **The store states what shaped it.** The export writes `contract_version`, the four selection
+  choices, the UCDP release, the ACLED fetch time, `month_id_epoch`, feature units, and the build
+  identity into the combined metadata that standard readers open, not only `.zattrs` (#671, #676).
+  One declared list of published fields is guarded by a test that reads the store the way a
+  consumer does (#675).
+- **A `month_id` coordinate** beside `pgid`, on the VIEWS scale (#677).
+- **The reference set is built by the monthly run** from tracked inputs outside the package, and
+  `index.json` carries the store's `contract_version` and `build_commit` (#678). The land region
+  files carry each cell's `gaul0_code`, so one country's cells are a filter on a small file (#669).
+- **A country-month table**, `reference/country_month.csv`: 92,112 rows and about 7 MB on the
+  2026-12-01 store, summed over the `land_gaul` cells (ADR-055, #679). It equals what a `land` or
+  `land_gaul` request returns today. Measured per country, it leaves out 53 country codes entirely
+  and is far below the full total for some countries' ACLED and population figures; for UCDP the
+  gap is at most 3%. ADR-055 is amended to say so, and the choice is held open on #699.
+- **`dataframe.parquet` withdrawn.** Its month ids were year × 12 + month instead of VIEWS month ids,
+  no platform repository read it, and the host keeps no request log, so outside use could not be
+  checked. `RemoteConfig.parquet_url` is removed with it (#680).
+- **The run refuses a pinned tag older than the newest release** and says so through the heartbeat
+  (#681).
+
+**What this release does not fix.**
+
+- Nothing here is on the server until the deploy and the 21 December run; until then the served
+  store is the previous build (#682).
+- The consumers still import this package; moving them is part 2 of ADR-054, owned by their own
+  repositories.
+- The `land` region leaves out 53 country codes, for a reason not yet established (#698).
+- Every zarr chunk spans the whole globe, so a regional read still downloads global chunks (#696).
+- Four credentials passed their review date on 2026-11-30 and are not yet rotated (#701).
 
 ## v1.21 Addendum (2026-11-29)
 
