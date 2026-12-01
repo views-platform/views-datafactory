@@ -414,3 +414,45 @@ class TestCoverageBoundsArePublished:
         from export_zarr import _attrs_from_provenance
 
         assert _attrs_from_provenance({}) == {}
+
+
+class TestPublishedAttributesAreDeclared:
+    """#675: the export refuses an attribute set that departs from the
+    declared one, so a field cannot be published by accident."""
+
+    @staticmethod
+    def _export():
+        sys.path.insert(0, str(Path("scripts")))
+        import export_zarr
+
+        return export_zarr
+
+    def _required(self) -> dict:
+        return dict.fromkeys(self._export().REQUIRED_ATTRS, "x")
+
+    def test_the_required_set_alone_is_accepted(self) -> None:
+        self._export().check_published_attrs(self._required())
+
+    def test_every_conditional_attribute_is_accepted(self) -> None:
+        export = self._export()
+        attrs = self._required() | dict.fromkeys(export.CONDITIONAL_ATTRS, "x")
+        export.check_published_attrs(attrs)
+
+    def test_an_undeclared_attribute_is_refused_by_name(self) -> None:
+        attrs = self._required() | {"profile_name": "kgi_kti_activity"}
+        with pytest.raises(ValueError, match="profile_name"):
+            self._export().check_published_attrs(attrs)
+
+    @pytest.mark.parametrize("dropped", ["source_digest", "build_commit"])
+    def test_a_missing_required_attribute_is_refused_by_name(
+        self, dropped: str,
+    ) -> None:
+        attrs = self._required()
+        del attrs[dropped]
+        with pytest.raises(ValueError, match=dropped):
+            self._export().check_published_attrs(attrs)
+
+    def test_no_attribute_is_both_required_and_conditional(self) -> None:
+        export = self._export()
+        assert not (export.REQUIRED_ATTRS & export.CONDITIONAL_ATTRS)
+

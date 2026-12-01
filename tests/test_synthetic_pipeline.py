@@ -29,6 +29,13 @@ _mod = importlib.util.module_from_spec(_spec)  # type: ignore[arg-type]
 _spec.loader.exec_module(_mod)  # type: ignore[union-attr]
 
 generate = _mod.generate
+
+_export_spec = importlib.util.spec_from_file_location(
+    "export_zarr",
+    Path(__file__).resolve().parent.parent / "scripts" / "export_zarr.py",
+)
+_export = importlib.util.module_from_spec(_export_spec)  # type: ignore[arg-type]
+_export_spec.loader.exec_module(_export)  # type: ignore[union-attr]
 ROW_A, COL_A = _mod.ROW_A, _mod.COL_A
 ROW_B, COL_B = _mod.ROW_B, _mod.COL_B
 PGID_A, PGID_B = _mod.PGID_A, _mod.PGID_B
@@ -225,6 +232,69 @@ class TestZarrExport:
 
     def test_sentinel_cleared(self, pipeline: dict) -> None:
         assert not (pipeline["assembled"] / ".exports_required").exists()
+
+    # ── #675: what the store says about itself ─────────────
+    #
+    # The root attributes are the interface a consumer has once nothing
+    # is installed (ADR-054 §2). These read the store written by the real
+    # export, and they read it through `.zmetadata` — the combined copy
+    # `xr.open_zarr` opens — because an attribute that reaches `.zattrs`
+    # alone is one a consumer never sees. That is how the build identity
+    # stamped on 2026-11-30 came to be invisible on the served store.
+
+    @staticmethod
+    def _direct_attrs(pipeline: dict) -> dict:
+        return json.loads(
+            (pipeline["assembled"] / "grid.zarr" / ".zattrs").read_text()
+        )
+
+    @staticmethod
+    def _consolidated_attrs(pipeline: dict) -> dict:
+        meta = json.loads(
+            (pipeline["assembled"] / "grid.zarr" / ".zmetadata").read_text()
+        )
+        return meta["metadata"][".zattrs"]
+
+    def test_export_writes_exactly_the_declared_attributes(
+        self, pipeline: dict,
+    ) -> None:
+        # The synthetic pipeline has ACLED coverage bounds, an aggregation
+        # sidecar and UCDP data, so every conditional attribute applies
+        # and the published set is the whole declared set: none missing,
+        # none extra.
+        declared = _export.REQUIRED_ATTRS | _export.CONDITIONAL_ATTRS
+        assert set(self._consolidated_attrs(pipeline)) == declared
+
+    def test_consolidated_metadata_agrees_with_zattrs(
+        self, pipeline: dict,
+    ) -> None:
+        assert self._consolidated_attrs(pipeline) == self._direct_attrs(pipeline)
+
+    def test_a_consumer_opening_the_store_sees_every_attribute(
+        self, pipeline: dict,
+    ) -> None:
+        import xarray as xr
+
+        ds = xr.open_zarr(
+            str(pipeline["assembled"] / "grid.zarr"), consolidated=True,
+        )
+        try:
+            assert set(ds.attrs) == set(self._direct_attrs(pipeline))
+        finally:
+            ds.close()
+
+    def test_export_writes_exactly_the_declared_coordinates(
+        self, pipeline: dict,
+    ) -> None:
+        import xarray as xr
+
+        ds = xr.open_zarr(
+            str(pipeline["assembled"] / "grid.zarr"), consolidated=True,
+        )
+        try:
+            assert set(ds.coords) == _export.PUBLISHED_COORDS
+        finally:
+            ds.close()
 
     # ── #501: the export's phase breakdown ─────────────────
 

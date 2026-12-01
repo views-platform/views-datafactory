@@ -40,6 +40,74 @@ import zarr
 
 from datafactory_provenance.build_identity import resolve_build_identity
 
+# ── What this export publishes ─────────────────────────────────────────
+#
+# The store's root attributes are an interface: once nothing is installed
+# they are the only way a consumer learns what it is holding (ADR-054 §2).
+# So the set of them is declared here, once, and the export refuses to
+# write a key that is not on it. Adding a field means adding it to one of
+# these two sets in the same change — which is the moment to ask whether
+# its value names one source, one operation or one choice, for good.
+
+#: Written by every export.
+REQUIRED_ATTRS: frozenset[str] = frozenset({
+    "title",
+    "crs",
+    "resolution_degrees",
+    "source",
+    "n_features",
+    "feature_order",
+    "source_digest",
+    "export_timestamp",
+    # Build identity — the seven fields resolve_build_identity returns.
+    "build_tag",
+    "build_commit",
+    "build_tree_dirty",
+    "build_package_version",
+    "build_identity_source",
+    "build_identity_resolved_at",
+    "build_identity_detail",
+})
+
+#: Written only when the thing they describe exists: coverage bounds and
+#: source feature groups when assembly recorded them, aggregation types
+#: when the sidecar matches the grid, the UCDP data boundary when any
+#: UCDP feature holds data. Absent, never null (#476).
+CONDITIONAL_ATTRS: frozenset[str] = frozenset({
+    "first_valid_month_ids",
+    "last_valid_month_ids",
+    "source_features",
+    "feature_agg_types",
+    "last_valid_month_id",
+    "last_valid_date",
+})
+
+#: Coordinates written beside the feature arrays.
+PUBLISHED_COORDS: frozenset[str] = frozenset({"time", "lat", "lon", "pgid"})
+
+
+def check_published_attrs(attrs: dict) -> None:
+    """Refuse to export an attribute set that departs from the declared one.
+
+    Raises:
+        ValueError: A key is not declared, or a required key is missing.
+            Both name the keys, because the fix is always to one of the
+            two sets above or to the code that builds ``attrs``.
+    """
+    undeclared = sorted(set(attrs) - REQUIRED_ATTRS - CONDITIONAL_ATTRS)
+    missing = sorted(REQUIRED_ATTRS - set(attrs))
+    if undeclared:
+        raise ValueError(
+            f"export would publish undeclared attribute(s) {undeclared}. "
+            f"Declare them in REQUIRED_ATTRS or CONDITIONAL_ATTRS in "
+            f"export_zarr.py, or stop writing them (ADR-054 §2)."
+        )
+    if missing:
+        raise ValueError(
+            f"export is missing required attribute(s) {missing}; "
+            f"every export must write all of REQUIRED_ATTRS."
+        )
+
 
 def _attrs_from_provenance(prov: dict) -> dict:
     """Coverage bounds and feature lists, mirrored from assembly provenance.
@@ -367,6 +435,10 @@ def main() -> int:
                     f"Last valid UCDP month: {last_mid} "
                     f"({last_dt})"
                 )
+
+        # The declared set is the interface; a key outside it does not
+        # get published by accident.
+        check_published_attrs(attrs)
 
         ds = xr.Dataset(
             data_vars=data_vars,
