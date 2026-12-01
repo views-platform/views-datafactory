@@ -62,11 +62,13 @@ Three things, in this order. Commands for each are in `server_quickref.md`.
 Caddy serves `/srv/views-data`, so this is the published location, and the
 service account owns it because the service account writes it.
 
-**Generate the reference tables into it.** `export_reference_data.py
---output-dir /srv/views-data/reference` writes nine CSV files from the GAUL
-tables the harvest already wrote. These are the files that let a consumer
+**Generate the reference tables into it.** Since #678 the monthly run does
+this in step 11, after the zarr export; by hand it is
+`export_reference_data.py --store data/assembled/grid.zarr --output-dir
+/srv/views-data/reference`. It writes nine files from the GAUL tables the
+harvest already wrote and the region definitions in `region_definitions/`. These are the files that let a consumer
 turn `gaul0_code` 223 into "Afghanistan" without installing anything.
-Nothing generates them today, so this creates them for the first time.
+
 
 There is deliberately **no symlink** here, although `grid.zarr`,
 `dataframe.parquet` and `status.html` are all served through one. Those are

@@ -146,8 +146,10 @@ def _load_land_gaul_pgids() -> set[int]:
     """Load the 64,742 land cells with GAUL coverage.
 
     Intersection of land (64,818) and cells with gaul0_code != -1.
-    The 76 excluded cells are small islands outside FAO GAUL 2024
-    polygon coverage. Bundled as land_gaul_pgids.json.
+    The 76 excluded cells are land cells no GAUL 2024 polygon overlaps:
+    a few remote islands, most of them coastal cells where GAUL's
+    coastline stops short of land PRIO-GRID counts. Bundled as
+    land_gaul_pgids.json; the tracked source is region_definitions/.
     """
     path = Path(__file__).parent / "land_gaul_pgids.json"
     pgids = json.loads(path.read_text())
