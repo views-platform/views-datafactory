@@ -112,17 +112,68 @@ def read_region(definitions_dir: Path, region: str) -> list[int]:
     return sorted(json.loads((definitions_dir / f"{region}_pgids.json").read_text()))
 
 
-def write_region_files(output_dir: Path, definitions_dir: Path) -> dict[str, int]:
-    """Write one cell-id list per served region, from its tracked file."""
+#: Served regions whose file carries each cell's country code (#669), so one
+#: country's cells, or one macro-region's, are a filter on a small file.
+REGIONS_WITH_COUNTRY = ("land", "land_gaul")
+
+
+def country_codes_from_store(store: Path) -> dict[int, int]:
+    """Each cell's gaul0_code, as the store publishes it.
+
+    Read from the exported store, not from GAUL, so the code a region file
+    gives a cell is by construction the code the grid gives it. The feature
+    is static: the first time step is read.
+    """
+    import zarr
+
+    group = zarr.open_consolidated(str(store), mode="r")
+    pgids = group["pgid"][:].ravel()
+    codes = group["gaul0_code"][0].ravel()
+    return dict(zip(pgids.tolist(), codes.astype(int).tolist(), strict=True))
+
+
+def write_region_files(
+    output_dir: Path,
+    definitions_dir: Path,
+    code_of: dict[int, int],
+) -> dict[str, int]:
+    """Write one cell-id list per served region, from its tracked file.
+
+    ``land`` and ``land_gaul`` also carry each cell's ``gaul0_code`` (#669).
+
+    Raises:
+        ValueError: The definitions and the store disagree: a land_gaul cell
+            with no country in the store, or a land cell outside land_gaul
+            with one. The definitions are then stale against the grid, and
+            the file would describe cells the grid does not.
+    """
+    land_gaul = set(read_region(definitions_dir, "land_gaul"))
+    disagree = sorted(
+        g for g in read_region(definitions_dir, "land")
+        if (code_of.get(g, NO_UNIT_CODE) == NO_UNIT_CODE) == (g in land_gaul)
+    )
+    if disagree:
+        raise ValueError(
+            f"{len(disagree)} land cell(s) disagree between region_definitions "
+            f"and the store's gaul0_code (first: {disagree[:5]}): land_gaul "
+            "must be exactly the land cells with a country. Regenerate the "
+            "definitions with scripts/generate_land_gaul_region.py."
+        )
+
     written: dict[str, int] = {}
     for region in SERVED_REGIONS:
         pgids = read_region(definitions_dir, region)
         filename = f"region_{region}.csv"
         path = output_dir / filename
         with path.open("w") as handle:
-            handle.write("priogrid_id\n")
-            for pgid in pgids:
-                handle.write(f"{pgid}\n")
+            if region in REGIONS_WITH_COUNTRY:
+                handle.write("priogrid_id,gaul0_code\n")
+                for pgid in pgids:
+                    handle.write(f"{pgid},{code_of.get(pgid, NO_UNIT_CODE)}\n")
+            else:
+                handle.write("priogrid_id\n")
+                for pgid in pgids:
+                    handle.write(f"{pgid}\n")
         written[filename] = len(pgids)
         print(f"  {filename:<24} {len(pgids):>6} rows  {path.stat().st_size:>8} bytes")
     return written
@@ -296,6 +347,18 @@ def build_index(
                 "what country-level aggregation needs. land if you want all "
                 f"land and can tolerate {no_country} cells with no country."
             ),
+            "one_country": (
+                "the land cells of one country: filter region_land_gaul.csv "
+                "on gaul0_code, with the code from gaul0_countries.csv. The "
+                "code in that file is the grid's own gaul0_code for the cell. "
+                "Only land cells are listed; cells of a country's code at "
+                "sea are in the grid's gaul0_code feature only."
+            ),
+            "one_macro_region": (
+                "filter region_land_gaul.csv on the gaul0_codes that "
+                "macro_regions.csv lists for that region. A country it lists "
+                "with an empty code has no cells."
+            ),
             "africa_me_legacy_and_africa_me_gaul": (
                 f"Africa and the Middle East, {legacy:,} and {legacy_gaul:,} "
                 "cells. The same distinction: _gaul excludes cells with no "
@@ -306,11 +369,6 @@ def build_index(
             "global": (
                 f"every cell, priogrid_id 1 to {N_CELLS} inclusive. Not "
                 "served because it is a range."
-            ),
-            "country": (
-                "the cells of one country: filter the grid's gaul0_code "
-                "feature by the code in gaul0_countries.csv. Not served "
-                "because the grid already carries it."
             ),
         },
         "country_coding": {
@@ -401,7 +459,10 @@ def build_index(
             },
             **{
                 f"region_{region}.csv": {
-                    "columns": ["priogrid_id"],
+                    "columns": (
+                        ["priogrid_id", "gaul0_code"]
+                        if region in REGIONS_WITH_COUNTRY else ["priogrid_id"]
+                    ),
                     "rows": written[f"region_{region}.csv"],
                     "describes": f"the cells of region '{region}'",
                 }
@@ -486,7 +547,9 @@ def main() -> int:
             print(f"  {filename:<24} {len(table):>6} rows  "
                   f"{path.stat().st_size:>8} bytes")
 
-        written.update(write_region_files(staging, args.definitions_dir))
+        written.update(write_region_files(
+            staging, args.definitions_dir, country_codes_from_store(args.store),
+        ))
         written["macro_regions.csv"] = write_macro_regions(
             staging, tables["gaul0_countries.csv"], args.definitions_dir,
         )

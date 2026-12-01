@@ -80,11 +80,32 @@ def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
 NO_UNIT = -1
 
 
-def write_store(store: Path, attrs: dict) -> None:
-    store.mkdir(parents=True, exist_ok=True)
-    (store / ".zmetadata").write_text(json.dumps(
-        {"metadata": {".zattrs": attrs}, "zarr_consolidated_format": 1},
-    ))
+def write_store(
+    store: Path,
+    attrs: dict,
+    definitions: Path = DEFINITIONS,
+    codes: dict[int, int] | None = None,
+) -> None:
+    """A small zarr store with the two arrays the generator reads.
+
+    ``pgid`` over the full grid, and a one-step ``gaul0_code`` consistent
+    with ``definitions``: code 1 on every land_gaul cell, -1 elsewhere.
+    ``codes`` overrides single cells.
+    """
+    import numpy as np
+    import zarr
+
+    land_gaul = json.loads((definitions / "land_gaul_pgids.json").read_text())
+    pgid = np.arange(1, 360 * 720 + 1, dtype=np.int32).reshape(360, 720)
+    code = np.full(360 * 720, -1, dtype=np.float32)
+    code[np.asarray(land_gaul) - 1] = 1
+    for cell, value in (codes or {}).items():
+        code[cell - 1] = value
+    group = zarr.open_group(str(store), mode="w")
+    group.array("pgid", pgid)
+    group.array("gaul0_code", code.reshape(1, 360, 720))
+    group.attrs.update(attrs)
+    zarr.consolidate_metadata(str(store))
 
 
 def run(tmp: Path, store: Path, definitions: Path = DEFINITIONS,

@@ -440,20 +440,68 @@ class TestZarrExport:
             assert attrs[f"{source}_viewpoint"] == expected
             assert "profile" not in attrs[f"{source}_viewpoint"]
 
+    @pytest.fixture(scope="class")
+    def reference(
+        self, pipeline: dict, tmp_path_factory: pytest.TempPathFactory,
+    ) -> Path:
+        """The reference set generated from this run's store.
+
+        Region definitions are made to fit the synthetic grid: land_gaul is
+        the cells the grid gives a country, land adds three it does not.
+        """
+        import shutil
+
+        import numpy as np
+        import xarray as xr
+        from reference_support import DEFINITIONS, run
+
+        tmp = tmp_path_factory.mktemp("reference")
+        with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
+            code = ds["gaul0_code"].isel(time=0).values.ravel()
+            pgid = ds["pgid"].values.ravel()
+        coded = sorted(int(g) for g in pgid[code != -1])
+        uncoded = sorted(int(g) for g in pgid[code == -1])[:3]
+        definitions = tmp / "definitions"
+        shutil.copytree(DEFINITIONS, definitions)
+        for name, cells in (("land", coded + uncoded), ("land_gaul", coded),
+                            ("africa_me_legacy", coded), ("africa_me_gaul", coded)):
+            (definitions / f"{name}_pgids.json").write_text(json.dumps(sorted(cells)))
+        assert len(coded) > 0 and np.isfinite(code).all()
+
+        r = run(tmp, self._store(pipeline), definitions=definitions)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        return tmp / "out"
+
     def test_the_reference_index_names_the_store_it_was_made_with(
-        self, pipeline: dict, tmp_path: Path,
+        self, pipeline: dict, reference: Path,
     ) -> None:
         # #678: the reference set generated after this export carries the
         # store's own contract_version and build_commit, so a consumer can
         # check one against the other.
-        from reference_support import run
-
-        r = run(tmp_path, self._store(pipeline))
-        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
-        index = json.loads((tmp_path / "out" / "index.json").read_text())
+        index = json.loads((reference / "index.json").read_text())
         attrs = self._consolidated(pipeline)[".zattrs"]
         assert index["contract_version"] == attrs["contract_version"]
         assert index["build_commit"] == attrs["build_commit"]
+
+    def test_each_served_cell_carries_the_grids_own_country_code(
+        self, pipeline: dict, reference: Path,
+    ) -> None:
+        # #669: for every row, the code in the region file equals the grid's
+        # gaul0_code feature for that cell, read here through xarray rather
+        # than the route the generator uses.
+        import pandas as pd
+        import xarray as xr
+
+        with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
+            grid = dict(zip(ds["pgid"].values.ravel().tolist(),
+                            ds["gaul0_code"].isel(time=0).values.ravel().tolist(),
+                            strict=True))
+        for region in ("land", "land_gaul"):
+            served = pd.read_csv(reference / f"region_{region}.csv")
+            assert len(served) > 0
+            for cell, code in zip(served["priogrid_id"], served["gaul0_code"],
+                                  strict=True):
+                assert code == grid[cell], (region, cell)
 
     def test_each_time_step_carries_its_views_month_id(
         self, pipeline: dict,
