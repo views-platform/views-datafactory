@@ -217,6 +217,15 @@ These ADRs form the architectural constitution of the repository.
   statement in §5: the data path's redirect behaviour was measured on 2026-11-24, and it forwards the
   credential.
 
+- **ADR-055** -- The Served Country-Month Table Adds Up Land Cells With a Country
+  Decides the cell set of the country-month table that epic #673 serves. Today a consumer's
+  country totals depend on the region it requests: `global` also counts 30,836 coded sea cells,
+  which in the most recent year hold up to 0.93% of a country's ACLED riots, 0.29% of its UCDP
+  state-based events and about 0.15% of its population (measured 2026-12-01). **Decision:** the
+  table sums the cells of the served `land_gaul` region file, matching every `land` and
+  `land_gaul` request; the one `global` configuration loses those shares. Two tables were rejected
+  as moving the choice onto every reader. **Accepted 2026-12-01.**
+
 These must comply with the constitutional ADRs above.
 
 ---
