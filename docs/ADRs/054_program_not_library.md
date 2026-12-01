@@ -136,8 +136,9 @@ Explicitly in scope:
    2026-11-30: the build-identity fields are present, applied by a stamp after the fact rather than
    written by the export that produced the data. `contract_version`, the upstream source versions,
    the four selection choices and the decoding conventions are **absent**. This clause states what
-   the artifact must carry, not what it carries; #620 inside epic #632 owes the difference, and
-   until that lands a consumer should expect only the build identity.
+   the artifact must carry, not what it carries. **#671** owes `contract_version`, the decoding
+   conventions and the upstream source versions; **#609** owes the four selection choices; both sit
+   in epic **#632**. Until they land a consumer should expect only the build identity.
 
    **This clause sets the rule; it does not hold the list.** What the artifact contains, and what a
    consumer may derive rather than fetch, is stated in the artifact's own served metadata —
@@ -376,8 +377,8 @@ small and independently useful:
 1. **Add the fields §2 admits to the served store's attributes**, beside the `source_digest` and
    `export_timestamp` that `export_zarr.py` already writes: the build identity, the upstream source
    versions, the selection choices, `contract_version`, and the decoding conventions. One dict in
-   one write. This is §2 and it is the remedy for the 2026-11-24 incident. Tracked as **#620**
-   inside epic **#632**.
+   one write. This is §2 and it is the remedy for the 2026-11-24 incident. Tracked as **#671** and
+   **#609** inside epic **#632**; the build identity it already carries was **#620**, closed.
 2. **Have the pipeline compare its pinned deploy tag against the newest release tag and fail loudly
    through the existing heartbeat if it is behind.** This is the #638 class, and it is reported by
    the machine rather than remembered by a person. `refresh_pipeline.sh` already pings `/start`, a
