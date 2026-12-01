@@ -179,23 +179,48 @@ trap generate_status_on_exit EXIT
 # The pipeline only runs a specific tagged release. Operators set the
 # tag in ~/.views-deploy-tag. Without this file, the pipeline refuses
 # to start (fail-loud per ADR-011).
+#
+# Every refusal here goes through refuse_to_start, which returns
+# non-zero: under set -e that fires the ERR trap, so on_failure writes
+# the sentinel and pings the heartbeat's /fail. A plain `exit 1` skips
+# the ERR trap, and until #681 a missing or wrong tag file stopped the
+# run without telling the monitor.
+CURRENT_STEP="deploy gate"
+refuse_to_start() {
+    echo "FATAL: $1"
+    return 1
+}
+
 DEPLOY_TAG_FILE="$HOME/.views-deploy-tag"
 if [ ! -f "$DEPLOY_TAG_FILE" ]; then
-    echo "FATAL: No deploy tag file at $DEPLOY_TAG_FILE"
     echo "Create it with: echo 'v1.0.0' > $DEPLOY_TAG_FILE"
-    exit 1
+    refuse_to_start "No deploy tag file at $DEPLOY_TAG_FILE"
 fi
 
 DEPLOY_TAG=$(tr -d '[:space:]' < "$DEPLOY_TAG_FILE")
 if [ -z "$DEPLOY_TAG" ]; then
-    echo "FATAL: Deploy tag file is empty: $DEPLOY_TAG_FILE"
-    exit 1
+    refuse_to_start "Deploy tag file is empty: $DEPLOY_TAG_FILE"
 fi
 
 git fetch --tags --quiet
+# A tag named in the file but not pushed yet is not found here, so it
+# is refused too: that is the "pinned tag newer than every fetched tag"
+# case, and it fails closed.
 if ! git rev-parse "$DEPLOY_TAG" >/dev/null 2>&1; then
-    echo "FATAL: Tag '$DEPLOY_TAG' not found in repository"
-    exit 1
+    refuse_to_start "Tag '$DEPLOY_TAG' not found in repository"
+fi
+
+# The pinned tag must be the newest release (#681). An older one is
+# refused unless VIEWS_ALLOW_OLD_TAG=1 is set for this run — a deliberate
+# rollback — and then the override is recorded in the log and in
+# logs/pipeline_duration.json. The check script is run from the tree as
+# it is before the checkout below, so it takes effect from the run after
+# the release that adds it is deployed.
+DEPLOY_GATE=$(scripts/check_deploy_tag.sh "$DEPLOY_TAG")
+NEWEST_RELEASE=$(sed -n 's/^newest=\([^ ]*\) .*/\1/p' <<< "$DEPLOY_GATE")
+DEPLOY_TAG_OVERRIDE=$(sed -n 's/.* override=\(true\|false\)$/\1/p' <<< "$DEPLOY_GATE")
+if [ -z "$NEWEST_RELEASE" ] || [ -z "$DEPLOY_TAG_OVERRIDE" ]; then
+    refuse_to_start "the deploy-tag check gave no verdict: '$DEPLOY_GATE'"
 fi
 
 # uv sync writes platform-specific changes to uv.lock which blocks
@@ -231,7 +256,7 @@ PIPELINE_START_ISO=$(date -Iseconds)
 
 echo "========================================"
 echo "VIEWS Data Factory — Pipeline Refresh"
-echo "Deploy tag: $DEPLOY_TAG"
+echo "Deploy tag: $DEPLOY_TAG (newest release: $NEWEST_RELEASE, override: $DEPLOY_TAG_OVERRIDE)"
 echo "Started: $PIPELINE_START_ISO"
 echo "========================================"
 echo
@@ -423,7 +448,7 @@ PIPELINE_END=$(date +%s)
 PIPELINE_DURATION=$((PIPELINE_END - PIPELINE_START))
 DURATION_FILE="logs/pipeline_duration.json"
 mkdir -p logs
-echo "{\"deploy_tag\": \"$DEPLOY_TAG\", \"started\": \"$PIPELINE_START_ISO\", \"finished\": \"$(date -Iseconds)\", \"duration_seconds\": $PIPELINE_DURATION}" > "$DURATION_FILE"
+echo "{\"deploy_tag\": \"$DEPLOY_TAG\", \"newest_release\": \"$NEWEST_RELEASE\", \"deploy_tag_override\": $DEPLOY_TAG_OVERRIDE, \"started\": \"$PIPELINE_START_ISO\", \"finished\": \"$(date -Iseconds)\", \"duration_seconds\": $PIPELINE_DURATION}" > "$DURATION_FILE"
 
 echo "========================================"
 echo "Pipeline refresh complete"

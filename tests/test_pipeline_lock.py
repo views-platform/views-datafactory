@@ -7,6 +7,7 @@ simultaneous runs from clobbering shared state.
 from __future__ import annotations
 
 import fcntl
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -32,7 +33,12 @@ class TestPipelineLockStructural:
         for i, line in enumerate(lines, 1):
             if "flock" in line and flock_line is None:
                 flock_line = i
-            if "CURRENT_STEP=" in line and "init" not in line and step_line is None:
+            # A numbered step ("0/14: ..."). The deploy gate also labels
+            # itself in CURRENT_STEP so a refusal is named in the failure
+            # record, but it runs before the checkout and the lock by design
+            # and is not a pipeline step (#681).
+            if (re.search(r'CURRENT_STEP="\d+/\d+', line)
+                    and step_line is None):
                 step_line = i
         assert flock_line is not None, "flock not found in script"
         assert step_line is not None, "No pipeline step found"

@@ -43,6 +43,22 @@ sudo -u views-deploy bash -c 'ls ~/views-datafactory/.venv/lib/python*/site-pack
 
 A **rollback is a deploy**: same four blocks, previous tag.
 
+**The run refuses an older tag unless told to (#681).** Before any work, the
+monthly run compares the tag in `~/.views-deploy-tag` with the newest release
+tag (`vX.Y.Z`, compared in version order) and stops through the failure path,
+heartbeat included, if the file names an older one. Its message names both tags
+and the command that fixes it. For a deliberate rollback, set the override for
+that run only:
+
+```bash
+sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && VIEWS_ALLOW_OLD_TAG=1 bash scripts/refresh_pipeline.sh'
+```
+
+The run's log line and `logs/pipeline_duration.json` record that the override
+was used (`deploy_tag_override: true`) and which release was newest. A tag that
+is not a release tag, or not found after `git fetch --tags`, is refused even
+with the override.
+
 ## Run the pipeline
 
 **Start tmux first. Not optional.** The run takes about six hours and SSH will

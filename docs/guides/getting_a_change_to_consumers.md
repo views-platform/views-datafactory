@@ -29,6 +29,10 @@ Two consequences worth stating plainly:
 - A deploy is four blocks, not one. Writing the tag file changes intent;
   the checkout and `uv sync` are what change behaviour. Doing only the first
   is the mistake recorded as C-343.
+- Forgetting step 4 is no longer quiet. Since #681 the monthly run refuses
+  to start when the tag file names a release older than the newest one, and
+  says which tag to write. A rollback sets `VIEWS_ALLOW_OLD_TAG=1` for that
+  run (`server_quickref.md`, "Deploy a new version").
 
 ## The order
 
