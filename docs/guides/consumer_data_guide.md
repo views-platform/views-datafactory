@@ -12,6 +12,7 @@ How to get conflict data from the data factory into your training script, experi
 | **Run metric-lab experiments** | `load_dataset(output_format="feature_frame")` | FeatureFrame (numpy arrays with identifiers) |
 | **Explore data interactively** | `load_dataset(output_format="dataframe")` | pandas DataFrame with MultiIndex |
 | **Access from remote server** | Any of the above with `data_dir="http://..."` | Same formats, loaded over HTTP |
+| **Read the served data with nothing installed from this repository** (ADR-054) | `notebooks/reading_without_installing.ipynb` | xarray Dataset and pandas tables, read with standard libraries |
 
 ---
 
@@ -327,6 +328,8 @@ This uses the GAUL admin boundary Parquet files to identify which PRIO-GRID cell
 ## Server endpoints
 
 The server at `http://204.168.219.108` serves the grid at `/grid.zarr`: **79 features** (6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 22 V-Dem + 4 SHDI + 34 static + 3 GAUL), from `data/assembled/`. Beside it, `/reference/` holds the region files, the code tables and the country-month table; `/reference/index.json` lists them.
+
+`notebooks/reading_without_installing.ipynb` reads all of this with `xarray`, `pandas` and `~/.netrc` only: the build identity, months by `month_id`, one country's cells, and the country-month table checked against the grid.
 
 **Withdrawn 2026-12-01:** `/dataframe.parquet`, a table of the six UCDP features only. Its `month_id` was year × 12 + month (23869–24324) instead of the VIEWS month id (109–564), and nothing in the platform read it (#680). A grid-cell table is one read of `grid.zarr` away: `load_dataset(output_format="dataframe")`, or any zarr reader.
 
