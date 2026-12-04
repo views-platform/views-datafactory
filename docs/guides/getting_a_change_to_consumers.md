@@ -83,27 +83,13 @@ where they are served. Nygard's argument in *Release It!* §17.4 is that a
 symlink is "the most common workaround" for a path a program did not make
 configurable; this one is configurable, so there is nothing to work around.
 
-**Stamp build identity.** The served store records when it was exported and
-not which release built it, so two people cannot show they read the same
-data (#620, #632, #648). `stamp_build_identity.py` adds that to the existing
-store's metadata without re-exporting, which would take five hours and
-replace the data consumers are currently reading.
-
-The stamp requires `--built-by <TAG>`, and the tag is **not** the one
-deployed now. The store being served was exported on 2026-11-22. v1.19.0 was
-tagged 2026-11-20 and v1.20.0 on 2026-11-24, so v1.19.0 is the release that
-ran that export. Stamping it while the box is checked out at a later release
-would record the later one, which would be false and which a consumer would
-believe. The script therefore refuses to guess; it verifies the stated tag
-exists in the repository, and `--built-by-unknown` is available when the
-producing release genuinely is not known.
-
-A stamped store is marked `build_identity_source: "stamped"` rather than
-`"export"`, and leaves `build_tree_dirty` and `build_package_version` null,
-because a past build's working tree and installed wheel cannot be observed
-now. A store written by a pipeline run from 21 December onward carries
-`"export"` and all fields, because then the running checkout really is the
-producer.
+**Build identity (no longer a step).** The served store recorded when it was exported and
+not which release built it, so two people could not show they read the same
+data (#620, #632, #648). On 2026-11-30 a one-off script added the identity to
+the store exported on 2026-11-22, naming v1.19.0 as its producer rather than
+the release deployed at the time. Since the export of 2026-12-02 the export
+writes the identity itself, with `build_identity_source: "export"`, so the
+script was deleted on 2026-12-04 (#682). No future release needs this step.
 
 ## What step 9 is for that release
 

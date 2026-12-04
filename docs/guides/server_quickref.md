@@ -308,70 +308,31 @@ claims and the grid does not have.
 
 Re-run step 2 after any GAUL re-harvest. Step 1 is once only.
 
-## Stamp build identity onto the current store
+## Build identity on the served store
 
-The store records when it was exported but not **which release built it**, so
-a consumer can say when they read the data and not what they read. That gap
-cost real work on 2026-11-25 (#648) and is tracked in #620 and #656.
-
-`export_zarr.py` now writes the identity as it writes the store — but only on
-an export, and the pipeline exports on the 21st. To put it on the store that
-is being served today, without a five-hour re-export:
-
-**You have to say which release built it, and it is not the one deployed
-now.** Check `export_timestamp` on the store, then find the tag that was
-deployed on that date. The store served as of 2026-11-29 was exported
-2026-11-22; v1.19.0 was tagged 2026-11-20 and v1.20.0 on 2026-11-24, so
-v1.19.0 ran that export. Substitute accordingly if the store has changed.
-
-```bash
-# Read the export date off the store
-curl -s -n http://204.168.219.108/grid.zarr/.zattrs | python3 -m json.tool | grep export_timestamp
-```
-
-```bash
-# Look first — this changes nothing
-sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/stamp_build_identity.py --built-by v1.19.0 --dry-run'
-```
-
-```bash
-# Then write
-sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/stamp_build_identity.py --built-by v1.19.0'
-```
+Every export writes which release built the store into its metadata:
+`build_tag`, `build_commit` and the other `build_*` fields, with
+`build_identity_source: "export"` (`resolve_build_identity` in
+`datafactory_provenance`). There is nothing to run by hand.
 
 ```bash
 # Verify from your laptop
-curl -s -n http://204.168.219.108/grid.zarr/.zattrs | python3 -m json.tool | grep build_
+curl -s -n http://204.168.219.108/grid.zarr/.zmetadata | python3 -c "import json,sys; a=json.load(sys.stdin)['metadata']['.zattrs']; print({k: v for k, v in a.items() if k.startswith('build_')})"
 ```
 
-`.zattrs` gains keys and loses none. Every reader in this repository reads
-named keys, and the ADR-041 export-skip gate reads only `source_digest`,
-which is untouched — verified by running the gate against a stamped store
-and against a deliberately broken one.
+On 2026-11-30 the identity was stamped onto the store exported on 2026-11-22
+by a one-off script, because that store predated the feature. The stamp
+reached `.zattrs` but not `.zmetadata`, so readers using the standard library
+never saw it. The export of 2026-12-02 wrote the identity itself, and the
+script was deleted on 2026-12-04 (#682).
 
-Since #671 the skip gate also reads the store's combined metadata
+Since #671 the ADR-041 skip gate also reads the store's combined metadata
 (`.zmetadata`) whenever the digests say "skip". A store that lacks a field
 the running release publishes, or whose published viewpoint declarations
 differ from what assembly carried, is exported again instead of skipped
-(`why_store_metadata_is_stale` in `export_zarr.py`). A stamped store is one
-of these: its stamp is in `.zattrs` only. So the first monthly run after a
-release that adds a published field re-exports in full, which took about
-five hours on 2026-10-16 — expected, once.
-
-The script will not read the release off the current checkout. That was its
-first design and it was wrong: the box is checked out at whatever is deployed
-today, so stamping the 2026-11-22 store on 1 December would have written the
-December release as its producer. False, and a consumer reading a tag
-believes the tag. It now records only what you state, after confirming such a
-tag exists here — which catches a typo — and `--built-by-unknown` writes
-`build_tag: null` with the reason, for a store whose producer is genuinely
-not known.
-
-A stamp is marked `build_identity_source: "stamped"` rather than `"export"`,
-and leaves `build_tree_dirty` and `build_package_version` null, because a
-past build's working tree and installed wheel cannot be observed now. Values
-written during an export say `"export"` and carry every field, because there
-the running checkout really is the producer. Consumers can tell them apart.
+(`why_store_metadata_is_stale` in `export_zarr.py`). So the first monthly run
+after a release that adds a published field re-exports in full, which took
+about five hours on 2026-10-16 and again on 2026-12-02 — expected, once.
 
 ## Check health
 
