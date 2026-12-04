@@ -1,9 +1,10 @@
 """Which build produced an artifact.
 
-The served store records what it contains and when it was exported, but not
-which release of this repository produced it. A consumer can therefore say
-"I read the store on 25 November" and cannot say "I read v1.20.0" — so two
-results cannot be shown to have read the same data (#620, #632, #648).
+Until the export of 2026-12-02 the served store recorded what it contained
+and when it was exported, but not which release of this repository produced
+it. A consumer could say "I read the store on 25 November" and not "I read
+v1.20.0", so two results could not be shown to have read the same data
+(#620, #632, #648). This module supplies that release.
 
 Martin's Reuse/Release Equivalence Principle is the argument: people "cannot,
 and will not" reuse a component that is not given a release number. Under

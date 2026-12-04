@@ -59,7 +59,9 @@ three commands in that block reads a different one of the three.
 
 ## What step 8 is for the 2026-12-01 release
 
-Three things, in this order. Commands for each are in `server_quickref.md`.
+Two things to run, in this order. Commands for each are in `server_quickref.md`.
+A third, stamping the build identity, is no longer needed and is kept below
+as history.
 
 **Create the served directory.** One root command, once ever:
 `install -d -o views-deploy -g views-deploy /srv/views-data/reference`.
@@ -96,12 +98,15 @@ script was deleted on 2026-12-04 (#682). No future release needs this step.
 From a laptop with no views-datafactory installed:
 
 ```bash
-curl -s -n http://204.168.219.108/reference/gaul0_countries.csv | grep -E '^223,'
-curl -s -n http://204.168.219.108/grid.zarr/.zattrs | python3 -m json.tool | grep build_
+curl -fsS -n http://204.168.219.108/reference/gaul0_countries.csv | grep -E '^223,'
+curl -fsS -n http://204.168.219.108/grid.zarr/.zmetadata | python3 -c "import json,sys; print(json.load(sys.stdin)['metadata']['.zattrs'].get('build_tag'))"
 ```
 
-The first must print `223,Afghanistan,AFG`. The second must print a
-`build_tag`.
+The first must print `223,Afghanistan,AFG`. The second must print the
+release tag, such as `v1.22.0`, and not `None`. It reads `.zmetadata`, the
+copy xarray opens, rather than `.zattrs`: on 2026-11-30 the identity was in
+`.zattrs` alone, and a check of that file passed while xarray readers saw
+nothing.
 
 `-n` is not optional. Caddy requires HTTP basic authentication, so a fetch
 without a credential returns 401 with an empty body — which looks exactly

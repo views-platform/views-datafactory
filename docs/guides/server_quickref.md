@@ -64,6 +64,15 @@ was used (`deploy_tag_override: true`) and which release was newest. A tag that
 is not a release tag, or not found after `git fetch --tags`, is refused even
 with the override.
 
+**After a release that adds a published field, the next run re-exports in full.**
+Since #671 the ADR-041 skip gate also reads the store's combined metadata
+(`.zmetadata`) whenever the digests say "skip". A store that lacks a field
+the running release publishes, or whose published viewpoint declarations
+differ from what assembly carried, is exported again instead of skipped
+(`why_store_metadata_is_stale` in `export_zarr.py`). So the first monthly run
+after a release that adds a published field re-exports in full, which took
+about five hours on 2026-10-16 — expected, once.
+
 ## Run the pipeline
 
 **Start tmux first. Not optional.** The run takes about six hours and SSH will
@@ -317,22 +326,19 @@ Every export writes which release built the store into its metadata:
 
 ```bash
 # Verify from your laptop
-curl -s -n http://204.168.219.108/grid.zarr/.zmetadata | python3 -c "import json,sys; a=json.load(sys.stdin)['metadata']['.zattrs']; print({k: v for k, v in a.items() if k.startswith('build_')})"
+curl -fsS -n http://204.168.219.108/grid.zarr/.zmetadata | python3 -c "import json,sys; a=json.load(sys.stdin)['metadata']['.zattrs']; print({k: v for k, v in a.items() if k.startswith('build_')})"
 ```
+
+A correct result shows `build_tag` as the deployed release (for example
+`v1.22.0`, not `None`) and `build_identity_source` as `export`. `-f` makes a
+missing credential fail as an HTTP 401 instead of a JSON error that looks like
+a broken store.
 
 On 2026-11-30 the identity was stamped onto the store exported on 2026-11-22
 by a one-off script, because that store predated the feature. The stamp
-reached `.zattrs` but not `.zmetadata`, so readers using the standard library
-never saw it. The export of 2026-12-02 wrote the identity itself, and the
+reached `.zattrs` but not `.zmetadata`, so readers that open the store with
+xarray, which reads `.zmetadata`, never saw it. The export of 2026-12-02 wrote the identity itself, and the
 script was deleted on 2026-12-04 (#682).
-
-Since #671 the ADR-041 skip gate also reads the store's combined metadata
-(`.zmetadata`) whenever the digests say "skip". A store that lacks a field
-the running release publishes, or whose published viewpoint declarations
-differ from what assembly carried, is exported again instead of skipped
-(`why_store_metadata_is_stale` in `export_zarr.py`). So the first monthly run
-after a release that adds a published field re-exports in full, which took
-about five hours on 2026-10-16 and again on 2026-12-02 — expected, once.
 
 ## Check health
 
