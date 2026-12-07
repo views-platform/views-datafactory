@@ -43,7 +43,7 @@ def _grid(seed: int, codes: list[int]) -> tuple[np.ndarray, np.ndarray, np.ndarr
 def _sum(values, unit_codes, pgids, cells, *, features=FEATURES, months=MONTH_IDS,
          key="k"):
     return sum_by_unit(values, unit_codes, pgids, months, features, AGG, cells,
-                       key=key, codes_from="gaul0_code")
+                       key=key, unit_feature="gaul0_code")
 
 
 def _coded(unit_codes: np.ndarray, pgids: np.ndarray) -> set[int]:
@@ -134,6 +134,11 @@ class TestRefusals:
         values, unit_codes, pgids = _grid(13, [3])
         with pytest.raises(ValueError, match="non-empty and unique"):
             _sum(values, unit_codes, pgids, {1}, features=["ged_sb_best"] * 2)
+
+    def test_a_declared_cell_outside_the_grid_is_refused(self) -> None:
+        values, unit_codes, pgids = _grid(17, [3])
+        with pytest.raises(ValueError, match="declared cell.s. are not in the grid"):
+            _sum(values, unit_codes, pgids, {1, 999_999})
 
     def test_no_cells_is_refused(self) -> None:
         values, unit_codes, pgids = _grid(14, [3])

@@ -43,6 +43,11 @@ from pathlib import Path
 
 import pandas as pd
 
+# NO_UNIT_CODE, -1: the code the grid gives a cell with no administrative
+# unit (ocean, or land GAUL does not cover; ADR-025; written by assemble_grid's
+# admin_fill_value). A consumer meeting it in the data needs to find it in the
+# key rather than guess, so it is exported, not filtered. The unit sums use the
+# same constant (#722).
 from datafactory_compilation.unit_aggregation import NO_UNIT_CODE
 from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
 
@@ -81,11 +86,6 @@ COUNTRY_FEATURE = "gaul0_code"
 # for consumers (#585, views-models#798).
 COUNTRY_KEY = "country_id"
 MONTHS_PER_READ = 12
-
-# -1 is emitted by the grid for cells with no administrative unit — ocean,
-# and land GAUL does not cover. A consumer meeting it in the data needs to
-# find it in the key rather than guess, so it is exported, not filtered. One
-# definition, NO_UNIT_CODE, shared with the unit sums and imported above (#722).
 
 
 def build_country_table(gaul_dir: Path) -> pd.DataFrame:
@@ -319,7 +319,8 @@ def check_month_ids_on_views_scale(times, month_ids) -> None:
         ]
         raise ValueError(
             f"the store's month_id values are not its time axis on the VIEWS "
-            f"scale at {wrong.size} month(s); first: {'; '.join(first)}"
+            f"scale at {wrong.size} of the {len(stored)} month(s) checked; "
+            f"first: {'; '.join(first)}"
         )
 
 
@@ -338,8 +339,10 @@ def write_country_month(
         ValueError: The store does not declare its features or their
             aggregation types, or lacks the country feature or the month_id
             coordinate, or its month_id values are not its time axis on the
-            VIEWS scale. A table without the declaration could not tell a
-            count from an index.
+            VIEWS scale, or it declares no extensive feature. A table without
+            the declaration could not tell a count from an index. Also every
+            refusal of ``sum_by_unit``: a declared cell coded -1 or not in the
+            grid, a missing count, or a code that is not a whole number.
     """
     import numpy as np
     import xarray as xr
@@ -381,7 +384,7 @@ def write_country_month(
                 agg_types,
                 cells,
                 key=COUNTRY_KEY,
-                codes_from=COUNTRY_FEATURE,
+                unit_feature=COUNTRY_FEATURE,
             ))
     table = pd.concat(parts).reset_index()
     table.to_csv(output_dir / COUNTRY_MONTH_FILE, index=False)

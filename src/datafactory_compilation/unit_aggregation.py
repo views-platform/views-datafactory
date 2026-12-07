@@ -13,8 +13,9 @@ that function cannot produce safely:
 
 - Any integer code column can be the unit (``gaul0_code``, ``gaul1_code``),
   and the output key is named by the caller.
-- A negative code is a unit. The consumer function drops every code ``<= 0``,
-  which would silently lose the Azores' negative admin codes (ADR-043).
+- Every code other than -1 is a unit, including 0 and negative codes. The
+  consumer function drops every code ``<= 0``, which would silently lose the
+  Azores' negative admin codes (ADR-043).
 - A cell inside the declared cells must have a unit. The consumer function
   drops a cell coded -1 with a warning; here it is refused, because every
   table's cell set is declared (ADR-057) and a declared cell with no unit
@@ -52,7 +53,7 @@ def sum_by_unit(
     feature_agg_types: Mapping[str, str],
     cells: AbstractSet[int],
     key: str,
-    codes_from: str,
+    unit_feature: str,
 ) -> pd.DataFrame:
     """Total each feature per unit and month, over the given cells.
 
@@ -68,8 +69,8 @@ def sum_by_unit(
         cells: the cells to add up, from the table's declared region
             (ADR-057).
         key: the name of the unit column in the result.
-        codes_from: the store variable ``unit_codes`` was read from, for
-            error messages.
+        unit_feature: the store variable ``unit_codes`` was read from,
+            named in error messages.
 
     Returns:
         One row per ``(month_id, key)``, sorted, with one column per feature.
@@ -78,10 +79,11 @@ def sum_by_unit(
 
     Raises:
         ValueError: The shapes or lengths disagree; no features, no cells, or
-            a repeated feature name; a feature is not declared extensive (a
-            sum of an index or a static value means nothing); or, inside
-            ``cells``, a feature value is missing, or a unit code is missing,
-            is not a whole number, or is the no-unit code.
+            a repeated feature name; a declared cell that is not in
+            ``pgids``; a feature not declared extensive (a sum of an index or
+            a static value means nothing); or, inside ``cells``, a feature
+            value is missing, or a unit code is missing, is not a whole
+            number, or is the no-unit code.
     """
     import pandas as pd
 
@@ -107,7 +109,15 @@ def sum_by_unit(
             f"these are not declared extensive: {not_summable}"
         )
 
-    in_cells = np.isin(pgids.ravel(), np.fromiter(cells, dtype=np.int64))
+    declared = np.fromiter(cells, dtype=np.int64)
+    absent = np.setdiff1d(declared, pgids.ravel())
+    if absent.size:
+        _refuse(
+            f"{absent.size} declared cell(s) are not in the grid "
+            f"(first: {absent[:3].tolist()}); a declared cell that cannot be "
+            f"placed means the declaration is wrong (ADR-057)"
+        )
+    in_cells = np.isin(pgids.ravel(), declared)
     flat = values.reshape(n_t, n_h * n_w, n_f)[:, in_cells, :].reshape(-1, n_f)
     codes = unit_codes.reshape(n_t, n_h * n_w)[:, in_cells].ravel()
 
@@ -123,14 +133,14 @@ def sum_by_unit(
     if not_whole.any():
         _refuse(
             f"{int(not_whole.sum())} cell-month(s) inside the declared cells "
-            f"have a {codes_from} that is missing or not a whole number "
+            f"have a {unit_feature} that is missing or not a whole number "
             f"(first: {codes[not_whole][:3].tolist()})"
         )
     no_unit = codes == NO_UNIT_CODE
     if no_unit.any():
         _refuse(
             f"{int(no_unit.sum())} cell-month(s) inside the declared cells have "
-            f"{codes_from} {NO_UNIT_CODE} (no unit); a declared cell set for a "
+            f"{unit_feature} {NO_UNIT_CODE} (no unit); a declared cell set for a "
             f"unit table must hold only cells with a unit (ADR-057)"
         )
 
