@@ -6,6 +6,10 @@
 **Consulted:** ADR-011 (fail-loud), ADR-018 (operational resilience, bounded staleness), ADR-038 (public status page via Caddy path exemption), views-faoapi ADR-032 (Better Stack for a live API)
 **Supersedes:** nothing. **Extends** ADR-018's "External monitoring" section.
 
+> **Amended 2026-12-07 by ADR-056.** §4's trigger "a third repo needs monitoring" fired. For this
+> repository the split stands: both vendors now email one alerts mailbox, so no dashboard is watched
+> routinely. Whether the VIEWS services as a whole keep two vendors is left to a platform decision.
+
 ---
 
 ## Context
@@ -208,3 +212,7 @@ limitation, not a law. **Revisit when any of these becomes true:**
   decision this was weighed against; their C-50/C-170 is the incident we are learning from
 - Better Stack heartbeat documentation, checked 2026-08-01 — grace periods and `/fail` supported, no
   run-started signal
+
+## Amendment 2026-12-07 — the third repository arrived
+
+Recorded by ADR-056. On 2026-12-07 all five VIEWS services were put under one alerting plan, which fires §4's trigger "a third repo needs monitoring". For this repository the split in §1 and §2 stands. Both vendors now email one mailbox that holds nothing else. So the cost named under Consequences, "two vendors, two dashboards, two free tiers, for one operator", no longer means watching two places. The platform-wide question is not decided here.

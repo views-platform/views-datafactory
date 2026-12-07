@@ -1,7 +1,8 @@
 # Monitoring — setup of record
 
 *What watches this system, what each thing does **not** watch, and how to rebuild it all without
-logging into anyone's dashboard. Decision of record: **ADR-051**. Live since 2026-08-03.*
+logging into anyone's dashboard. Decisions of record: **ADR-051**, and **ADR-056** for where alerts
+go. Live since 2026-08-03.*
 
 **No secrets in this file.** Everything here is either public (the status page is unauthenticated
 by ADR-038) or a setting, not a credential. That is deliberate — see §6. §7 *discusses* the one
