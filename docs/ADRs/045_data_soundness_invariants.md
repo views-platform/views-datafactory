@@ -152,7 +152,7 @@ that records *"None"* fifteen times reads as a certificate, and this one was cit
 
 Recorded by story 4 of epic #720 (#724), with the amendments of the same date to ADR-048 and ADR-040.
 
-The feature-type table under *Context* lists `ghsbuilts_*` among the intensive features ("indices",
+The feature-type table under *Decision*, "Feature Type Distinction", lists `ghsbuilts_*` among the intensive features ("indices",
 "averaging", no conservation). `ghsbuilts_built_area` is built-up area in square metres summed over
 each cell's pixels, so it belongs in the extensive row: it is summed, and conservation applies to it.
 The registry declares it extensive from this date.

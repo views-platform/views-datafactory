@@ -164,16 +164,6 @@ class TestFeatureAggTypes:
         all_feats = get_all_features()
         assert set(agg_map.keys()) == set(all_feats)
 
-    def test_extensive_count_is_16(self) -> None:
-        agg_map = get_feature_agg_type_map()
-        extensive = [f for f, t in agg_map.items() if t == "extensive"]
-        assert len(extensive) == 16
-
-    def test_intensive_count_is_26(self) -> None:
-        agg_map = get_feature_agg_type_map()
-        intensive = [f for f, t in agg_map.items() if t == "intensive"]
-        assert len(intensive) == 26
-
     def test_static_count_is_37(self) -> None:
         agg_map = get_feature_agg_type_map()
         static = [f for f, t in agg_map.items() if t == "static"]
@@ -202,8 +192,11 @@ class TestFeatureAggTypes:
     def test_the_extensive_features_are_exactly_these(self) -> None:
         # Pinned by name, not by count: a swap that keeps the totals (one
         # count declared intensive, one index declared extensive) would
-        # otherwise pass. That the built-up area is a sum of m² is pinned by
-        # the conservation tests in test_ghsbuilts_viewpoint.py (#724).
+        # otherwise pass. With the 79-feature and static-37 tests, this also
+        # fixes the intensive set. That the built-up area is a sum of m² is
+        # tested in test_ghsbuilts_viewpoint.py, on the aggregation helper
+        # (TestAggregationConservationGreen) and end to end only by
+        # test_large_uint32_full_flow (#724).
         agg_map = get_feature_agg_type_map()
         extensive = {f for f, t in agg_map.items() if t == "extensive"}
         assert extensive == {

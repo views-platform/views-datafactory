@@ -435,6 +435,12 @@ def main() -> int:
 
     ucdp_viewpoint_digest = _declaration_digest(ucdp_viewpoint)
     acled_viewpoint_digest = _declaration_digest(acled_viewpoint)
+    # What the registry declares about the features (their aggregation
+    # types) is an input too: a re-declaration over byte-identical grids
+    # must rebuild, or the assembled sidecar keeps the old declaration (#724).
+    from datafactory_provenance.source_registry import get_feature_agg_type_map
+
+    feature_declarations_digest = _declaration_digest(get_feature_agg_type_map())
 
     # Content-addressed skip (ADR-041): compare input digests against
     # previous run, verify output integrity, record outcome in ledger.
@@ -483,6 +489,7 @@ def main() -> int:
             current_digests["ucdp_viewpoint_digest"] = ucdp_viewpoint_digest
         if acled_viewpoint_digest is not None:
             current_digests["acled_viewpoint_digest"] = acled_viewpoint_digest
+        current_digests["feature_declarations_digest"] = feature_declarations_digest
 
         static_digest = _composite_parquet_digest(config.static_dir)
         if static_digest is not None:
@@ -1065,6 +1072,7 @@ def main() -> int:
                 "ucdp_digest": ucdp_digest,
                 "ucdp_viewpoint": ucdp_viewpoint,
                 "ucdp_viewpoint_digest": ucdp_viewpoint_digest,
+                "feature_declarations_digest": feature_declarations_digest,
                 "acled_grid": (
                     str(config.acled_grid_dir / "grid.npy")
                     if has_acled else None

@@ -109,8 +109,9 @@ Recorded by story 4 of epic #720 (#724).
 
 The tables above declare `ghsbuilts_built_area` **intensive**, and call it an index or ratio. The value
 is neither. The GHS-BUILT-S viewpoint sums the built-up square metres of the 30-arcsecond pixels in
-each cell (`GhsBuiltSViewpointConfig.aggregation = "sum"`), and `docs/sources/ghsbuilts.md` validates
-exactly that sum against JRC's published totals. Square metres per cell add up over cells as people per
+each cell (`_aggregate_with_alignment` in the `ghsbuilts_v1` builder; ADR-034 decides the sum).
+`docs/sources/ghsbuilts.md` checks the grid's epoch totals against raw pixel sums of the GeoTIFFs,
+which it reports as consistent with JRC's published totals. Square metres per cell add up over cells as people per
 cell do, so the feature is **extensive**.
 
 **What changes.**

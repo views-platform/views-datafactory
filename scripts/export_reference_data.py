@@ -75,8 +75,7 @@ FROM_THE_STORE = ("contract_version", "build_commit")
 
 # The country-month table (#679), over the cells of its declared region
 # (ADR-057): the feature that names each cell's country, and how many months
-# are read at once — the store's time chunk, about 200 MB of the 16 extensive
-# features.
+# are read at once — the store's time chunk of every extensive feature.
 COUNTRY_MONTH_FILE = "country_month.csv"
 COUNTRY_FEATURE = "gaul0_code"
 # The key column of the country table. It holds GAUL codes; the name is kept
@@ -873,9 +872,13 @@ def build_index(
                     "the grid's gaul0_code. "
                     + "Intensive features (indices) cannot be summed and "
                     "static ones do not vary by month, so neither is in this "
-                    "table; read them from the grid. Months after the grid's "
-                    "last_valid_month_id, and before a source's "
-                    "first_valid_month_ids, hold zeros that were not observed."
+                    "table; read them from the grid. Counts of events and "
+                    "deaths (ged_*, acled_*) hold zeros that were not observed "
+                    "after a source's last_valid_month_ids and before its "
+                    "first_valid_month_ids. Population and built-up area are "
+                    "stocks: they add up over cells, never over months, and "
+                    "their recent months are interpolated toward the "
+                    "provider's projected 2025 and 2030 epochs (ADR-052 §6)."
                 ),
             },
             **{
