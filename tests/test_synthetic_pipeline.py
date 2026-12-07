@@ -448,9 +448,9 @@ class TestZarrExport:
 
         Region definitions are made to fit the synthetic grid: land_gaul is
         the cells the grid gives a country, land adds three it does not. One
-        coded cell with events is left out of both, as a sea cell that
-        carries a country's code: the country-month table must not count it
-        (ADR-055).
+        coded cell with events is left out of both, as a cell that carries a
+        country's code but is not PRIO-GRID land: the country-month table adds
+        up gaul_coded, so it counts that cell (ADR-057).
         """
         import shutil
 
@@ -523,12 +523,12 @@ class TestZarrExport:
     def test_the_served_country_month_table_is_what_the_reader_returns(
         self, pipeline: dict, reference: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # #679, ADR-055: a land or land_gaul country-month request through
-        # the installed reader equals the served table. The reader is given
-        # the fixture's region cells, since the synthetic grid's countries
-        # are not the real ones; everything else is its own path. (A global
-        # request also counts coded cells outside land_gaul, so on the real
-        # grid it is higher, for some countries by most of the total; #699.)
+        # #679, ADR-057: the served table adds up gaul_coded, every cell with a
+        # country code, which is what a global country-month request through
+        # the installed reader counts (it drops only codes <= 0, and the grid
+        # has none but -1). A land or land_gaul request leaves out the coded
+        # cell outside land, so it is lower; the region files give the cells,
+        # since the synthetic grid's countries are not the real ones.
         import numpy as np
         import pandas as pd
 
@@ -550,15 +550,21 @@ class TestZarrExport:
         served = self._served_country_month(reference)
         assert list(served.columns) == extensive
         assert len(served) > 0
-        for region in ("land", "land_gaul"):
-            read = load_dataset(
-                region=region, output_format="country_month",
-                features=[*extensive, "gaul0_code"],
-                data_dir=str(self._store(pipeline)),
-            )
-            pd.testing.assert_frame_equal(
-                served.astype(np.float32), read, check_dtype=False,
-            )
+        read = load_dataset(
+            region="global", output_format="country_month",
+            features=[*extensive, "gaul0_code"],
+            data_dir=str(self._store(pipeline)),
+        )
+        pd.testing.assert_frame_equal(
+            served.astype(np.float32), read, check_dtype=False,
+        )
+        on_land = load_dataset(
+            region="land_gaul", output_format="country_month",
+            features=[*extensive, "gaul0_code"],
+            data_dir=str(self._store(pipeline)),
+        )
+        # Not vacuous: the coded cell outside land holds events.
+        assert served.to_numpy().sum() > on_land.to_numpy().sum()
 
     def test_reading_several_months_at_a_time_gives_the_same_table(
         self, pipeline: dict, reference: Path, tmp_path: Path,
@@ -571,9 +577,9 @@ class TestZarrExport:
 
         mod = generator()
         monkeypatch.setattr(mod, "MONTHS_PER_READ", 5)
-        land_gaul = set(json.loads(
-            (reference.parent / "definitions" / "land_gaul_pgids.json").read_text()))
-        mod.write_country_month(tmp_path, self._store(pipeline), land_gaul)
+        served_cells = pd.read_csv(reference / "region_gaul_coded.csv")
+        gaul_coded = set(served_cells["priogrid_id"])
+        mod.write_country_month(tmp_path, self._store(pipeline), gaul_coded)
         pd.testing.assert_frame_equal(
             self._served_country_month(tmp_path), self._served_country_month(reference))
 
@@ -593,22 +599,23 @@ class TestZarrExport:
         self, pipeline: dict, reference: Path,
     ) -> None:
         # #679: for each month, each extensive feature summed over the
-        # table's countries equals the grid summed over the land_gaul
-        # cells, read here through xarray, not the aggregation function.
+        # table's countries equals the grid summed over the cells of its
+        # declared region (gaul_coded, ADR-057), read here through xarray,
+        # not the aggregation function.
         import numpy as np
+        import pandas as pd
         import xarray as xr
 
-        land_gaul = json.loads(
-            (reference.parent / "definitions" / "land_gaul_pgids.json").read_text())
+        gaul_coded = pd.read_csv(reference / "region_gaul_coded.csv")["priogrid_id"]
         served = self._served_country_month(reference)
         with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
-            cells = np.isin(ds["pgid"].values, land_gaul)
+            cells = np.isin(ds["pgid"].values, gaul_coded.to_numpy())
             for feature in served.columns:
                 grid = ds[feature].values[:, cells]
                 by_month = served[feature].groupby(level="month_id").sum()
                 assert np.allclose(by_month.values, np.nansum(grid, axis=1),
                                    rtol=1e-6), feature
-        # Not vacuous: the synthetic events fall on land_gaul cells.
+        # Not vacuous: the synthetic events fall on gaul_coded cells.
         assert served.to_numpy().sum() > 0
 
     def test_each_time_step_carries_its_views_month_id(

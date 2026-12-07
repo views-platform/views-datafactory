@@ -290,9 +290,10 @@ Ten files are written:
 | `macro_regions.csv` | 268 | which countries each macro-region claims |
 | `region_land.csv` | 64,818 | the cells of `land`, each with its `gaul0_code` (-1 where the cell has no country) |
 | `region_land_gaul.csv` | 64,742 | the cells of `land_gaul`, each with its `gaul0_code` |
+| `region_gaul_coded.csv` | 95,578 | every cell GAUL gives a country, land or not, each with its `gaul0_code` (ADR-057) |
 | `region_africa_me_legacy.csv` | 13,110 | |
 | `region_africa_me_gaul.csv` | 13,105 | |
-| `country_month.csv` | 92,112 on the 2026-12-01 store (202 countries × 456 months) | each extensive feature summed per country and month over the `land_gaul` cells (ADR-055) |
+| `country_month.csv` | 92,112 on the 2026-12-01 store (202 countries × 456 months, over `land_gaul`) | each extensive feature summed per country and month over the cells of its declared region, `gaul_coded` since #723 (ADR-057); more countries from the next run |
 | `index.json` | — | names the others, so a consumer can discover them |
 
 `global` is **not** written: it is every cell, 1 to 259,200. Since #669 one
