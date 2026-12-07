@@ -336,7 +336,7 @@ Everything a consumer needs is served:
 |---|---|
 | The grid | `http://204.168.219.108/grid.zarr` |
 | What each code means, which cells are in which region | `http://204.168.219.108/reference/index.json` |
-| Country-month totals, over the land cells that have a country | `http://204.168.219.108/reference/country_month.csv` |
+| Country-month totals, over every cell GAUL gives a country (ADR-057) | `http://204.168.219.108/reference/country_month.csv` |
 | Which release built what you read | the `build_*` keys in `grid.zarr/.zattrs` |
 
 `reference/index.json` names every other reference file and states three

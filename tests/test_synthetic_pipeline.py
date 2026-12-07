@@ -549,7 +549,6 @@ class TestZarrExport:
                               .read_text()))
             for r in ("land", "land_gaul")
         }
-        monkeypatch.setattr(regions, "_load_land_pgids", lambda: cells["land"])
         monkeypatch.setattr(regions, "_load_land_gaul_pgids",
                             lambda: cells["land_gaul"])
         attrs = self._consolidated(pipeline)[".zattrs"]

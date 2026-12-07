@@ -94,6 +94,12 @@ class TestTheIndex:
             json.dumps([g for g in land if g not in dropped]))
         (definitions / "land_gaul_pgids.json").write_text(json.dumps(land_gaul[:-3]))
         legacy_path.write_text(json.dumps(legacy[:-2]))
+        # africa_me_gaul is africa_me_legacy with a country, and the run now
+        # checks it (#723), so derive it from the shortened list.
+        gaul_path = definitions / "africa_me_gaul_pgids.json"
+        kept = set(legacy[:-2])
+        gaul_path.write_text(json.dumps(
+            [g for g in json.loads(gaul_path.read_text()) if g in kept]))
         gaul = tmp_path / "gaul"
         write_gaul(gaul, disputed_cells=9)
         store = tmp_path / "grid.zarr"
@@ -687,6 +693,15 @@ class TestTheDeclarationIsChecked:
         ('{ cells = "africa_me_gaul_pgids.json" }',
          '{ cells = "africa_me_gaul_pgids.json", mask = "x" }',
          "must be an expression or"),
+        ('land_gaul = "priogrid_land and gaul_coded"',
+         'land_gaul = { cells = "land_gaul_pgids.json" }',
+         "must be written from base sets"),
+        ('country_month = "gaul_coded"', 'country_month = ["gaul_coded"]',
+         "not a declared region"),
+        ('cells = "land_pgids.json"', 'cells = ["land_pgids.json"]', "each a string"),
+        ('describes = "every cell whose gaul0_code',
+         'describes = 2026-12-07\nabout = "every cell whose gaul0_code',
+         "each a string"),
     ])
     def test_a_malformed_declaration_is_refused(
         self, tmp_path: Path, old: str, new: str, message: str,
@@ -726,7 +741,8 @@ class TestResolvingRegions:
         (tmp_path / "a.json").write_text("[1, 2]")
         (tmp_path / "b.json").write_text("[3]")
         mod, defs = self._definitions({"x": "a or b or coded"})
-        cells = mod.resolve_regions(defs, tmp_path, {1: -1, 2: -1, 3: -1, 4: 7})
+        cells = mod.resolve_regions(
+            defs, tmp_path, {"gaul0_code": {1: -1, 2: -1, 3: -1, 4: 7}})
         assert cells["x"] == [1, 2, 3, 4]
 
     def test_every_code_but_minus_one_is_coded(self, tmp_path: Path) -> None:
@@ -734,15 +750,28 @@ class TestResolvingRegions:
         (tmp_path / "a.json").write_text("[]")
         (tmp_path / "b.json").write_text("[]")
         mod, defs = self._definitions({"x": "coded"})
-        cells = mod.resolve_regions(defs, tmp_path, {1: -1, 2: 0, 3: -3727, 4: 5})
+        cells = mod.resolve_regions(
+            defs, tmp_path, {"gaul0_code": {1: -1, 2: 0, 3: -3727, 4: 5}})
         assert cells["x"] == [2, 3, 4]
+
+    def test_a_base_set_reads_the_feature_it_names(self, tmp_path: Path) -> None:
+        from reference_support import generator
+
+        mod = generator()
+        bases = {"g1": {"store_feature": "gaul1_code", "describes": "x"}}
+        defs = mod.Definitions(bases, {"x": "g1"}, {"country_month": "x"})
+        cells = mod.resolve_regions(defs, tmp_path, {
+            "gaul0_code": {1: 5, 2: 5, 3: -1},
+            "gaul1_code": {1: -1, 2: 9, 3: 9},
+        })
+        assert cells["x"] == [2, 3]
 
     def test_an_unknown_operator_is_never_a_union(self, tmp_path: Path) -> None:
         (tmp_path / "a.json").write_text("[1]")
         (tmp_path / "b.json").write_text("[2]")
         mod, defs = self._definitions({"x": "a AND b"})
         with pytest.raises(ValueError, match="unknown operator 'AND'"):
-            mod.resolve_regions(defs, tmp_path, {1: 5, 2: 5})
+            mod.resolve_regions(defs, tmp_path, {"gaul0_code": {1: 5, 2: 5}})
 
 
 class TestEveryCountedCodeIsNamed:
@@ -757,3 +786,75 @@ class TestEveryCountedCodeIsNamed:
         r = run(tmp_path, store)
         assert r.returncode == 1, r.stdout
         assert "does not name" in r.stderr
+
+
+class TestServedFilesFollowTheDeclaration:
+    """Runs of the exporter under declarations other than today's."""
+
+    @staticmethod
+    def _definitions(tmp_path: Path, edit) -> Path:
+        definitions = tmp_path / "defs"
+        shutil.copytree(DEFINITIONS, definitions)
+        toml = definitions / "regions.toml"
+        toml.write_text(edit(toml.read_text()))
+        return definitions
+
+    def test_a_region_no_longer_declared_is_no_longer_served(
+        self, tmp_path: Path,
+    ) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        out = tmp_path / "served"
+        with_extra = self._definitions(tmp_path, lambda t: t.replace(
+            "[tables]", 'extra = "priogrid_land"\n\n[tables]'))
+        assert run(tmp_path, store, definitions=with_extra, out=out).returncode == 0
+        assert (out / "region_extra.csv").exists()
+        assert run(tmp_path, store, out=out).returncode == 0
+        assert not (out / "region_extra.csv").exists()
+
+    def test_an_unnamed_code_in_any_served_file_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # The table on land_gaul; the unnamed code sits on a cell only
+        # region_gaul_coded.csv serves. It must still be refused.
+        land = set(json.loads((DEFINITIONS / "land_pgids.json").read_text()))
+        outside = next(g for g in range(1, 259_201) if g not in land)
+        definitions = self._definitions(tmp_path, lambda t: t.replace(
+            'country_month = "gaul_coded"', 'country_month = "land_gaul"'))
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
+                    codes={outside: 777})
+        r = run(tmp_path, store, definitions=definitions)
+        assert r.returncode == 1, r.stdout
+        assert "does not name" in r.stderr
+
+    def test_the_count_of_land_cells_with_no_country_is_counted(
+        self, tmp_path: Path,
+    ) -> None:
+        # Redefine land as the union: the index must count land cells coded
+        # -1, not land minus land_gaul.
+        definitions = self._definitions(tmp_path, lambda t: t.replace(
+            'land = "priogrid_land"', 'land = "priogrid_land or gaul_coded"'))
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        r = run(tmp_path, store, definitions=definitions)
+        assert r.returncode == 0, r.stderr
+        land = pd.read_csv(tmp_path / "out" / "region_land.csv")
+        no_country = int((land["gaul0_code"] == -1).sum())
+        index = json.loads((tmp_path / "out" / "index.json").read_text())
+        assert f"{no_country} of them have no country" in index[
+            "choosing_a_region"]["land"]
+
+    def test_a_stale_africa_me_gaul_list_is_refused(self, tmp_path: Path) -> None:
+        definitions = tmp_path / "defs"
+        shutil.copytree(DEFINITIONS, definitions)
+        legacy = json.loads((definitions / "africa_me_legacy_pgids.json").read_text())
+        gaul = set(json.loads((definitions / "africa_me_gaul_pgids.json").read_text()))
+        uncoded = next(g for g in legacy if g not in gaul)
+        (definitions / "africa_me_gaul_pgids.json").write_text(
+            json.dumps(sorted(gaul | {uncoded})))
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        r = run(tmp_path, store, definitions=definitions)
+        assert r.returncode == 1, r.stdout
+        assert "africa_me_gaul_pgids.json" in r.stderr

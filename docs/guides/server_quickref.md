@@ -303,11 +303,11 @@ from `gaul0_countries.csv`, and one macro-region's are a filter on the codes
 the exported store, so it is the grid's own; the run refuses if the region
 definitions and the store disagree about which land cells have a country.
 
-The region files list **land cells only**. The package's
+`region_land.csv` and `region_land_gaul.csv` list **PRIO-GRID land cells
+only**. `region_gaul_coded.csv` lists every cell GAUL gives a country, land
+or not, and it is what `country_month.csv` adds up (ADR-057). The package's
 `load_region_pgids("<country>")` returns every grid cell with that country's
-code, sea cells included: measured on 2026-12-01, 4,771 more cells across
-97 of the 202 countries (#590). Someone moving from the package to the file gets the land
-cells.
+code, which is the `region_gaul_coded.csv` set for that country (#590).
 
 **`index.json` also states three things about country coding that surprise
 people** — small states with no cells at all, contested places folded into the
