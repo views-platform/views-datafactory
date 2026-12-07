@@ -227,7 +227,7 @@ These ADRs form the architectural constitution of the repository.
   as moving the choice onto every reader. **Accepted 2026-12-01.**
 
 - **ADR-056** -- Every Alert Reaches One Mailbox, Once, and Nothing Else Reaches It
-  Records the alerting decisions of 2026-12-07 for this repository. The healthchecks.io heartbeat and the Better Stack status-page monitor both email one alerts mailbox, which receives nothing else; one recipient for now. ADR-051's two vendors stay, because with one mailbox no dashboard is watched routinely; this answers ADR-051 §4's "third repo" trigger for this repository only. `serving-freshness.yml` stays, as the only check on data after a successful run, and its finding is to reach the mailbox (#715). Checks are named `<service> - <what it checks>`. Decisions in other repositories are cited as of that date and not tracked; ADRs not yet numbered are placeholders. **Proposed.**
+  Records the alerting decisions of 2026-12-07 for this repository. The healthchecks.io heartbeat and the Better Stack status-page monitor both email one alerts mailbox, which receives nothing else; one recipient for now. ADR-051's two vendors stay, because with one mailbox no dashboard is watched routinely; this answers ADR-051 §4's "third repo" trigger for this repository only. `serving-freshness.yml` stays, as the only check on data after a successful run, and its finding is to reach the mailbox (#715). Checks are named `<service> - <what it checks>`. Decisions in other repositories are cited as of that date and not tracked; ADRs not yet numbered are placeholders. **Accepted 2026-12-07.**
 
 These must comply with the constitutional ADRs above.
 

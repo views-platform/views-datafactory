@@ -1,6 +1,6 @@
 # ADR-056: Every alert reaches one mailbox, once, and nothing else reaches it
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-07
 **Deciders:** Simon Polichinel von der Maase
 **Consulted:** the views-faoapi, views-crafdapi and views-publicapi maintainer sessions, through the shared proposal "Alerts across the VIEWS services" and the alerts report of 2026-12-07
