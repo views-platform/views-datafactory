@@ -463,7 +463,7 @@ class TestTheCountryMonthTable:
         zarr.consolidate_metadata(str(store))
         r = run(tmp_path, store)
         assert r.returncode == 1, r.stdout
-        assert "not the store's month_id values" in r.stderr
+        assert "are not its time axis on the VIEWS scale" in r.stderr
         assert not (tmp_path / "out" / "index.json").exists()
 
 

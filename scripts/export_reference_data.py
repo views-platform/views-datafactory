@@ -15,9 +15,10 @@ is to be readable by anything — a shell script, R, Stata, a spreadsheet — no
 to be efficient. The largest, the country-month table, is about 7 MB.
 
 It also writes the country-month table (#679): the store's extensive features
-summed per country and month over the cells of ``land_gaul`` (ADR-055), with
-the same function the installed reader uses, so a consumer reading the file
-gets the numbers a ``land`` or ``land_gaul`` request returns today.
+summed per country and month over the cells of ``land_gaul`` (ADR-055), so a
+consumer reading the file gets the numbers a ``land`` or ``land_gaul`` request
+returns today. The sums are the producer's own (``sum_by_unit``), not the
+installed reader's, which ADR-054 §5 deletes (#722).
 
 It reads the region definitions from ``region_definitions/``, not from the
 Python package, so nothing served depends on anything a consumer installs
@@ -75,6 +76,9 @@ SERVED_REGIONS = (
 # store's time chunk, about 200 MB of the 15 extensive features.
 COUNTRY_MONTH_FILE = "country_month.csv"
 COUNTRY_FEATURE = "gaul0_code"
+# The key column of the country table. It holds GAUL codes; the name is kept
+# for consumers (#585, views-models#798).
+COUNTRY_KEY = "country_id"
 MONTHS_PER_READ = 12
 
 # -1 is emitted by the grid for cells with no administrative unit — ocean,
@@ -296,23 +300,23 @@ def write_country_month(
     """Write the country-month table over ``cells``; return rows and columns.
 
     Every extensive feature, summed per (month_id, country_id) by
-    ``grid_to_country_month`` — the function the installed reader calls —
-    on the VIEWS month scale. Intensive features are not summable and static
-    ones are not per-month (ADR-048), so neither is in the table. Read a
-    year at a time: each month's sums depend only on that month.
+    ``sum_by_unit``, on the store's own ``month_id`` values. Intensive
+    features are not summable and static ones are not per-month (ADR-048), so
+    neither is in the table. Read a year at a time: each month's sums depend
+    only on that month.
 
     Raises:
         ValueError: The store does not declare its features or their
             aggregation types, or lacks the country feature or the month_id
-            coordinate; or the months summed are not the store's month_id
-            values. A table without the declaration could not tell a count
-            from an index.
+            coordinate, or its month_id values are not its time axis on the
+            VIEWS scale. A table without the declaration could not tell a
+            count from an index.
         RuntimeError: The sums do not conserve the grid (ADR-040).
     """
     import numpy as np
     import xarray as xr
 
-    from datafactory_adapters.grid_to_country_month import grid_to_country_month
+    from datafactory_compilation.unit_aggregation import sum_by_unit
     from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
 
     with xr.open_zarr(str(store), consolidated=True) as ds:
@@ -327,32 +331,35 @@ def write_country_month(
             )
         agg_types = dict(zip(names, declared, strict=True))
         features = [f for f in names if agg_types[f] == "extensive"]
-        features.append(COUNTRY_FEATURE)
         pgids = ds["pgid"].values
         parts = []
         for start in range(0, ds.sizes["time"], MONTHS_PER_READ):
             part = ds.isel(time=slice(start, start + MONTHS_PER_READ))
-            # Read as the installed reader reads it: float32, one feature
-            # at a time, fill values decoded to NaN.
-            grid = np.stack([part[f].values for f in features], axis=-1)
-            sums = grid_to_country_month(
-                grid.astype(np.float32, copy=False),
-                pgids,
-                part["time"].values.astype("datetime64[M]"),
-                features,
-                land_pgids=cells,
-                month_id_epoch=VIEWS_EPOCH_YEAR,
-                feature_agg_types=agg_types,
+            # The table numbers months by the store's own month_id. It must be
+            # the store's time axis on the VIEWS scale, or every row is on
+            # another scale (#680).
+            on_scale = (
+                (part["time"].dt.year.values - VIEWS_EPOCH_YEAR) * 12
+                + part["time"].dt.month.values
             )
-            # The month numbers are computed from the dates; they must be the
-            # store's own, or the table is on another scale (#680).
-            summed = set(sums.index.get_level_values("month_id").tolist())
-            if summed != set(part["month_id"].values.tolist()):
+            if not np.array_equal(on_scale, part["month_id"].values):
                 raise ValueError(
-                    f"the country-month table numbers months "
-                    f"{sorted(summed)[:3]}..., not the store's month_id values"
+                    f"the store's month_id values "
+                    f"{part['month_id'].values[:3].tolist()}... are not its "
+                    f"time axis on the VIEWS scale ({on_scale[:3].tolist()}...)"
                 )
-            parts.append(sums)
+            # float32, one feature at a time, fill values decoded to NaN.
+            values = np.stack([part[f].values for f in features], axis=-1)
+            parts.append(sum_by_unit(
+                values.astype(np.float32, copy=False),
+                part[COUNTRY_FEATURE].values,
+                pgids,
+                part["month_id"].values,
+                features,
+                agg_types,
+                cells,
+                key=COUNTRY_KEY,
+            ))
     table = pd.concat(parts).reset_index()
     table.to_csv(output_dir / COUNTRY_MONTH_FILE, index=False)
     return len(table), list(table.columns)
