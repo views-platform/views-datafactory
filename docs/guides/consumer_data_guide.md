@@ -388,15 +388,15 @@ These are monthly counts and fatality estimates from UCDP/GED, filtered by the p
 |---------|-------------|
 | `ghspop_pop_count` | Population count per cell (GHS-POP, JRC/Copernicus) |
 
-Population grid from the EU Joint Research Centre Global Human Settlement Layer. 5-year epochs interpolated to monthly. NaN for ocean cells.
+Population grid from the EU Joint Research Centre Global Human Settlement Layer, in persons. 5-year epochs interpolated to monthly. Cells with no population, ocean included, hold 0, not NaN: the grid is zero-filled.
 
 ### GHS-BUILT-S built-up surface (1 feature)
 
 | Feature | Description |
 |---------|-------------|
-| `ghsbuilts_built_area` | Built-up surface area per cell (GHS-BUILT-S, JRC/Copernicus) |
+| `ghsbuilts_built_area` | Built-up surface area per cell, in m² (GHS-BUILT-S, JRC/Copernicus) |
 
-Built-up surface area from the EU Joint Research Centre Global Human Settlement Layer. 5-year epochs interpolated to monthly. NaN for ocean cells.
+Built-up surface area from the EU Joint Research Centre Global Human Settlement Layer: the built-up square metres of the cell's pixels, summed, so it adds up over cells like population (extensive since 2026-12-07, #724). 5-year epochs interpolated to monthly. Cells with no built-up surface, ocean included, hold 0, not NaN (checked on the served store, 2026-12-07).
 
 ### V-Dem democracy indicators (22 features)
 

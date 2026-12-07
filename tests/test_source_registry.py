@@ -199,15 +199,20 @@ class TestFeatureAggTypes:
         agg_map = get_feature_agg_type_map()
         assert agg_map["ghsbuilts_built_area"] == "extensive"
 
-    def test_ghsbuilts_viewpoint_sums_pixels(self) -> None:
-        # The declaration follows from how the value is built; pin that.
-        from pathlib import Path
-
-        from datafactory_viewpoint.builders.ghsbuilts_v1 import (
-            GhsBuiltSViewpointConfig,
-        )
-
-        assert GhsBuiltSViewpointConfig(source_dir=Path(".")).aggregation == "sum"
+    def test_the_extensive_features_are_exactly_these(self) -> None:
+        # Pinned by name, not by count: a swap that keeps the totals (one
+        # count declared intensive, one index declared extensive) would
+        # otherwise pass. That the built-up area is a sum of m² is pinned by
+        # the conservation tests in test_ghsbuilts_viewpoint.py (#724).
+        agg_map = get_feature_agg_type_map()
+        extensive = {f for f, t in agg_map.items() if t == "extensive"}
+        assert extensive == {
+            "ged_sb_best", "ged_ns_best", "ged_os_best",
+            "ged_sb_count", "ged_ns_count", "ged_os_count",
+            "acled_count", "acled_battles", "acled_explosions", "acled_vac",
+            "acled_protests", "acled_riots", "acled_strategic", "acled_fatalities",
+            "ghspop_pop_count", "ghsbuilts_built_area",
+        }
 
     def test_vdem_features_are_intensive(self) -> None:
         agg_map = get_feature_agg_type_map()

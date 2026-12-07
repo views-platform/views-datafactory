@@ -5,6 +5,9 @@
 **Supersedes:** None
 **Related:** ADR-012 (graph architecture), ADR-023 (viewpoint invariants), ADR-024 (compilation grid invariants), ADR-040 (count conservation)
 
+> **Amended 2026-12-07** — see the *Amendment* at the end. `ghsbuilts_*` is extensive (summed square
+> metres), not an index; the feature-type table below lists it under the wrong row.
+
 ## Context
 
 Data soundness invariants are scattered across three ADRs (023, 024, 040) with no single document defining what "soundness" means for the assembled grid or how invariants chain across layers. This ADR consolidates the definition and maps the current state of verification.
@@ -144,3 +147,12 @@ Both rows now say what they do and do not cover.
 keeping it honest: a `Gap` cell saying *"None"* is a claim that **no** property of that boundary
 is unverified, which is almost never true. Prefer naming what the listed test covers. A table
 that records *"None"* fifteen times reads as a certificate, and this one was cited as such.
+
+## Amendment 2026-12-07: GHS-BUILT-S is extensive
+
+Recorded by story 4 of epic #720 (#724), with the amendments of the same date to ADR-048 and ADR-040.
+
+The feature-type table under *Context* lists `ghsbuilts_*` among the intensive features ("indices",
+"averaging", no conservation). `ghsbuilts_built_area` is built-up area in square metres summed over
+each cell's pixels, so it belongs in the extensive row: it is summed, and conservation applies to it.
+The registry declares it extensive from this date.

@@ -388,7 +388,7 @@ and it is already out of the nightly path. Retiring it is not done here.
 
 Recorded by story 4 of epic #720 (#724). It corrects a description; the Decision is unchanged.
 
-*Context* lists "built-up surface fractions (GHS-BUILT-S)" among the intensive quantities, and later
-sections repeat "built-up fraction". The served value is built-up area in square metres, summed over
+The section *Invariant 1*, under "what count data means", lists "built-up surface fractions
+(GHS-BUILT-S)" among the intensive quantities, and two later passages repeat "built-up fraction". The served value is built-up area in square metres, summed over
 each cell's pixels (ADR-048, amendment of the same date). It is therefore an extensive quantity:
 conservation applies to it, and its country totals are a sum, like population.
