@@ -486,7 +486,12 @@ See ADR-018 for the rationale.
    - **Grace period:** 48 hours (the run takes ~6 hours; 48h still leaves
      room for delays, restarts, and weekend non-response)
    - **Tags:** `views`, `datafactory`, `hetzner`
-3. Copy the ping URL: `https://hc-ping.com/<uuid>`
+3. Under **Integrations**, keep exactly one e-mail integration, to the
+   alerts mailbox `simmaa.alerts@gmail.com`, and none to the work
+   address. Leave periodic reports and reminders **off**: they go to the
+   login address, not to the integration, so they would land outside the
+   alerts mailbox. As configured since 2026-12-07 (#713).
+4. Copy the ping URL: `https://hc-ping.com/<uuid>`
 
 #### Set the environment variable
 
@@ -980,7 +985,10 @@ The script has an error trap. If any step fails:
 1. A file `logs/pipeline_failure.json` is written with the step name,
    exit code, and timestamp
 2. The console/log shows `PIPELINE FAILED at step: <name>`
-3. If `ALERT_EMAIL` is set and `mail` is installed, an email is sent
+3. If `ALERT_EMAIL` is set and `mail` is installed, an email is sent.
+   No `mail` command is installed on views-datafactory-00 (checked
+   2026-12-07), so this step sends nothing there; the healthchecks.io
+   alert in section 4.6 is the one that reaches you.
 
 **Data is never corrupted by a failure.** The old data from the
 previous month stays in place. Consumers continue to see the last

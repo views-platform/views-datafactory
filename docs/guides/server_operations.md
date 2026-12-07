@@ -401,7 +401,10 @@ here. See C-331 and `docs/guides/monitoring.md` §7.
    (free tier). Schedule: match the cron cadence (currently monthly,
    21st at 00:00). **As configured 2026-08-10: 30-day period, 48-hour
    grace** — verified against the live check, not inferred. The full
-   run takes ~4.5 h (last observed run: 4 h 31 m).
+   run takes ~4.5 h (last observed run: 4 h 31 m). Give the check one
+   e-mail integration, to the alerts mailbox `simmaa.alerts@gmail.com`,
+   and keep reports and reminders off, because those go to the login
+   address instead (as configured since 2026-12-07, #713).
 2. Add the ping URL to the deploy user's profile:
 
    ```bash
@@ -489,8 +492,8 @@ ping semantics (`/start`, `/fail`, bare success) are the same
 convention Uptime Kuma and Better Stack heartbeats accept. Swapping
 vendors is a one-line URL change plus recreating the check + alert
 recipients on the new vendor's side (recipients live in the vendor
-dashboard; keep a note of them here when they change: currently the
-operator's PRIO address).
+dashboard; keep a note of them here when they change: since 2026-12-07
+the alerts mailbox, `simmaa.alerts@gmail.com`, and nothing else).
 
 ---
 

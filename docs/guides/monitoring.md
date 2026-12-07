@@ -17,8 +17,8 @@ substitutes for another:
 
 | Mechanism | Answers | Cadence | Reaches you by |
 |---|---|---|---|
-| healthchecks.io heartbeat | *did the monthly pipeline run?* | push; 30-day period + 48 h grace | e-mail |
-| Better Stack monitor | *is the data reachable right now?* | poll, 3 min | e-mail |
+| healthchecks.io heartbeat | *did the monthly pipeline run?* | push; 30-day period + 48 h grace | e-mail to the alerts mailbox |
+| Better Stack monitor | *is the data reachable right now?* | poll, 3 min | e-mail to the alerts mailbox |
 | `serving-freshness.yml` | *is what it serves still current?* | daily 07:00 UTC | opens a GitHub issue |
 
 The pipeline writes files on the host. Caddy serves them over HTTP. **They fail independently.**
@@ -29,22 +29,35 @@ and pinging — green light, no data, detected never. That was C-335.
 workflow logs it and exits *without* opening an issue, because Better Stack has already alerted
 within three minutes. Two alarms for one event is how people learn to ignore both.
 
+**The alerts mailbox.** Since 2026-12-07 every alert from both vendors goes to one mailbox,
+`simmaa.alerts@gmail.com`, which receives nothing else, and to no other address (#713). A test
+incident and its recovery arrived there and not in the work mail. There is one recipient for
+now; ADR-032's gate G3 asks for two, and that change is left to a later ADR round.
+
+**Why the freshness workflow still opens an issue.** It is the only one of the three that sees
+data that is old or degraded after a pipeline run that *succeeded*: the heartbeat sees only a run
+that failed or never ran, and Better Stack sees only whether the page loads. It had opened no
+issue as of 2026-12-07, and its last 30 runs were green, so it adds no noise. Whether its alert
+should also reach the alerts mailbox is an open question for the operator.
+
 ## 2. Better Stack account
 
 | | |
 |---|---|
 | Provider | Better Stack (Uptime product), https://betterstack.com |
 | Owner | Simon Polichinel (PRIO) — same account as views-faoapi |
+| Alerts go to | `simmaa.alerts@gmail.com`, the account's own e-mail. The free tier e-mails only the primary responder; another responder or an outside address needs a paid plan (checked in the app, 2026-12-07) |
 | Plan | **Free tier.** 10 monitors, 3-minute checks, e-mail alerting |
 | Credentials | Team password manager, not here |
 
-The account also holds views-faoapi's monitor. Monitor names are prefixed so they do not get
-confused during an incident.
+The account also holds the monitors of views-faoapi, views-crafdapi and views-publicapi. Monitor
+names start with the repository name so they do not get confused during an incident.
 
 ## 3. The monitor, exactly as configured
 
 | Field | Value |
 |---|---|
+| Name | `views-datafactory - status page answers` |
 | URL | `http://204.168.219.108/status.html` |
 | Alert type | `URL becomes unavailable` |
 | Interval | 3 minutes |
@@ -64,8 +77,9 @@ Ours does not.
 was delivered and read. If you add a monitor later, do the same — a monitor that can detect a
 problem but cannot reach anyone is not a monitor.
 
-> **Add the sender to your safe-senders list.** The first test alert arrived with *"Some content in
-> this message has been blocked because the sender isn't in your Safe senders list."* An alert that
+> **Keep the senders out of spam in the alerts mailbox.** The first test alert, sent to the work
+> address in 2026-08, arrived with *"Some content in this message has been blocked because the
+> sender isn't in your Safe senders list."* The same applies to the alerts mailbox: an alert that
 > lands in junk is an alert you will not act on.
 
 ## 4. The freshness workflow
