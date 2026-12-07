@@ -68,15 +68,14 @@ N_CELLS = DEFAULT_GRID_CONFIG.n_cells
 # combined metadata, the copy readers open, never recomputed here.
 FROM_THE_STORE = ("contract_version", "build_commit")
 
-# Regions whose cell membership cannot be derived from anything else we
-# serve, so they have to be published. "global" is omitted on purpose: it
-# is every cell, 1..259200, and the index says so. Country membership is
-# omitted too — a consumer derives it from the gaul0_code feature in the
-# grid plus gaul0_countries.csv.
+# The served regions are declared in region_definitions/regions.toml
+# (ADR-057). "global" is not served: it is every cell, 1..259200, and the
+# index says so.
 
-# The country-month table (#679), over the land_gaul cells (ADR-055): the feature
-# that names each cell's country, and how many months are read at once — the
-# store's time chunk, about 200 MB of the 15 extensive features.
+# The country-month table (#679), over the cells of its declared region
+# (ADR-057): the feature that names each cell's country, and how many months
+# are read at once — the store's time chunk, about 200 MB of the 15 extensive
+# features.
 COUNTRY_MONTH_FILE = "country_month.csv"
 COUNTRY_FEATURE = "gaul0_code"
 # The key column of the country table. It holds GAUL codes; the name is kept
@@ -123,8 +122,12 @@ def build_admin_table(gaul_dir: Path, level: int) -> pd.DataFrame:
 
 # The declared cell sets (ADR-057): base sets, regions and tables.
 REGIONS_FILE = "regions.toml"
-# The table names the file must declare a region for.
+# The tables the file must declare a region for, and the only ones it may.
 DECLARED_TABLES = ("country_month",)
+# Regions the index's prose describes by name, so the file must declare them.
+REQUIRED_REGIONS = (
+    "land", "land_gaul", "gaul_coded", "africa_me_legacy", "africa_me_gaul",
+)
 # The store features a base set may be read from. Only the country code is
 # needed today; another coding is added here and in ADR-057 together.
 BASE_SET_FEATURES = ("gaul0_code",)
@@ -160,16 +163,24 @@ def read_definitions(definitions_dir: Path) -> Definitions:
     except (OSError, tomllib.TOMLDecodeError) as exc:
         msg = f"cannot read the declared cell sets at {path}: {exc}"
         raise ValueError(msg) from exc
-    if set(raw) != {"base_sets", "regions", "tables"}:
+    if set(raw) != {"base_sets", "regions", "tables"} or not all(
+        isinstance(raw[k], dict) for k in raw
+    ):
         raise ValueError(
-            f"{path} must declare exactly base_sets, regions and tables; "
-            f"it declares {sorted(raw)}"
+            f"{path} must declare exactly the tables base_sets, regions and "
+            f"tables; it declares {sorted(raw)}"
         )
     base_sets, regions, tables = raw["base_sets"], raw["regions"], raw["tables"]
 
     for name, base in base_sets.items():
+        if not isinstance(base, dict):
+            raise ValueError(f"base set {name!r} must be a table, not {base!r}")
         sources = {"cells", "store_feature"} & set(base)
-        if len(sources) != 1 or set(base) - {"cells", "store_feature", "describes"}:
+        if (
+            len(sources) != 1
+            or "describes" not in base
+            or set(base) - {"cells", "store_feature", "describes"}
+        ):
             raise ValueError(
                 f"base set {name!r} must name exactly one of cells or "
                 f"store_feature, plus describes; it has {sorted(base)}"
@@ -181,6 +192,16 @@ def read_definitions(definitions_dir: Path) -> Definitions:
             )
 
     for name, definition in regions.items():
+        if not isinstance(definition, (str, dict)):
+            raise ValueError(
+                f"region {name!r} must be an expression or {{ cells = ... }}, "
+                f"not {definition!r}"
+            )
+        if name in base_sets and definition != name:
+            raise ValueError(
+                f"region {name!r} shares a base set's name, so it must be "
+                f"exactly that base set, not {definition!r} (ADR-057)"
+            )
         if isinstance(definition, dict):
             if set(definition) != {"cells"}:
                 raise ValueError(
@@ -210,6 +231,18 @@ def read_definitions(definitions_dir: Path) -> Definitions:
     missing = [t for t in DECLARED_TABLES if t not in tables]
     if missing:
         raise ValueError(f"{path} declares no region for the table(s) {missing}")
+    unknown_tables = sorted(set(tables) - set(DECLARED_TABLES))
+    if unknown_tables:
+        raise ValueError(
+            f"{path} declares {unknown_tables}, which this exporter does not "
+            f"write; the tables it writes are {list(DECLARED_TABLES)}"
+        )
+    absent = [r for r in REQUIRED_REGIONS if r not in regions]
+    if absent:
+        raise ValueError(
+            f"{path} does not declare the region(s) {absent}, which the "
+            "served index describes by name"
+        )
     for table, region in tables.items():
         if region not in regions:
             raise ValueError(
@@ -304,12 +337,37 @@ def country_codes_from_store(store: Path) -> dict[int, int]:
     return dict(zip(pgid[:].ravel().tolist(), codes.astype(int).tolist(), strict=True))
 
 
+def check_tracked_land_gaul(
+    definitions: Definitions,
+    cells_of_region: dict[str, list[int]],
+    tracked_land_gaul: set[int],
+) -> None:
+    """The tracked ``land_gaul_pgids.json`` must equal the declared land_gaul.
+
+    The frozen package mirrors the tracked list, so installed readers get it;
+    the served file is computed from ``regions.toml``. The two must not drift.
+
+    Raises:
+        ValueError: They differ.
+    """
+    differ = sorted(tracked_land_gaul ^ set(cells_of_region["land_gaul"]))
+    if differ:
+        raise ValueError(
+            f"{len(differ)} cell(s) differ between the tracked "
+            f"land_gaul_pgids.json and the declared land_gaul "
+            f"({describe_region(definitions, 'land_gaul')}; first: "
+            f"{differ[:5]}). If the grid's country codes changed, regenerate "
+            "the tracked list with scripts/generate_land_gaul_region.py; if "
+            "regions.toml's land_gaul changed, that is a contract change "
+            "(ADR-057)."
+        )
+
+
 def write_region_files(
     output_dir: Path,
     definitions: Definitions,
     cells_of_region: dict[str, list[int]],
     code_of: dict[int, int],
-    tracked_land_gaul: set[int],
 ) -> dict[str, int]:
     """Write one cell-id list per declared region.
 
@@ -317,10 +375,7 @@ def write_region_files(
     (#669).
 
     Raises:
-        ValueError: A served cell is not in the store's grid; or the tracked
-            ``land_gaul_pgids.json``, which the frozen package's copy mirrors,
-            differs from the declared ``land_gaul``. The tracked list is then
-            stale against the grid.
+        ValueError: A served cell is not in the store's grid.
     """
     served = set().union(*cells_of_region.values())
     absent = sorted(served - set(code_of))
@@ -329,17 +384,6 @@ def write_region_files(
             f"{len(absent)} served cell(s) are not in the store's pgid "
             f"(first: {absent[:5]}); the definitions describe another grid"
         )
-    if "land_gaul" in cells_of_region:
-        differ = sorted(tracked_land_gaul ^ set(cells_of_region["land_gaul"]))
-        if differ:
-            raise ValueError(
-                f"{len(differ)} cell(s) differ between the tracked "
-                f"land_gaul_pgids.json and the declared land_gaul "
-                f"({describe_region(definitions, 'land_gaul')}; first: "
-                f"{differ[:5]}). Regenerate the tracked list with "
-                "scripts/generate_land_gaul_region.py."
-            )
-
     written: dict[str, int] = {}
     for region, pgids in cells_of_region.items():
         filename = f"region_{region}.csv"
@@ -534,20 +578,21 @@ def cells_per_country(code_of: dict[int, int], cells: set[int]) -> dict[int, int
 
 
 def check_codes_are_named(cells_of: dict[int, int], countries: pd.DataFrame) -> None:
-    """Refuse a code the store gives land cells that the country table lacks.
+    """Refuse a code the store gives a counted cell that the country table lacks.
 
     The region files take codes from the store and the country table takes
     names from GAUL. A code in one and not the other means the store was
     exported from a different GAUL than the one read here.
 
     Raises:
-        ValueError: The store gives a land_gaul cell an unnamed code.
+        ValueError: The store gives a cell of the country table's region an
+            unnamed code.
     """
     named = set(countries["gaul0_code"].astype(int))
     unnamed = sorted(c for c in cells_of if c != NO_UNIT_CODE and c not in named)
     if unnamed:
         raise ValueError(
-            f"the store gives land cells gaul0_code(s) {unnamed[:5]} that "
+            f"the store gives counted cells gaul0_code(s) {unnamed[:5]} that "
             "gaul0_countries.csv does not name; the store and the GAUL "
             "tables come from different GAUL data"
         )
@@ -593,7 +638,7 @@ DISPUTED_UNITS: tuple[tuple[str, int, str], ...] = (
 def build_index(
     written: dict[str, int],
     from_store: dict,
-    cells_of: dict[int, int],
+    n_cells_of_country: dict[int, int],
     n_units: int,
     country_month_columns: list[str],
     definitions: Definitions,
@@ -616,7 +661,7 @@ def build_index(
     legacy_gaul = written["region_africa_me_gaul.csv"]
     table_region = definitions.tables["country_month"]
     table_cells = written[f"region_{table_region}.csv"]
-    n_units_served = len([c for c in cells_of if c != NO_UNIT_CODE])
+    n_units_served = len([c for c in n_cells_of_country if c != NO_UNIT_CODE])
     return {
         # The store this set was generated with (#678). A consumer checks
         # these against the store's own attributes before using both.
@@ -636,10 +681,11 @@ def build_index(
         # the data.
         "declared_cell_sets": {
             "rule": (
-                "Each region is a base set, base sets joined by 'and' or "
-                "'or', or a tracked cell list. Each table names the region "
-                "whose cells it adds up. Declared in region_definitions/"
-                "regions.toml of the views-datafactory repository (ADR-057)."
+                "Each region is a base set; base sets joined by one "
+                "operator, 'and' or 'or', never both; or a tracked cell list. "
+                "Each table names the region whose cells it adds up. Declared "
+                "in region_definitions/regions.toml of the views-datafactory "
+                "repository (ADR-057)."
             ),
             "base_sets": {
                 name: base["describes"]
@@ -663,28 +709,31 @@ def build_index(
                 f"strict subset of land: the same cells minus those {no_country}."
             ),
             "which_to_use": (
-                "land_gaul if every cell must carry a country, which is "
-                "what country-level aggregation needs. land if you want all "
-                f"land and can tolerate {no_country} cells with no country."
+                f"region_{table_region}.csv if your totals must match "
+                "country_month.csv, which adds up its cells. land_gaul if "
+                "every cell must carry a country and only PRIO-GRID land "
+                "should count. land if you want all PRIO-GRID land and can "
+                f"tolerate {no_country} cells with no country."
             ),
             "one_country": (
-                "the land cells of one country: filter region_land_gaul.csv "
-                "on gaul0_code, with the code from gaul0_countries.csv. The "
-                "code in that file is the grid's own gaul0_code for the cell. "
-                "Only land cells are listed; cells of a country's code at "
-                "sea are in the grid's gaul0_code feature only."
+                f"the cells of one country: filter region_{table_region}.csv "
+                "on gaul0_code, with the code from gaul0_countries.csv; "
+                "these are the cells its country-month rows add up. Filter "
+                "region_land_gaul.csv instead for its PRIO-GRID land cells "
+                "only. The code in either file is the grid's own gaul0_code "
+                "for the cell."
             ),
             "one_macro_region": (
-                "filter region_land_gaul.csv on the gaul0_codes that "
-                "macro_regions.csv lists for that region. A country it lists "
-                "with an empty code has no cells."
+                f"filter region_{table_region}.csv on the gaul0_codes that "
+                "macro_regions.csv lists for that region; its total is then "
+                "the sum of those countries' country_month.csv rows. A "
+                "country it lists with an empty code has no cells."
             ),
             "gaul_coded": (
-                f"the {written.get('region_gaul_coded.csv', 0):,} cells GAUL "
-                "gives a country, land or not. It adds to land_gaul the cells "
+                f"the {written['region_gaul_coded.csv']:,} cells GAUL gives "
+                "a country, land or not. It adds to land_gaul the cells "
                 "PRIO-GRID's land leaves out: Antarctica, Greenland, "
-                "territories that are not states, and island cells. The "
-                "country-month table adds up these cells."
+                "territories that are not states, and island cells."
             ),
             "africa_me_legacy_and_africa_me_gaul": (
                 f"Africa and the Middle East, {legacy:,} and {legacy_gaul:,} "
@@ -744,9 +793,9 @@ def build_index(
                 ),
                 "known_cases": [
                     *(
-                        f"{name} (code {code}, {cells_of[code]} cells in "
-                        f"land_gaul){' ' + where if where else ''}"
-                        if cells_of.get(code)
+                        f"{name} (code {code}, {n_cells_of_country[code]} cells "
+                        f"in {table_region}){' ' + where if where else ''}"
+                        if n_cells_of_country.get(code)
                         else f"{name} (code {code}){' ' + where if where else ''}"
                         "; no cells in any served region"
                         for name, code, where in DISPUTED_UNITS
@@ -760,9 +809,10 @@ def build_index(
                 "rows": written["gaul0_countries.csv"],
                 "describes": (
                     "the gaul0_code feature in the grid. Of its "
-                    f"{n_units} units, {n_units_served} have cells in land "
-                    "or land_gaul; filtering those regions for any of the "
-                    "others returns nothing, with no error."
+                    f"{n_units} units, {n_units_served} have cells in "
+                    f"region_{table_region}.csv and so rows in the "
+                    "country-month table; filtering that region for any of "
+                    "the others returns nothing, with no error."
                 ),
             },
             "gaul1_admin1.csv": {
@@ -794,13 +844,6 @@ def build_index(
                     f"({describe_region(definitions, table_region)}; ADR-057). "
                     "month_id is on the grid's month_id scale; country_id is "
                     "the grid's gaul0_code. "
-                    + (
-                        "Every cell GAUL gives a country is counted, including "
-                        "Antarctica, Greenland and territories that PRIO-GRID's "
-                        "land leaves out, so for some countries a row is higher "
-                        "than a land or land_gaul request returns. "
-                        if table_region == "gaul_coded" else ""
-                    )
                     + "Intensive features (indices) cannot be summed and "
                     "static ones do not vary by month, so neither is in this "
                     "table; read them from the grid. Months after the grid's "
@@ -818,6 +861,10 @@ def build_index(
                     "rows": written[f"region_{region}.csv"],
                     "describes": f"the cells of region '{region}'",
                     "definition": describe_region(definitions, region),
+                    "added_up_by": sorted(
+                        f"{table}.csv" for table, named in definitions.tables.items()
+                        if named == region
+                    ),
                 }
                 for region in definitions.regions
             },
@@ -905,19 +952,22 @@ def main() -> int:
         cells_of_region = resolve_regions(definitions, args.definitions_dir, code_of)
         tracked_land_gaul = set(json.loads(
             (args.definitions_dir / "land_gaul_pgids.json").read_text()))
+        # A store of another grid is named as that before any comparison.
         written.update(write_region_files(
-            staging, definitions, cells_of_region, code_of, tracked_land_gaul,
+            staging, definitions, cells_of_region, code_of,
         ))
+        check_tracked_land_gaul(definitions, cells_of_region, tracked_land_gaul)
         written["macro_regions.csv"] = write_macro_regions(
             staging, tables["gaul0_countries.csv"], args.definitions_dir,
         )
 
         countries = tables["gaul0_countries.csv"]
-        land_gaul = set(cells_of_region["land_gaul"])
-        cells_of = cells_per_country(code_of, land_gaul)
         table_region = definitions.tables["country_month"]
         table_cells = set(cells_of_region[table_region])
-        check_codes_are_named(cells_per_country(code_of, table_cells), countries)
+        # Cells per country over the table's region: the counts the index
+        # states are then the cells the country table adds up.
+        n_cells_of_country = cells_per_country(code_of, table_cells)
+        check_codes_are_named(n_cells_of_country, countries)
         # Units in the country table, not counting the -1 "no unit" row.
         n_units = int((countries["gaul0_code"] != NO_UNIT_CODE).sum())
         # ADR-057: the table adds up the cells of its declared region.
@@ -925,8 +975,8 @@ def main() -> int:
             staging, args.store, table_cells,
         )
         index = build_index(
-            written, from_store, cells_of, n_units, country_month_columns,
-            definitions,
+            written, from_store, n_cells_of_country, n_units,
+            country_month_columns, definitions,
         )
         (staging / "index.json").write_text(json.dumps(index, indent=2) + "\n")
     except (ValueError, KeyError, OSError, RuntimeError) as exc:

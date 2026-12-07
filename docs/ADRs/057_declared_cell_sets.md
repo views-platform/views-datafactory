@@ -173,3 +173,17 @@ mask, not a statement about where conflict or people are.
 - #668 (why `land` excludes territories), #699 (the question this answers), #719 (what views-models
   needs), epic #720, story #721 (this ADR), story #723 (the file and the change).
 - PRIO-GRID Codebook, `landarea` entry; Weidmann, Kuse & Gleditsch (2010), CShapes.
+
+## Amendment 2026-12-07: the expression rule, as implemented
+
+Recorded by story 3 of epic #720 (#723). It makes *The file* above exact; nothing else changes.
+
+- A region written from base sets uses **one** operator: `and` or `or`, never both, and no
+  parentheses. A file that mixes them is refused. Three or more sets joined by one operator are
+  allowed.
+- A region that shares a base set's name must be exactly that base set; anything else is refused.
+- A region written from base sets carries each cell's `gaul0_code` in its served file; a tracked
+  cell list does not.
+- Every base set must say what it `describes`; the text is published in `index.json`.
+- The file must declare the regions the served index describes by name (`land`, `land_gaul`,
+  `gaul_coded` and the two Africa sets) and exactly the tables the exporter writes.

@@ -280,7 +280,7 @@ A forgotten step fails a check instead of being found by a consumer.
 That last command must print `223,Afghanistan,AFG`. If it prints nothing, the
 symlink or the generation step did not happen.
 
-Ten files are written:
+Eleven files are written:
 
 | File | Rows | What it is |
 |---|---:|---|

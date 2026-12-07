@@ -108,7 +108,7 @@ class TestTheIndex:
         assert f"all {n_land:,} land cells. {n_land - n_land_gaul} of them" in text
         assert f"the {n_land_gaul:,} land cells that do have a country" in text
         assert f"Africa and the Middle East, {len(legacy) - 2:,} and" in text
-        assert "Western Sahara (code 167, 9 cells in land_gaul)" in text
+        assert "Western Sahara (code 167, 9 cells in gaul_coded)" in text
         files = index["files"]
         assert files["region_land.csv"]["rows"] == n_land
         assert files["region_land_gaul.csv"]["rows"] == n_land_gaul
@@ -346,10 +346,12 @@ class TestAStoreThatCannotBeTrustedIsRefused:
         write_store(store, self.ATTRS, codes={land_gaul[-1]: 167})
         assert run(tmp_path, store).returncode == 0
         index = json.loads((tmp_path / "out" / "index.json").read_text())
-        served = pd.read_csv(tmp_path / "out" / "region_land_gaul.csv")
+        # The count is over the country table's region (gaul_coded, ADR-057).
+        served = pd.read_csv(tmp_path / "out" / "region_gaul_coded.csv")
         n = int((served["gaul0_code"] == 167).sum())
         assert n == 5
-        assert f"Western Sahara (code 167, {n} cells in land_gaul)" in json.dumps(index)
+        text = json.dumps(index)
+        assert f"Western Sahara (code 167, {n} cells in gaul_coded)" in text
 
 
 class TestTheCountryMonthTable:
@@ -534,25 +536,30 @@ class TestTheDeclaredCellSets:
     """ADR-057: every served region and table cell set comes from regions.toml."""
 
     @pytest.fixture
-    def out(self, tmp_path: Path) -> Path:
+    def run_out(self, tmp_path: Path) -> tuple[Path, Path]:
+        """The store and the published set made from it."""
         from reference_support import fixture_codes
 
         store = tmp_path / "grid.zarr"
         kuril = {c: v for c, v in fixture_codes().items() if v == 249}
         write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
                     codes=kuril)
-        self.store = store
         r = run(tmp_path, store)
         assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
-        return tmp_path / "out"
+        return store, tmp_path / "out"
+
+    @pytest.fixture
+    def out(self, run_out: tuple[Path, Path]) -> Path:
+        return run_out[1]
 
     def test_every_served_region_equals_its_declared_definition(
-        self, out: Path,
+        self, run_out: tuple[Path, Path],
     ) -> None:
         import numpy as np
         import zarr
 
-        group = zarr.open_consolidated(str(self.store), mode="r")
+        store, out = run_out
+        group = zarr.open_consolidated(str(store), mode="r")
         codes = dict(zip(group["pgid"][:].ravel().tolist(),
                          group["gaul0_code"][0].ravel().astype(int).tolist(),
                          strict=True))
@@ -580,11 +587,29 @@ class TestTheDeclaredCellSets:
     def test_the_index_publishes_every_definition(self, out: Path) -> None:
         index = json.loads((out / "index.json").read_text())
         declared = index["declared_cell_sets"]
-        assert declared["regions"]["land_gaul"] == "priogrid_land and gaul_coded"
+        assert declared["regions"] == {
+            "land": "priogrid_land",
+            "land_gaul": "priogrid_land and gaul_coded",
+            "gaul_coded": "gaul_coded",
+            "africa_me_legacy": "the tracked cell list africa_me_legacy_pgids.json",
+            "africa_me_gaul": "the tracked cell list africa_me_gaul_pgids.json",
+        }
         assert declared["tables"] == {"country_month": "gaul_coded"}
         assert set(declared["base_sets"]) == {"priogrid_land", "gaul_coded"}
         files = index["files"]
-        assert files["region_gaul_coded.csv"]["definition"] == "gaul_coded"
+        for region, definition in declared["regions"].items():
+            assert files[f"region_{region}.csv"]["definition"] == definition
+        assert files["region_gaul_coded.csv"]["added_up_by"] == ["country_month.csv"]
+        assert files["region_land_gaul.csv"]["added_up_by"] == []
+
+    def test_the_prose_follows_the_declared_table_region(self, out: Path) -> None:
+        index = json.loads((out / "index.json").read_text())
+        guide = index["choosing_a_region"]
+        assert "region_gaul_coded.csv" in guide["one_country"]
+        assert "region_gaul_coded.csv" in guide["one_macro_region"]
+        table = index["files"]["country_month.csv"]
+        assert table["region"] == "gaul_coded"
+        assert "region_gaul_coded.csv" in table["describes"]
 
 
 class TestTheDeclarationIsChecked:
@@ -624,7 +649,16 @@ class TestTheDeclarationIsChecked:
          "only ['gaul0_code'] are supported"),
         ('[tables]\ncountry_month = "gaul_coded"', '[tables]', "declares no region"),
         ('[tables]', '[colours]\nred = 1\n\n[tables]',
-         "exactly base_sets, regions and tables"),
+         "exactly the tables base_sets, regions and tables"),
+        ('gaul_coded = "gaul_coded"', 'gaul_coded = "priogrid_land"',
+         "shares a base set's name"),
+        ('country_month = "gaul_coded"',
+         'country_month = "gaul_coded"\nadmin9_month = "land"',
+         "which this exporter does not write"),
+        ('land = "priogrid_land"\n', '', "does not declare the region(s) ['land']"),
+        ('describes = "every cell whose gaul0_code',
+         'about = "every cell whose gaul0_code', "plus describes"),
+        ('land = "priogrid_land"', 'land = 3', "must be an expression"),
     ])
     def test_a_malformed_declaration_is_refused(
         self, tmp_path: Path, old: str, new: str, message: str,
