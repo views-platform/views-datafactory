@@ -5,6 +5,9 @@
 **Deciders:** Simon Polichinel von der Maase
 **Related:** ADR-003 (declarations over inference), ADR-040 (count conservation), ADR-045 (data soundness invariants)
 
+> **Amended 2026-12-07** — see the *Amendment* at the end. `ghsbuilts_built_area` is extensive, not
+> intensive: it is summed square metres of built-up surface, not a fraction.
+
 ---
 
 ## Context
@@ -99,3 +102,24 @@ These costs are accepted. The migration period is bounded to one PR.
 ## Implementation Notes
 
 The canonical implementation is the `feature_agg_types` field on `SourceEntry` in `src/datafactory_provenance/source_registry.py`, propagated through `scripts/assemble_grid.py` into provenance, and consumed by `src/datafactory_adapters/grid_to_country_month.py` and `src/datafactory_adapters/_conservation.py`.
+
+## Amendment 2026-12-07: built-up area is a quantity, not a ratio
+
+Recorded by story 4 of epic #720 (#724).
+
+The tables above declare `ghsbuilts_built_area` **intensive**, and call it an index or ratio. The value
+is neither. The GHS-BUILT-S viewpoint sums the built-up square metres of the 30-arcsecond pixels in
+each cell (`GhsBuiltSViewpointConfig.aggregation = "sum"`), and `docs/sources/ghsbuilts.md` validates
+exactly that sum against JRC's published totals. Square metres per cell add up over cells as people per
+cell do, so the feature is **extensive**.
+
+**What changes.**
+- The registry declares it `extensive`. There are now 16 extensive and 26 intensive features; static
+  stays at 37.
+- It is summed into the country table, and into the admin tables that follow, as the 16th count
+  column.
+- The meaning of a published field changes, so `contract_version` is incremented in the same
+  release (story #728).
+
+**Checked on the served store on 2026-12-07:** no missing value in any coded cell at seven sampled
+months. The global total rises from about 244,000 km² in 1989 to about 498,000 km² in 2026.

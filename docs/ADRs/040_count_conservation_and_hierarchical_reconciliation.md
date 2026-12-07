@@ -5,6 +5,9 @@
 **Deciders:** Simon Polichinel von der Maase
 **Applies:** ADR-012 (Four-Layer Data Architecture), ADR-013 (Consolidation Principles), ADR-014 (Viewpoints as Derived Views), ADR-024 (Compilation Grid Invariants), ADR-025 (Country Identity Uses GAUL Codes)
 
+> **Amended 2026-12-07** — see the last *Amendment*. GHS-BUILT-S is a built-up area in square metres,
+> an extensive quantity, not a "built-up surface fraction".
+
 ---
 
 ## Context
@@ -380,3 +383,12 @@ and it is already out of the nightly path. Retiring it is not done here.
 - FAO GAUL Release Note 02 — area-majority assignment specification for gridded data
 - Tollefsen, Strand, Buhaug (2012). "PRIO-GRID: A unified spatial data structure." *Journal of Peace Research* 49(2): 363–374.
 - Pacioli (1494). *Summa de Arithmetica, Geometria, Proportioni et Proportionalità*. Venice. — double-entry bookkeeping as the original count conservation invariant.
+
+## Amendment 2026-12-07: GHS-BUILT-S is extensive
+
+Recorded by story 4 of epic #720 (#724). It corrects a description; the Decision is unchanged.
+
+*Context* lists "built-up surface fractions (GHS-BUILT-S)" among the intensive quantities, and later
+sections repeat "built-up fraction". The served value is built-up area in square metres, summed over
+each cell's pixels (ADR-048, amendment of the same date). It is therefore an extensive quantity:
+conservation applies to it, and its country totals are a sum, like population.

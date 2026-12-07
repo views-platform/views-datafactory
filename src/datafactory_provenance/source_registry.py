@@ -162,8 +162,11 @@ PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
         features=(
             "ghsbuilts_built_area",
         ),
+        # Square metres of built-up surface summed over the cell's pixels
+        # (ghsbuilts_v1, aggregation "sum"): a quantity, so it adds up over
+        # cells like population (#724; ADR-048 amendment of 2026-12-07).
         feature_agg_types=(
-            "intensive",
+            "extensive",
         ),
         slo_hours=None,
         ledger_path=Path(

@@ -164,15 +164,15 @@ class TestFeatureAggTypes:
         all_feats = get_all_features()
         assert set(agg_map.keys()) == set(all_feats)
 
-    def test_extensive_count_is_15(self) -> None:
+    def test_extensive_count_is_16(self) -> None:
         agg_map = get_feature_agg_type_map()
         extensive = [f for f, t in agg_map.items() if t == "extensive"]
-        assert len(extensive) == 15
+        assert len(extensive) == 16
 
-    def test_intensive_count_is_27(self) -> None:
+    def test_intensive_count_is_26(self) -> None:
         agg_map = get_feature_agg_type_map()
         intensive = [f for f, t in agg_map.items() if t == "intensive"]
-        assert len(intensive) == 27
+        assert len(intensive) == 26
 
     def test_static_count_is_37(self) -> None:
         agg_map = get_feature_agg_type_map()
@@ -193,9 +193,21 @@ class TestFeatureAggTypes:
         agg_map = get_feature_agg_type_map()
         assert agg_map["ghspop_pop_count"] == "extensive"
 
-    def test_ghsbuilts_is_intensive(self) -> None:
+    def test_ghsbuilts_is_extensive(self) -> None:
+        # It is summed square metres (ghsbuilts_v1, aggregation "sum"), not
+        # a fraction: it adds up over cells (#724).
         agg_map = get_feature_agg_type_map()
-        assert agg_map["ghsbuilts_built_area"] == "intensive"
+        assert agg_map["ghsbuilts_built_area"] == "extensive"
+
+    def test_ghsbuilts_viewpoint_sums_pixels(self) -> None:
+        # The declaration follows from how the value is built; pin that.
+        from pathlib import Path
+
+        from datafactory_viewpoint.builders.ghsbuilts_v1 import (
+            GhsBuiltSViewpointConfig,
+        )
+
+        assert GhsBuiltSViewpointConfig(source_dir=Path(".")).aggregation == "sum"
 
     def test_vdem_features_are_intensive(self) -> None:
         agg_map = get_feature_agg_type_map()

@@ -75,7 +75,7 @@ FROM_THE_STORE = ("contract_version", "build_commit")
 
 # The country-month table (#679), over the cells of its declared region
 # (ADR-057): the feature that names each cell's country, and how many months
-# are read at once — the store's time chunk, about 200 MB of the 15 extensive
+# are read at once — the store's time chunk, about 200 MB of the 16 extensive
 # features.
 COUNTRY_MONTH_FILE = "country_month.csv"
 COUNTRY_FEATURE = "gaul0_code"
