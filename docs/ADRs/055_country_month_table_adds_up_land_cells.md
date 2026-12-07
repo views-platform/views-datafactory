@@ -190,9 +190,15 @@ Recorded by ADR-057 (epic #720, story #721). Decided by the operator on 2026-12-
 The rest are territories and the island cells of countries otherwise present. They are outside
 `land` because PRIO-GRID takes land from CShapes, which holds independent states only (#668).
 
-**Why now, and why one table rather than two.** Alternative 3 above was to be revisited "if a
-consumer shows that its model needs coastal sea cells". A views-models country model, `shining_codex`,
-reads every coded cell (#719). The first amendment said that once consumers read the table, a change
-should add a file rather than change this one. No consumer reads the served table yet: views-models
-still reads country totals through the package (views-models#792). So the one table changes now,
-announced through `contract_version` 1.1.0, and no second file is needed.
+**This adopts Alternative 2, and its reason for rejection no longer holds.** Alternative 2,
+every cell with a country code, was rejected because "it changes the numbers of the many to preserve
+the numbers of the one". No consumer reads the served table yet: views-models still reads country
+totals through the package (views-models#792), and its 21 land-only country models will see the
+difference in the parity check it plans (views-models#796). So nobody's served numbers change under
+them. The first amendment said that a change made once consumers read the table should add a file;
+made before that, the one table can change. It is announced through `contract_version` 1.1.0.
+
+The trigger was a views-models country model, `shining_codex`, that reads every coded cell (#719),
+and the finding that the cells `land_gaul` leaves out hold 53 territories and 9.6 million people.
+ADR-057's test, that each served region equals its declared definition, replaces this ADR's test
+that the table's cells equal the `land_gaul` region file.

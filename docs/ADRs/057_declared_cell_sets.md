@@ -38,9 +38,9 @@ codebook says so: "we exclude Antarctica, Greenland, and several smaller island 
 country table adds up `land_gaul`, which is `land` cells that carry a country code, so places that
 are not states drop out.
 
-**The two base sets are not nested.** 76 PRIO-GRID land cells have no GAUL code (64,818 against
-64,742). So neither set is a subset of the other. If another country coding is ever requested, the
-same will hold for it.
+**The two base sets are not nested.** 30,836 coded cells lie outside `land`, as above, and 76
+PRIO-GRID land cells have no GAUL code (64,818 against 64,742). So neither set is a subset of the
+other. Another country coding, if one is ever requested, may well not nest with either.
 
 **The operator's requirement (2026-12-07).** The definition of these cell sets must not be
 hard-coded deep in the code. It must be a setting, recorded in an ADR together with where its key
@@ -64,7 +64,9 @@ as a literal.**
 - **Regions.** Each served region is a name and a definition: a base set, or base sets combined with
   `and` and `or`. Nothing more expressive is allowed. A region that cannot be written this way, such
   as the two Africa/Middle East sets, names its tracked cell list instead.
-- **Tables.** One key per served aggregate table, naming the region whose cells it adds up.
+- **Tables.** One key per served aggregate table, naming the region whose cells it adds up. A
+  table always names a **region**, never a base set. A region may share its base set's name, as
+  `gaul_coded` does, and it then contains exactly that base set.
 
 ### Today's values
 
@@ -88,7 +90,8 @@ mask, not a statement about where conflict or people are.
   is kept rather than special-cased.
 - **The 76 land cells with no GAUL code** are in no country row under any definition, because they
   have no country.
-- **The grid models' own `land` region does not change.** 77 views-models configurations read it.
+- **The grid models' own `land` region does not change.** 77 grid-level views-models
+  configurations read it.
   Whether it should also take in GAUL's land is a separate question, left open on #668.
 
 ### How the file is held to account
@@ -96,7 +99,9 @@ mask, not a statement about where conflict or people are.
 - `index.json` publishes each region's definition and the region each table adds up, so a consumer
   reads the rule beside the data.
 - A test fails if a served region file differs from its declared definition, or if a table names a
-  region that does not exist.
+  region that does not exist. It replaces ADR-055's test that the table's cells equal `land_gaul`.
+- The admin-1 table (story #725) fails its build if its totals do not add up exactly to the country
+  table's. Today's guard on GAUL nesting only logs a warning (ADR-039, amendment of this date).
 
 ### Changing it later
 
