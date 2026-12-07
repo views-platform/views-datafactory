@@ -85,6 +85,31 @@ class TestDeclarationsAndTheSkip:
         sources = json.loads(provenance.read_text())["sources"]
         assert sources["acled_viewpoint"] == changed
 
+    def test_a_feature_re_declared_in_the_registry_is_rebuilt(
+        self, tmp_path: Path,
+    ) -> None:
+        # #724: the registry re-declared a feature's aggregation type over
+        # byte-identical grids. The previous build recorded a different
+        # declaration digest; the skip must not keep its sidecar.
+        root = tmp_path
+        generate(root)
+        (root / "assembled").mkdir()
+        assert _run_assembly(root).returncode == 0
+        provenance = root / "assembled" / "provenance.json"
+        record = json.loads(provenance.read_text())
+        # Recorded, and taken from the registry's declarations themselves.
+        from datafactory_provenance import compute_content_digest
+        from datafactory_provenance.source_registry import get_feature_agg_type_map
+
+        expected = compute_content_digest(
+            json.dumps(get_feature_agg_type_map(), sort_keys=True).encode())
+        assert record["sources"]["feature_declarations_digest"] == expected
+        record["sources"]["feature_declarations_digest"] = "declared-otherwise"
+        provenance.write_text(json.dumps(record))
+        r = _run_assembly(root, skip=True)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        assert "SKIP:" not in r.stdout
+
     def test_an_unchanged_declaration_still_skips(self, tmp_path: Path) -> None:
         # The declaration digest must not defeat the skip it is part of.
         root = tmp_path

@@ -164,16 +164,6 @@ class TestFeatureAggTypes:
         all_feats = get_all_features()
         assert set(agg_map.keys()) == set(all_feats)
 
-    def test_extensive_count_is_15(self) -> None:
-        agg_map = get_feature_agg_type_map()
-        extensive = [f for f, t in agg_map.items() if t == "extensive"]
-        assert len(extensive) == 15
-
-    def test_intensive_count_is_27(self) -> None:
-        agg_map = get_feature_agg_type_map()
-        intensive = [f for f, t in agg_map.items() if t == "intensive"]
-        assert len(intensive) == 27
-
     def test_static_count_is_37(self) -> None:
         agg_map = get_feature_agg_type_map()
         static = [f for f, t in agg_map.items() if t == "static"]
@@ -193,9 +183,29 @@ class TestFeatureAggTypes:
         agg_map = get_feature_agg_type_map()
         assert agg_map["ghspop_pop_count"] == "extensive"
 
-    def test_ghsbuilts_is_intensive(self) -> None:
+    def test_ghsbuilts_is_extensive(self) -> None:
+        # It is summed square metres (ghsbuilts_v1, aggregation "sum"), not
+        # a fraction: it adds up over cells (#724).
         agg_map = get_feature_agg_type_map()
-        assert agg_map["ghsbuilts_built_area"] == "intensive"
+        assert agg_map["ghsbuilts_built_area"] == "extensive"
+
+    def test_the_extensive_features_are_exactly_these(self) -> None:
+        # Pinned by name, not by count: a swap that keeps the totals (one
+        # count declared intensive, one index declared extensive) would
+        # otherwise pass. With the 79-feature and static-37 tests, this also
+        # fixes the intensive set. That the built-up area is a sum of m² is
+        # tested in test_ghsbuilts_viewpoint.py, on the aggregation helper
+        # (TestAggregationConservationGreen) and end to end only by
+        # test_large_uint32_full_flow (#724).
+        agg_map = get_feature_agg_type_map()
+        extensive = {f for f, t in agg_map.items() if t == "extensive"}
+        assert extensive == {
+            "ged_sb_best", "ged_ns_best", "ged_os_best",
+            "ged_sb_count", "ged_ns_count", "ged_os_count",
+            "acled_count", "acled_battles", "acled_explosions", "acled_vac",
+            "acled_protests", "acled_riots", "acled_strategic", "acled_fatalities",
+            "ghspop_pop_count", "ghsbuilts_built_area",
+        }
 
     def test_vdem_features_are_intensive(self) -> None:
         agg_map = get_feature_agg_type_map()
