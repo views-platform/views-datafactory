@@ -292,7 +292,14 @@ def resolve_regions(
         tokens = definition.split()
         cells = set(bases[tokens[0]])
         for operator, name in zip(tokens[1::2], tokens[2::2], strict=True):
-            cells = cells & bases[name] if operator == "and" else cells | bases[name]
+            # Both operators named explicitly: an unknown one must never fall
+            # through to a union (read_definitions refuses it first).
+            if operator == "and":
+                cells = cells & bases[name]
+            elif operator == "or":
+                cells = cells | bases[name]
+            else:
+                raise ValueError(f"region {region!r}: unknown operator {operator!r}")
         resolved[region] = sorted(cells)
     return resolved
 

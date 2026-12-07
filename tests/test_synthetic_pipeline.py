@@ -513,6 +513,15 @@ class TestZarrExport:
                                   strict=True):
                 assert code == grid[cell], (region, cell)
 
+    def _coded_cells(self, pipeline: dict) -> set[int]:
+        """Every cell the store gives a country code: gaul_coded, independently."""
+        import xarray as xr
+
+        with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
+            code = ds["gaul0_code"].isel(time=0).values.ravel()
+            pgid = ds["pgid"].values.ravel()
+        return {int(g) for g in pgid[code != -1]}
+
     @staticmethod
     def _served_country_month(reference: Path):
         import pandas as pd
@@ -577,8 +586,7 @@ class TestZarrExport:
 
         mod = generator()
         monkeypatch.setattr(mod, "MONTHS_PER_READ", 5)
-        served_cells = pd.read_csv(reference / "region_gaul_coded.csv")
-        gaul_coded = set(served_cells["priogrid_id"])
+        gaul_coded = self._coded_cells(pipeline)
         mod.write_country_month(tmp_path, self._store(pipeline), gaul_coded)
         pd.testing.assert_frame_equal(
             self._served_country_month(tmp_path), self._served_country_month(reference))
@@ -603,13 +611,14 @@ class TestZarrExport:
         # declared region (gaul_coded, ADR-057), read here through xarray,
         # not the aggregation function.
         import numpy as np
-        import pandas as pd
         import xarray as xr
 
-        gaul_coded = pd.read_csv(reference / "region_gaul_coded.csv")["priogrid_id"]
+        # The cells come from the store's own codes, not the served region
+        # file, which is output under test.
+        gaul_coded = sorted(self._coded_cells(pipeline))
         served = self._served_country_month(reference)
         with xr.open_zarr(str(self._store(pipeline)), consolidated=True) as ds:
-            cells = np.isin(ds["pgid"].values, gaul_coded.to_numpy())
+            cells = np.isin(ds["pgid"].values, gaul_coded)
             for feature in served.columns:
                 grid = ds[feature].values[:, cells]
                 by_month = served[feature].groupby(level="month_id").sum()
