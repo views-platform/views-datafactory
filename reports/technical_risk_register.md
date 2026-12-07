@@ -1,7 +1,7 @@
 # Technical Risk Register
 
 **Date:** 2026-03-17 (updated 2026-07-27)
-**Last update:** 2026-12-04 — **C-376** updated: the export now writes the build identity into `.zmetadata` and the stamp script is deleted (#682); open until a consumer records it (#753). Earlier, 2026-12-01: **C-379** registered (Tier 3): the served country-month table falls far below some countries' full totals and leaves 53 country codes out (#699, #698); C-301's trigger occurred and was met by a refusal. Earlier: **C-377** resolved by #671 (PR #690): the export's skip also compares the store's combined metadata with what the release would write. Earlier the same day: **C-378** registered (Tier 2), UCDP activity weights count an event once per surviving row (#688).
+**Last update:** 2026-12-07 — **C-379** updated: its cause is removed in code by #723 (ADR-057: the country table adds up every cell GAUL gives a country); open until the next run publishes it (#730). Earlier changes: `reports/register_changelog.md`, newest first.
 **Source:** 74 audits, reviews, and incidents — multi-expert engineering review, repo assimilation, falsification audits, test reviews, security sweeps, and production incidents. Full list in [`register_changelog.md`](register_changelog.md#where-the-findings-came-from). Add new sources there, not here (#404).
 **Status:** 379 concern IDs assigned (C-28 merged into C-31, C-107 merged into C-60, C-183 merged into C-44, C-44 merged into C-164, C-03 merged into C-176, C-70 merged into C-360, C-352 merged into C-355, C-349 merged into C-336): 321 resolved-or-demoted, 55 open concerns (**0 Tier 1**, 10 Tier 2, 21 Tier 3, 20 Tier 4, 4 deferred by design; 7 with fired trigger); 10 demoted to tech-debt backlog (5 on 2026-08-04, 5 on 2026-11-21), 8 open disagreements. 168 resolved concerns as full entries + 19 early-archive reference rows + 137 struck-through in active register (315 unique after dedup — 8 appear in both archive and active), plus 5 struck as detail sections with no summary row = 320 + 26 resolved disagreements in archive. 42 disagreement IDs total: 34 resolved, 8 open.
 **Archive:** Resolved concerns and disagreements are in `archive/technical_risk_register_resolved.md`.
@@ -1797,6 +1797,13 @@ Cross-ref: C-376 and story 3 of epic #673 (#676), whose declared UCDP versions a
 **Measured on 2026-12-01 (2025 data):** 53 of 255 codes have no `land_gaul` cell, among them Puerto Rico (about 3.3 M people, 276 ACLED events), Réunion, Guadeloupe, Mayotte, French Polynesia and New Caledonia. Share of ACLED events outside `land_gaul`: Greenland 100%, Martinique 94%, Viet Nam 93%, French Guiana 93%. Population: 14 countries lose over 5%, 8 over 20%.
 
 **What would close this:** #698 explains or fixes the `land` region, and #699 is decided after use: keep, switch definition, or add a second file. A switch after consumers adopt the file should add a file, not change this one.
+
+
+### Update 2026-12-07: the cause is removed in code, effective on the next run
+
+Story 3 of epic #720 (#723, PR #737) and ADR-057 make the table's cell set a declared setting, `region_definitions/regions.toml`, with value `gaul_coded`: every cell GAUL gives a country. The 53 codes with no `land_gaul` cell gain rows, and partly cut countries gain their coded cells outside PRIO-GRID land (measured on the served store on 2026-12-07: 30,836 such cells, 9.6 M people, mostly Antarctica 25,444 and Greenland 3,036). The cause was PRIO-GRID's CShapes-based land, not GAUL (#668).
+
+The entry stays open until a release carrying #723 is deployed and a run publishes the new table (#730), then closes with that run's evidence. Remaining divergence from the sources' own country totals is a different question: our country comes from coordinates, not from the source's country field (#592).
 
 Cross-ref: C-301 (the same function's conservation check). GitHub: #699, #698, #679.
 

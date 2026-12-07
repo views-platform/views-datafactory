@@ -50,8 +50,9 @@ def fixture_codes(disputed_cells: int = 4) -> dict[int, int]:
     On real land_gaul cells: two ordinary countries, Western Sahara (167) on
     ``disputed_cells`` cells, and one cell for every other named disputed
     unit except the Kuril Islands. Off land: one cell with no unit, and the
-    Kuril Islands (249), which are in no served region. Both the GAUL tables
-    and the store use this, so they agree as the real ones do.
+    Kuril Islands (249), which write_store codes only when passed in
+    ``codes``; coded, they are in region_gaul_coded. Both the GAUL tables and
+    the store use this, so they agree as the real ones do.
     """
     land_gaul = sorted(json.loads((DEFINITIONS / "land_gaul_pgids.json").read_text()))
     land = set(json.loads((DEFINITIONS / "land_pgids.json").read_text()))

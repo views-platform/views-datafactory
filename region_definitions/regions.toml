@@ -1,0 +1,36 @@
+# Which cells each served region, and each served aggregate table, contains.
+#
+# This file is the setting ADR-057 decides. scripts/export_reference_data.py
+# reads it; no cell set is written in the code. Every definition here is
+# published in reference/index.json, so a consumer reads the rule beside the
+# data. A change here changes what consumers get: announce it through
+# contract_version and a dated amendment to ADR-057.
+#
+# Base sets name where cells come from.
+# A region is either
+#   - a base set, or base sets joined by one operator, "and" or "or"
+#     (mixing the two, or parentheses, is refused), or
+#   - a tracked list of cells, { cells = "<file>" }, for a region that
+#     cannot be written from base sets.
+# A region written from base sets carries each cell's gaul0_code in its
+# served file; a tracked list does not.
+# A table always names a region, never a base set. A region may share a base
+# set's name, and then holds exactly that base set.
+
+[base_sets.priogrid_land]
+cells = "land_pgids.json"
+describes = "PRIO-GRID's landarea cells. PRIO-GRID takes land from CShapes, a dataset of independent states only, so Antarctica, Greenland and territories that are not states are not in it (#668)."
+
+[base_sets.gaul_coded]
+store_feature = "gaul0_code"
+describes = "every cell whose gaul0_code in the served store is not -1: every cell GAUL 2024 gives a country."
+
+[regions]
+land = "priogrid_land"
+land_gaul = "priogrid_land and gaul_coded"
+gaul_coded = "gaul_coded"
+africa_me_legacy = { cells = "africa_me_legacy_pgids.json" }
+africa_me_gaul = { cells = "africa_me_gaul_pgids.json" }
+
+[tables]
+country_month = "gaul_coded"

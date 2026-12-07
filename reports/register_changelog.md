@@ -17,6 +17,20 @@ entry could.
 
 ---
 
+## 2026-12-07 — C-379's cause removed in code; header history moved here
+
+- **C-379** updated: story 3 of epic #720 (#723, PR #737) makes the country table's cell set a
+  declared setting (ADR-057, `region_definitions/regions.toml`), with value `gaul_coded`. The 53
+  codes with no `land_gaul` cell gain rows. The entry stays open until the next run publishes the
+  table (#730).
+- The **Last update** line had grown an "Earlier, …" chain since 2026-12-01, against this file's
+  rule. Those clauses are kept here, as they read: *2026-12-04: C-376 updated: the export now writes
+  the build identity into `.zmetadata` and the stamp script is deleted (#682); open until a consumer
+  records it (#753). 2026-12-01: C-379 registered (Tier 3): the served country-month table falls far
+  below some countries' full totals and leaves 53 country codes out (#699, #698); C-301's trigger
+  occurred and was met by a refusal. C-377 resolved by #671 (PR #690). C-378 registered (Tier 2), UCDP
+  activity weights count an event once per surviving row (#688).*
+
 ## 2026-12-01 — C-377 resolved: the export's skip sees what the store says about itself
 
 **Resolved:** C-377 (Tier 3).
