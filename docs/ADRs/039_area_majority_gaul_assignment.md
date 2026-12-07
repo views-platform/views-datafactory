@@ -6,6 +6,9 @@
 **Supersedes:** Centroid-in-polygon assignment (implicit, undocumented)
 **Applies:** ADR-025 (Static Grid Features), ADR-030 (Raster Tooling — Rust Long-Term), ADR-012 (Four-Layer Data Architecture)
 
+> **Amended 2026-12-07** — see the *Amendment* at the end. Area-majority is computed at admin-2
+> only; the admin-1 and country codes are the parents of the winning admin-2 polygon.
+
 ---
 
 ## Context
@@ -204,3 +207,27 @@ ADR-030's revisit condition for Rust was "after 2-3 raster sources are implement
 - ADR-012: Four-Layer Data Architecture
 - C-149: `reports/postmortem_cm_unmapped_gaul_cells.md`
 - Investigation: `reports/investigation_area_majority_gaul/`
+
+## Amendment 2026-12-07: every level comes from one admin-2 join
+
+Recorded while planning the admin-1 table (epic #720, story #721).
+
+*Decision* reads as if each GAUL level were assigned by its own area-majority join. The code has
+done otherwise since the load-once refactor of 2026-06-06. `_compute_cell_polygon_map` in
+`generate_area_majority_gaul.py` joins every cell once, against the GAUL 2024 **admin-2** polygons
+plus, in production, the four Azores supplement polygons of ADR-043, which carry all three codes.
+The cell takes the admin-2 polygon with the largest overlap, and `gaul1_code` and `gaul0_code` are
+that polygon's parents. `_check_nesting_integrity` checks that the three codes nest, using `check_nesting`.
+
+**What this means.**
+
+- Only `gaul2_code` is an area-majority result. A cell that is 40% one district of country A and
+  30% + 30% two districts of country B is assigned to A, although B covers more of it. How often
+  this happens has not been measured.
+- Each cell's three codes come from one record, so they cannot disagree within a cell. Whether the
+  codes nest across cells, with no admin-2 code under two admin-1 codes, is a property of the GAUL
+  data. It holds today (0 violations, checked 2026-12-07). The only guard,
+  `_check_nesting_integrity`, logs a warning and does not fail the run. The served admin-1 table
+  (story #725) relies on nesting, so its build checks that its totals add up exactly to the
+  country table's and fails if they do not.
+- The redistribution counts in *Validation Results* are historical.

@@ -8,6 +8,10 @@
 > **Amended 2026-12-01** — see the *Amendment* section at the end. The "under 1%" figures below
 > are shares of the world total, not of each country's total; per country the gap can be large,
 > and 53 country codes have no cell in the table. The decision stands, as an open question (#699).
+>
+> **Amended 2026-12-07 by ADR-057** — see the second *Amendment* at the end. The cell set is now a
+> declared setting, and its value is every cell GAUL gives a country (`gaul_coded`), not `land_gaul`.
+> The extra cells are mostly Antarctica and Greenland, not coastal sea cells as *Context* says.
 
 ---
 
@@ -169,3 +173,32 @@ Part of this may come from how the `land` region is built rather than from this 
   adds a definition. Once consumers read the table, a change of definition should add a file rather
   than change this one, so nobody's numbers change under them.
 
+## Amendment 2026-12-07: the cell set becomes a declared setting, and its value changes
+
+Recorded by ADR-057 (epic #720, story #721). Decided by the operator on 2026-12-07; #699 closes with this.
+
+**What changes.**
+
+- The country table's cell set is no longer fixed in code. It is the key `country_month` in
+  `region_definitions/regions.toml` (ADR-057).
+- Its value is `gaul_coded`, every cell whose `gaul0_code` is not −1, instead of `land_gaul`.
+  The 53 territories with no `land` cell, Puerto Rico and Réunion among them, gain rows. Partly cut
+  countries such as Indonesia gain their island cells.
+
+**A correction to *Context*.** The 30,836 cells outside `land` that carry a country code are not
+"mostly sea cells along coasts". Measured on 2026-12-07: Antarctica holds 25,444 and Greenland 3,036.
+The rest are territories and the island cells of countries otherwise present. They are outside
+`land` because PRIO-GRID takes land from CShapes, which holds independent states only (#668).
+
+**This adopts Alternative 2, and its reason for rejection no longer holds.** Alternative 2,
+every cell with a country code, was rejected because "it changes the numbers of the many to preserve
+the numbers of the one". No consumer reads the served table yet: views-models still reads country
+totals through the package (views-models#792), and its 21 land-only country models will see the
+difference in the parity check it plans (views-models#796). So nobody's served numbers change under
+them. The first amendment said that a change made once consumers read the table should add a file;
+made before that, the one table can change. It is announced through `contract_version` 1.1.0.
+
+The trigger was a views-models country model, `shining_codex`, that reads every coded cell (#719),
+and the finding that the cells `land_gaul` leaves out hold 53 territories and 9.6 million people.
+ADR-057's test, that each served region equals its declared definition, replaces this ADR's test
+that the table's cells equal the `land_gaul` region file.

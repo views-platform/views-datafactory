@@ -142,7 +142,7 @@ These ADRs form the architectural constitution of the repository.
   Exposes `data/status.html` at a public URL via a Caddy path exemption, bypassing auth for the status page only.
 
 - **ADR-039** -- Area-Majority GAUL Assignment with Precomputed Table
-  Replaces centroid-based GAUL assignment with area-majority spatial join. Precomputed lookup table (259,200 cells) eliminates coastal misassignment.
+  Replaces centroid-based GAUL assignment with area-majority spatial join. Precomputed lookup table (259,200 cells) eliminates coastal misassignment. **Amended 2026-12-07**: every GAUL level comes from one admin-2 join; nesting holds today but is guarded only by a logged warning.
 
 - **ADR-040** -- Count Conservation and Hierarchical Reconciliation
   Guarantees event counts are conserved through the assembly pipeline and that admin-level aggregations reconcile with grid-level totals.
@@ -224,10 +224,13 @@ These ADRs form the architectural constitution of the repository.
   state-based events and about 0.15% of its population (measured 2026-12-01). **Decision:** the
   table sums the cells of the served `land_gaul` region file, matching every `land` and
   `land_gaul` request; the one `global` configuration loses those shares. Two tables were rejected
-  as moving the choice onto every reader. **Accepted 2026-12-01.**
+  as moving the choice onto every reader. **Accepted 2026-12-01.** **Amended 2026-12-07 by ADR-057**: the cell set is a declared setting, now `gaul_coded`; the 30,836 extra cells are mostly Antarctica and Greenland, not sea.
 
 - **ADR-056** -- Every Alert Reaches One Mailbox, Once, and Nothing Else Reaches It
   Records the alerting decisions of 2026-12-07 for this repository. The healthchecks.io heartbeat and the Better Stack status-page monitor both email one alerts mailbox, which receives nothing else; one recipient for now. ADR-051's two vendors stay, because with one mailbox no dashboard is watched routinely; this answers ADR-051 §4's "third repo" trigger for this repository only. `serving-freshness.yml` stays, as the only check on data after a successful run, and its finding is to reach the mailbox (#715). Checks are named `<service> - <what it checks>`. Decisions in other repositories are cited as of that date and not tracked; ADRs not yet numbered are placeholders. **Accepted 2026-12-07.**
+
+- **ADR-057** -- Which Cells a Region or an Aggregate Table Contains Is a Declared Setting
+  Every served region, and the cell set each served aggregate table adds up, is declared in `region_definitions/regions.toml` as base sets combined with `and` / `or`. Two base sets today, `priogrid_land` and `gaul_coded`, which are not nested (76 land cells have no GAUL code). The country and admin-1 tables add up `gaul_coded`, so the 53 territories and 9.6 million people that PRIO-GRID's CShapes-based land mask drops are counted; `land` and `land_gaul` are unchanged. Amends ADR-055. **Accepted 2026-12-07.**
 
 These must comply with the constitutional ADRs above.
 
