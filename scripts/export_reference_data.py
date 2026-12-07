@@ -294,6 +294,28 @@ def read_from_store(store: Path) -> dict:
     return {k: attrs[k] for k in FROM_THE_STORE}
 
 
+def check_month_ids_on_views_scale(times, month_ids) -> None:
+    """Refuse a store whose ``month_id`` is not its time axis on the VIEWS scale.
+
+    The served tables number months by the store's own ``month_id``. If that
+    coordinate were on another scale, every row would be too (#680).
+
+    Raises:
+        ValueError: Any month's id differs from ``(year - 1980) * 12 + month``.
+    """
+    import numpy as np
+
+    from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
+
+    months = np.asarray(times).astype("datetime64[M]").astype(np.int64)
+    on_scale = months - (VIEWS_EPOCH_YEAR - 1970) * 12 + 1
+    if not np.array_equal(on_scale, np.asarray(month_ids)):
+        raise ValueError(
+            f"the store's month_id values {np.asarray(month_ids)[:3].tolist()}... "
+            f"are not its time axis on the VIEWS scale ({on_scale[:3].tolist()}...)"
+        )
+
+
 def write_country_month(
     output_dir: Path, store: Path, cells: set[int],
 ) -> tuple[int, list[str]]:
@@ -317,7 +339,6 @@ def write_country_month(
     import xarray as xr
 
     from datafactory_compilation.unit_aggregation import sum_by_unit
-    from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
 
     with xr.open_zarr(str(store), consolidated=True) as ds:
         names = list(ds.attrs.get("feature_order") or [])
@@ -335,19 +356,9 @@ def write_country_month(
         parts = []
         for start in range(0, ds.sizes["time"], MONTHS_PER_READ):
             part = ds.isel(time=slice(start, start + MONTHS_PER_READ))
-            # The table numbers months by the store's own month_id. It must be
-            # the store's time axis on the VIEWS scale, or every row is on
-            # another scale (#680).
-            on_scale = (
-                (part["time"].dt.year.values - VIEWS_EPOCH_YEAR) * 12
-                + part["time"].dt.month.values
+            check_month_ids_on_views_scale(
+                part["time"].values, part["month_id"].values,
             )
-            if not np.array_equal(on_scale, part["month_id"].values):
-                raise ValueError(
-                    f"the store's month_id values "
-                    f"{part['month_id'].values[:3].tolist()}... are not its "
-                    f"time axis on the VIEWS scale ({on_scale[:3].tolist()}...)"
-                )
             # float32, one feature at a time, fill values decoded to NaN.
             values = np.stack([part[f].values for f in features], axis=-1)
             parts.append(sum_by_unit(

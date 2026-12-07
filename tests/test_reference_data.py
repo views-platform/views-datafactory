@@ -467,6 +467,20 @@ class TestTheCountryMonthTable:
         assert not (tmp_path / "out" / "index.json").exists()
 
 
+class TestTheMonthScaleCheck:
+    """The tables number months by the store's month_id, so it must be on scale."""
+
+    def test_every_month_is_checked_not_only_the_first(self) -> None:
+        import numpy as np
+        from reference_support import generator
+
+        check = generator().check_month_ids_on_views_scale
+        times = np.array(["2020-01", "2020-02"], dtype="datetime64[M]")
+        check(times, [481, 482])
+        with pytest.raises(ValueError, match="are not its time axis"):
+            check(times, [481, 2020 * 12 + 2])
+
+
 class TestTheMonthlyRun:
 
     def test_it_generates_the_set_from_the_store_it_just_exported(self) -> None:

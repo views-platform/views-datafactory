@@ -31,11 +31,6 @@ import pandas as pd
 #: The code a cell carries when no administrative unit covers it (ADR-025).
 NO_UNIT_CODE = -1
 
-#: The tolerance ADR-040's conservation check uses for float32 grids.
-_RTOL = 1e-6
-_ATOL = 1e-4
-
-
 def sum_by_unit(
     values: np.ndarray,
     unit_codes: np.ndarray,
@@ -69,8 +64,12 @@ def sum_by_unit(
         ValueError: The shapes disagree, a feature is not declared extensive
             (a sum of an index or a static value means nothing), or a unit
             code or a feature value inside ``cells`` is missing.
-        RuntimeError: The totals do not add back up to the grid (ADR-040,
-            Invariant 1).
+
+    Conservation (ADR-040, Invariant 1) holds by construction: every
+    cell-month inside ``cells`` either has a unit and is summed into exactly
+    one row, or has the code −1 and is in none, and no value is missing. It
+    is pinned by a test rather than re-checked on every call, where it could
+    never fail.
     """
     n_t, n_h, n_w, n_f = values.shape
     if unit_codes.shape != (n_t, n_h, n_w) or pgids.shape != (n_h, n_w):
@@ -115,23 +114,4 @@ def sum_by_unit(
     frame[key] = codes[has_unit]
     table = frame.groupby(["month_id", key], sort=True).sum()
 
-    _assert_conserved(flat, has_unit, table, features)
     return table
-
-
-def _assert_conserved(
-    flat: np.ndarray,
-    has_unit: np.ndarray,
-    table: pd.DataFrame,
-    features: Sequence[str],
-) -> None:
-    """The unit totals plus the cells with no unit equal the grid's total."""
-    for i, feature in enumerate(features):
-        grid_total = float(np.nansum(flat[:, i], dtype=np.float64))
-        no_unit = float(np.nansum(flat[~has_unit, i], dtype=np.float64))
-        served = float(table[feature].to_numpy(dtype=np.float64).sum())
-        if not np.isclose(grid_total, served + no_unit, rtol=_RTOL, atol=_ATOL):
-            raise RuntimeError(
-                f"{feature}: unit totals {served} plus no-unit cells {no_unit} "
-                f"do not equal the grid total {grid_total} (ADR-040)"
-            )

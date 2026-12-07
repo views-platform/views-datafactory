@@ -110,8 +110,58 @@ class TestRefusals:
             sum_by_unit(values, unit_codes, pgids, MONTH_IDS, FEATURES, AGG,
                         {1}, key="k")
 
-    def test_shapes_that_disagree_are_refused(self) -> None:
+    def test_a_gap_in_a_count_outside_the_cells_is_not_read(self) -> None:
+        # The consumer function sums such a grid; so must the producer.
+        values, unit_codes, pgids = _grid(8, [3])
+        values[:, 0, 0, :] = np.nan  # pgid 1
+        sum_by_unit(values, unit_codes, pgids, MONTH_IDS, FEATURES, AGG,
+                    {2, 3}, key="k")
+
+    def test_a_static_feature_is_refused(self) -> None:
+        values, unit_codes, pgids = _grid(9, [3])
+        with pytest.raises(ValueError, match="not declared extensive"):
+            sum_by_unit(values, unit_codes, pgids, MONTH_IDS,
+                        ["ged_sb_best", "gaul0_code"], AGG, {1}, key="k")
+
+    def test_unit_codes_of_another_shape_are_refused(self) -> None:
         values, unit_codes, pgids = _grid(6, [3])
         with pytest.raises(ValueError, match="do not describe the same grid"):
             sum_by_unit(values, unit_codes[:, :-1], pgids, MONTH_IDS, FEATURES,
                         AGG, {1}, key="k")
+
+    def test_cell_ids_of_another_shape_are_refused(self) -> None:
+        values, unit_codes, pgids = _grid(10, [3])
+        with pytest.raises(ValueError, match="do not describe the same grid"):
+            sum_by_unit(values, unit_codes, pgids[:-1], MONTH_IDS, FEATURES,
+                        AGG, {1}, key="k")
+
+    def test_month_ids_of_another_length_are_refused(self) -> None:
+        values, unit_codes, pgids = _grid(11, [3])
+        with pytest.raises(ValueError, match="month ids and"):
+            sum_by_unit(values, unit_codes, pgids, MONTH_IDS[:2], FEATURES,
+                        AGG, {1}, key="k")
+
+    def test_feature_names_of_another_length_are_refused(self) -> None:
+        values, unit_codes, pgids = _grid(12, [3])
+        with pytest.raises(ValueError, match="feature names for a grid"):
+            sum_by_unit(values, unit_codes, pgids, MONTH_IDS, FEATURES[:1],
+                        AGG, {1}, key="k")
+
+
+class TestConservation:
+    """ADR-040, Invariant 1: every count inside the cells is in exactly one row,
+    unless its cell has no unit."""
+
+    @pytest.mark.parametrize("seed", range(5))
+    def test_totals_plus_no_unit_cells_equal_the_grid(self, seed: int) -> None:
+        values, unit_codes, pgids = _grid(seed, [NO_UNIT_CODE, -3727, 4, 17])
+        cells = set(range(1, N_H * N_W + 1, 3))
+        table = sum_by_unit(values, unit_codes, pgids, MONTH_IDS, FEATURES, AGG,
+                            cells, key="k")
+        inside = np.isin(pgids, list(cells))
+        no_unit = unit_codes[0] == NO_UNIT_CODE
+        for i, feature in enumerate(FEATURES):
+            grid_total = values[:, inside, i].astype(np.float64).sum()
+            unassigned = values[:, inside & no_unit, i].astype(np.float64).sum()
+            assert table[feature].astype(np.float64).sum() + unassigned == (
+                pytest.approx(grid_total))
