@@ -12,6 +12,7 @@ Compilation edge -- reads viewpoint output (Parquet) and grid definition, produc
 - Aggregating events per cell-month using declared strategy
 - Producing compiled npy output with sidecar coordinate arrays
 - Computing and recording source + output digests for provenance
+- Summing the assembled grid's extensive features per administrative unit and month, for the served reference tables (`sum_by_unit`; #722). It is the producer's own copy, apart from the frozen consumer function in `datafactory_adapters` that ADR-054 §5 deletes.
 
 **Does NOT own:**
 - Data fetching or API interaction (datafactory_harvester)
@@ -21,7 +22,7 @@ Compilation edge -- reads viewpoint output (Parquet) and grid definition, produc
 
 ## Dependency Rules
 
-**May import:** `datafactory_provenance`, `datafactory_priogrid` (for GridConfig, TemporalConfig, coordinate arrays), numpy, pyarrow
+**May import:** `datafactory_provenance`, `datafactory_priogrid` (for GridConfig, TemporalConfig, coordinate arrays), numpy, pyarrow. pandas only inside a function, never at module level: pandas is an optional extra and must not be a foundational import (`test_import_purity.py`). `unit_aggregation.sum_by_unit` is the one function that does this.
 **Must never import:** `datafactory_harvester`, `datafactory_consolidation`, `datafactory_viewpoint`, or any consumer
 **Data coupling:** Reads viewpoint output as FILES on disk. The filesystem is the decoupling boundary (ADR-012).
 
@@ -35,6 +36,7 @@ datafactory_compilation/
     grid_compilation.py         -- compile_grid (main function), event placement, aggregation
     output.py                   -- compiled grid output writing (npy + sidecars + provenance)
     pregridded_compilation.py   -- compilation for pre-gridded sources (GHS-POP, GHS-BUILT-S)
+    unit_aggregation.py         -- sum_by_unit: extensive features per unit and month, for the served reference tables
 ```
 
 ## Key Concepts

@@ -15,9 +15,10 @@ is to be readable by anything — a shell script, R, Stata, a spreadsheet — no
 to be efficient. The largest, the country-month table, is about 7 MB.
 
 It also writes the country-month table (#679): the store's extensive features
-summed per country and month over the cells of ``land_gaul`` (ADR-055), with
-the same function the installed reader uses, so a consumer reading the file
-gets the numbers a ``land`` or ``land_gaul`` request returns today.
+summed per country and month over the cells of ``land_gaul`` (ADR-055), so a
+consumer reading the file gets the numbers a ``land`` or ``land_gaul`` request
+returns today. The sums are the producer's own (``sum_by_unit``), not the
+installed reader's, which ADR-054 §5 deletes (#722).
 
 It reads the region definitions from ``region_definitions/``, not from the
 Python package, so nothing served depends on anything a consumer installs
@@ -42,6 +43,12 @@ from pathlib import Path
 
 import pandas as pd
 
+# NO_UNIT_CODE, -1: the code the grid gives a cell with no administrative
+# unit (ocean, or land GAUL does not cover; ADR-025; written by assemble_grid's
+# admin_fill_value). A consumer meeting it in the data needs to find it in the
+# key rather than guess, so it is exported, not filtered. The unit sums use the
+# same constant (#722).
+from datafactory_compilation.unit_aggregation import NO_UNIT_CODE
 from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
 
 # Where the harvested GAUL per-cell attribute tables live. Each is one row
@@ -75,12 +82,10 @@ SERVED_REGIONS = (
 # store's time chunk, about 200 MB of the 15 extensive features.
 COUNTRY_MONTH_FILE = "country_month.csv"
 COUNTRY_FEATURE = "gaul0_code"
+# The key column of the country table. It holds GAUL codes; the name is kept
+# for consumers (#585, views-models#798).
+COUNTRY_KEY = "country_id"
 MONTHS_PER_READ = 12
-
-# -1 is emitted by the grid for cells with no administrative unit — ocean,
-# and land GAUL does not cover. A consumer meeting it in the data needs to
-# find it in the key rather than guess, so it is exported, not filtered.
-NO_UNIT_CODE = -1
 
 
 def build_country_table(gaul_dir: Path) -> pd.DataFrame:
@@ -290,30 +295,59 @@ def read_from_store(store: Path) -> dict:
     return {k: attrs[k] for k in FROM_THE_STORE}
 
 
+def check_month_ids_on_views_scale(times, month_ids) -> None:
+    """Refuse a store whose ``month_id`` is not its time axis on the VIEWS scale.
+
+    The served tables number months by the store's own ``month_id``. If that
+    coordinate were on another scale, every row would be too (#680).
+
+    Raises:
+        ValueError: Any month's id differs from ``(year - 1980) * 12 + month``.
+    """
+    import numpy as np
+
+    from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
+
+    months = np.asarray(times).astype("datetime64[M]")
+    on_scale = months.astype(np.int64) - (VIEWS_EPOCH_YEAR - 1970) * 12 + 1
+    stored = np.asarray(month_ids)
+    wrong = np.flatnonzero(on_scale != stored)
+    if wrong.size:
+        first = [
+            f"{months[i]}: stored {int(stored[i])}, expected {int(on_scale[i])}"
+            for i in wrong[:3]
+        ]
+        raise ValueError(
+            f"the store's month_id values are not its time axis on the VIEWS "
+            f"scale at {wrong.size} of the {len(stored)} month(s) checked; "
+            f"first: {'; '.join(first)}"
+        )
+
+
 def write_country_month(
     output_dir: Path, store: Path, cells: set[int],
 ) -> tuple[int, list[str]]:
     """Write the country-month table over ``cells``; return rows and columns.
 
     Every extensive feature, summed per (month_id, country_id) by
-    ``grid_to_country_month`` — the function the installed reader calls —
-    on the VIEWS month scale. Intensive features are not summable and static
-    ones are not per-month (ADR-048), so neither is in the table. Read a
-    year at a time: each month's sums depend only on that month.
+    ``sum_by_unit``, on the store's own ``month_id`` values. Intensive
+    features are not summable and static ones are not per-month (ADR-048), so
+    neither is in the table. Read a year at a time: each month's sums depend
+    only on that month.
 
     Raises:
         ValueError: The store does not declare its features or their
             aggregation types, or lacks the country feature or the month_id
-            coordinate; or the months summed are not the store's month_id
-            values. A table without the declaration could not tell a count
-            from an index.
-        RuntimeError: The sums do not conserve the grid (ADR-040).
+            coordinate, or its month_id values are not its time axis on the
+            VIEWS scale, or it declares no extensive feature. A table without
+            the declaration could not tell a count from an index. Also every
+            refusal of ``sum_by_unit``: a declared cell coded -1 or not in the
+            grid, a missing count, or a code that is not a whole number.
     """
     import numpy as np
     import xarray as xr
 
-    from datafactory_adapters.grid_to_country_month import grid_to_country_month
-    from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
+    from datafactory_compilation.unit_aggregation import sum_by_unit
 
     with xr.open_zarr(str(store), consolidated=True) as ds:
         names = list(ds.attrs.get("feature_order") or [])
@@ -327,32 +361,31 @@ def write_country_month(
             )
         agg_types = dict(zip(names, declared, strict=True))
         features = [f for f in names if agg_types[f] == "extensive"]
-        features.append(COUNTRY_FEATURE)
+        if not features:
+            raise ValueError(
+                f"the store at {store} declares no extensive feature, so the "
+                "country-month table would have no values"
+            )
         pgids = ds["pgid"].values
         parts = []
         for start in range(0, ds.sizes["time"], MONTHS_PER_READ):
             part = ds.isel(time=slice(start, start + MONTHS_PER_READ))
-            # Read as the installed reader reads it: float32, one feature
-            # at a time, fill values decoded to NaN.
-            grid = np.stack([part[f].values for f in features], axis=-1)
-            sums = grid_to_country_month(
-                grid.astype(np.float32, copy=False),
-                pgids,
-                part["time"].values.astype("datetime64[M]"),
-                features,
-                land_pgids=cells,
-                month_id_epoch=VIEWS_EPOCH_YEAR,
-                feature_agg_types=agg_types,
+            check_month_ids_on_views_scale(
+                part["time"].values, part["month_id"].values,
             )
-            # The month numbers are computed from the dates; they must be the
-            # store's own, or the table is on another scale (#680).
-            summed = set(sums.index.get_level_values("month_id").tolist())
-            if summed != set(part["month_id"].values.tolist()):
-                raise ValueError(
-                    f"the country-month table numbers months "
-                    f"{sorted(summed)[:3]}..., not the store's month_id values"
-                )
-            parts.append(sums)
+            # float32, one feature at a time, fill values decoded to NaN.
+            values = np.stack([part[f].values for f in features], axis=-1)
+            parts.append(sum_by_unit(
+                values.astype(np.float32, copy=False),
+                part[COUNTRY_FEATURE].values,
+                pgids,
+                part["month_id"].values,
+                features,
+                agg_types,
+                cells,
+                key=COUNTRY_KEY,
+                unit_feature=COUNTRY_FEATURE,
+            ))
     table = pd.concat(parts).reset_index()
     table.to_csv(output_dir / COUNTRY_MONTH_FILE, index=False)
     return len(table), list(table.columns)
@@ -467,8 +500,8 @@ def build_index(
         ),
         "no_unit_code": NO_UNIT_CODE,
         "no_unit_meaning": (
-            "A code of -1 means the cell has no administrative unit — "
-            "ocean, or outside GAUL coverage."
+            f"A code of {NO_UNIT_CODE} means the cell has no administrative "
+            "unit — ocean, or outside GAUL coverage."
         ),
         "choosing_a_region": {
             "land": (
@@ -730,8 +763,10 @@ def main() -> int:
         )
         (staging / "index.json").write_text(json.dumps(index, indent=2) + "\n")
     except (ValueError, KeyError, OSError, RuntimeError) as exc:
-        # Nothing was published; the staging directory goes too. RuntimeError
-        # is the country-month table's conservation check (ADR-040).
+        # Nothing was published; the staging directory goes too. ValueError
+        # includes every refusal of the unit sums (sum_by_unit), which is how
+        # the table conserves the grid (ADR-040): a cell it cannot place in
+        # exactly one row stops the run instead of being dropped.
         shutil.rmtree(staging, ignore_errors=True)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

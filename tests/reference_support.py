@@ -24,10 +24,13 @@ REGION_FILES = (
     "africa_me_gaul_pgids.json",
 )
 
-# Runs the generator with the reader package made unimportable, so any
-# import of it — direct or through a helper — fails the run.
+# Runs the generator with the consumer packages (the reader and its adapters)
+# made unimportable, so any import of either on the path a run executes —
+# direct or through a helper — fails it. The reference tables must not depend
+# on what ADR-054 §5 deletes (#722). Other pipeline scripts still do (#735).
 _WITHOUT_THE_READER = (
     "import runpy, sys; sys.modules['datafactory_query'] = None; "
+    "sys.modules['datafactory_adapters'] = None; "
     "sys.argv = [sys.argv[1]] + sys.argv[2:]; "
     "runpy.run_path(sys.argv[0], run_name='__main__')"
 )

@@ -84,6 +84,6 @@ class TestPandasIsNotAFoundationalImport:
         """Harvest/viewpoint/compilation were already clean — keep them so."""
         result = _run_probe(
             "import datafactory_harvester, datafactory_viewpoint, "
-            "datafactory_compilation"
+            "datafactory_compilation, datafactory_compilation.unit_aggregation"
         )
         assert result.returncode == 0, result.stderr
