@@ -25,8 +25,9 @@ REGION_FILES = (
 )
 
 # Runs the generator with the consumer packages (the reader and its adapters)
-# made unimportable, so any import of either — direct or through a helper —
-# fails the run. Nothing served may depend on what ADR-054 §5 deletes (#722).
+# made unimportable, so any import of either on the path a run executes —
+# direct or through a helper — fails it. The reference tables must not depend
+# on what ADR-054 §5 deletes (#722). Other pipeline scripts still do (#735).
 _WITHOUT_THE_READER = (
     "import runpy, sys; sys.modules['datafactory_query'] = None; "
     "sys.modules['datafactory_adapters'] = None; "

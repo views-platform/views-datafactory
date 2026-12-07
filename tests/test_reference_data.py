@@ -424,8 +424,8 @@ class TestTheCountryMonthTable:
     def test_a_failed_sum_publishes_nothing_and_leaves_no_staging(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # The conservation check raises RuntimeError (ADR-040); the run must
-        # refuse like any other failure, with nothing left half-written.
+        # Any failure of the table, here an unexpected RuntimeError, must
+        # refuse like the declared refusals, with nothing left half-written.
         import sys
 
         from reference_support import generator
@@ -438,7 +438,7 @@ class TestTheCountryMonthTable:
         mod = generator()
 
         def fails(*_a: object, **_k: object) -> None:
-            raise RuntimeError("conservation violated")
+            raise RuntimeError("the table could not be written")
 
         monkeypatch.setattr(mod, "write_country_month", fails)
         monkeypatch.setenv("VIEWS_PIPELINE_LOCK_HELD", "1")
@@ -477,7 +477,7 @@ class TestTheMonthScaleCheck:
         check = generator().check_month_ids_on_views_scale
         times = np.array(["2020-01", "2020-02"], dtype="datetime64[M]")
         check(times, [481, 482])
-        with pytest.raises(ValueError, match="are not its time axis"):
+        with pytest.raises(ValueError, match="2020-02: stored 24242, expected 482"):
             check(times, [481, 2020 * 12 + 2])
 
 

@@ -43,6 +43,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from datafactory_compilation.unit_aggregation import NO_UNIT_CODE
 from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
 
 # Where the harvested GAUL per-cell attribute tables live. Each is one row
@@ -83,8 +84,8 @@ MONTHS_PER_READ = 12
 
 # -1 is emitted by the grid for cells with no administrative unit — ocean,
 # and land GAUL does not cover. A consumer meeting it in the data needs to
-# find it in the key rather than guess, so it is exported, not filtered.
-NO_UNIT_CODE = -1
+# find it in the key rather than guess, so it is exported, not filtered. One
+# definition, NO_UNIT_CODE, shared with the unit sums and imported above (#722).
 
 
 def build_country_table(gaul_dir: Path) -> pd.DataFrame:
@@ -307,12 +308,18 @@ def check_month_ids_on_views_scale(times, month_ids) -> None:
 
     from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
 
-    months = np.asarray(times).astype("datetime64[M]").astype(np.int64)
-    on_scale = months - (VIEWS_EPOCH_YEAR - 1970) * 12 + 1
-    if not np.array_equal(on_scale, np.asarray(month_ids)):
+    months = np.asarray(times).astype("datetime64[M]")
+    on_scale = months.astype(np.int64) - (VIEWS_EPOCH_YEAR - 1970) * 12 + 1
+    stored = np.asarray(month_ids)
+    wrong = np.flatnonzero(on_scale != stored)
+    if wrong.size:
+        first = [
+            f"{months[i]}: stored {int(stored[i])}, expected {int(on_scale[i])}"
+            for i in wrong[:3]
+        ]
         raise ValueError(
-            f"the store's month_id values {np.asarray(month_ids)[:3].tolist()}... "
-            f"are not its time axis on the VIEWS scale ({on_scale[:3].tolist()}...)"
+            f"the store's month_id values are not its time axis on the VIEWS "
+            f"scale at {wrong.size} month(s); first: {'; '.join(first)}"
         )
 
 
@@ -333,7 +340,6 @@ def write_country_month(
             coordinate, or its month_id values are not its time axis on the
             VIEWS scale. A table without the declaration could not tell a
             count from an index.
-        RuntimeError: The sums do not conserve the grid (ADR-040).
     """
     import numpy as np
     import xarray as xr
@@ -352,6 +358,11 @@ def write_country_month(
             )
         agg_types = dict(zip(names, declared, strict=True))
         features = [f for f in names if agg_types[f] == "extensive"]
+        if not features:
+            raise ValueError(
+                f"the store at {store} declares no extensive feature, so the "
+                "country-month table would have no values"
+            )
         pgids = ds["pgid"].values
         parts = []
         for start in range(0, ds.sizes["time"], MONTHS_PER_READ):
@@ -370,6 +381,7 @@ def write_country_month(
                 agg_types,
                 cells,
                 key=COUNTRY_KEY,
+                codes_from=COUNTRY_FEATURE,
             ))
     table = pd.concat(parts).reset_index()
     table.to_csv(output_dir / COUNTRY_MONTH_FILE, index=False)
@@ -485,8 +497,8 @@ def build_index(
         ),
         "no_unit_code": NO_UNIT_CODE,
         "no_unit_meaning": (
-            "A code of -1 means the cell has no administrative unit — "
-            "ocean, or outside GAUL coverage."
+            f"A code of {NO_UNIT_CODE} means the cell has no administrative "
+            "unit — ocean, or outside GAUL coverage."
         ),
         "choosing_a_region": {
             "land": (
@@ -748,8 +760,10 @@ def main() -> int:
         )
         (staging / "index.json").write_text(json.dumps(index, indent=2) + "\n")
     except (ValueError, KeyError, OSError, RuntimeError) as exc:
-        # Nothing was published; the staging directory goes too. RuntimeError
-        # is the country-month table's conservation check (ADR-040).
+        # Nothing was published; the staging directory goes too. ValueError
+        # includes every refusal of the unit sums (sum_by_unit), which is how
+        # the table conserves the grid (ADR-040): a cell it cannot place in
+        # exactly one row stops the run instead of being dropped.
         shutil.rmtree(staging, ignore_errors=True)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

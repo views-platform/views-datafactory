@@ -202,3 +202,25 @@ The trigger was a views-models country model, `shining_codex`, that reads every 
 and the finding that the cells `land_gaul` leaves out hold 53 territories and 9.6 million people.
 ADR-057's test, that each served region equals its declared definition, replaces this ADR's test
 that the table's cells equal the `land_gaul` region file.
+
+## Amendment 2026-12-07 (second): the producer sums the table itself
+
+Recorded by story 2 of epic #720 (#722). It changes how the table is computed, not which cells or
+features it contains.
+
+*Implementation Notes* above say the table is written with `grid_to_country_month` and its
+`land_pgids`. That function is in the frozen consumer package, which ADR-054 §5 deletes. The table is
+now written with `sum_by_unit` in `datafactory_compilation`. Its output on the served cell set is
+identical: a test shows identical frames on grids whose cells all carry a positive code, and the
+synthetic pipeline's table still equals what the installed reader returns.
+
+Its rules differ from the consumer function's where that function is unsafe for the tables that
+follow:
+- A negative code other than −1 is a unit (the Azores, ADR-043). The consumer function drops every
+  code ≤ 0.
+- A declared cell whose code is −1, a missing count, or a code that is not a whole number is
+  **refused**. The consumer function drops the first with a warning. Refusing means every value
+  inside the declared cells is in exactly one row, so ADR-040's conservation holds by construction;
+  a test checks it.
+- Months are the store's `month_id`, and `check_month_ids_on_views_scale` refuses a store whose
+  `month_id` is not its time axis on the VIEWS scale.

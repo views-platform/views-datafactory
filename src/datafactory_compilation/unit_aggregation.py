@@ -8,28 +8,40 @@ the frozen consumer package, which ADR-054 §5 deletes once no consumer imports
 it, and it changes for a different reason (what installed readers get) than
 this one does (what the reference set serves).
 
-It differs from the consumer function in three ways, each needed by a table
-that function cannot produce:
+It differs from the consumer function in four ways, each needed by a table
+that function cannot produce safely:
 
 - Any integer code column can be the unit (``gaul0_code``, ``gaul1_code``),
   and the output key is named by the caller.
-- Only the no-unit code, −1, is dropped. The consumer function drops every
-  code ``<= 0``, which would silently lose the Azores' negative admin codes
-  (ADR-043).
+- A negative code is a unit. The consumer function drops every code ``<= 0``,
+  which would silently lose the Azores' negative admin codes (ADR-043).
+- A cell inside the declared cells must have a unit. The consumer function
+  drops a cell coded -1 with a warning; here it is refused, because every
+  table's cell set is declared (ADR-057) and a declared cell with no unit
+  means the declaration is wrong. So every value inside the cells lands in
+  exactly one row, and conservation (ADR-040, Invariant 1) holds by
+  construction rather than by a check that could never fire.
 - Months are the store's own ``month_id`` values, passed in. Nothing is
   derived from dates, so no epoch can be wrong (#588).
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from typing import TYPE_CHECKING, NoReturn
 
 import numpy as np
-import pandas as pd
+
+if TYPE_CHECKING:
+    import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 #: The code a cell carries when no administrative unit covers it (ADR-025).
 NO_UNIT_CODE = -1
+
 
 def sum_by_unit(
     values: np.ndarray,
@@ -40,6 +52,7 @@ def sum_by_unit(
     feature_agg_types: Mapping[str, str],
     cells: AbstractSet[int],
     key: str,
+    codes_from: str,
 ) -> pd.DataFrame:
     """Total each feature per unit and month, over the given cells.
 
@@ -55,63 +68,81 @@ def sum_by_unit(
         cells: the cells to add up, from the table's declared region
             (ADR-057).
         key: the name of the unit column in the result.
+        codes_from: the store variable ``unit_codes`` was read from, for
+            error messages.
 
     Returns:
         One row per ``(month_id, key)``, sorted, with one column per feature.
-        A cell-month whose unit is −1 is in no row.
+        Every month has rows, and every value inside ``cells`` is in exactly
+        one of them.
 
     Raises:
-        ValueError: The shapes disagree, a feature is not declared extensive
-            (a sum of an index or a static value means nothing), or a unit
-            code or a feature value inside ``cells`` is missing.
-
-    Conservation (ADR-040, Invariant 1) holds by construction: every
-    cell-month inside ``cells`` either has a unit and is summed into exactly
-    one row, or has the code −1 and is in none, and no value is missing. It
-    is pinned by a test rather than re-checked on every call, where it could
-    never fail.
+        ValueError: The shapes or lengths disagree; no features, no cells, or
+            a repeated feature name; a feature is not declared extensive (a
+            sum of an index or a static value means nothing); or, inside
+            ``cells``, a feature value is missing, or a unit code is missing,
+            is not a whole number, or is the no-unit code.
     """
+    import pandas as pd
+
     n_t, n_h, n_w, n_f = values.shape
     if unit_codes.shape != (n_t, n_h, n_w) or pgids.shape != (n_h, n_w):
-        raise ValueError(
+        _refuse(
             f"values {values.shape}, unit_codes {unit_codes.shape} and "
             f"pgids {pgids.shape} do not describe the same grid"
         )
     if len(month_ids) != n_t or len(features) != n_f:
-        raise ValueError(
+        _refuse(
             f"{len(month_ids)} month ids and {len(features)} feature names "
             f"for a grid of {n_t} months and {n_f} features"
         )
+    if not features or len(set(features)) != len(features):
+        _refuse(f"features must be non-empty and unique, got {list(features)}")
+    if not cells:
+        _refuse("no cells were declared, so the table would have no rows")
     not_summable = [f for f in features if feature_agg_types.get(f) != "extensive"]
     if not_summable:
-        raise ValueError(
+        _refuse(
             f"only extensive features can be summed over a unit (ADR-048); "
             f"these are not declared extensive: {not_summable}"
         )
 
     in_cells = np.isin(pgids.ravel(), np.fromiter(cells, dtype=np.int64))
     flat = values.reshape(n_t, n_h * n_w, n_f)[:, in_cells, :].reshape(-1, n_f)
-    codes_raw = unit_codes.reshape(n_t, n_h * n_w)[:, in_cells].ravel()
-    if np.isnan(codes_raw).any():
-        raise ValueError(
-            f"{int(np.isnan(codes_raw).sum())} cell-month(s) inside the declared "
-            f"cells have no {key} code at all; −1, not a gap, marks no unit"
-        )
+    codes = unit_codes.reshape(n_t, n_h * n_w)[:, in_cells].ravel()
+
     gaps = [f for i, f in enumerate(features) if np.isnan(flat[:, i]).any()]
     if gaps:
         # A count with a gap is a pipeline bug, not missing data: summing it
         # would publish a total that silently treats the gap as zero.
-        raise ValueError(
+        _refuse(
             f"extensive feature(s) {gaps} have NaN inside the declared cells; "
             f"a count with a gap cannot be totalled"
         )
-    codes = codes_raw.astype(np.int64)
-    months = np.repeat(np.asarray(month_ids, dtype=np.int64), int(in_cells.sum()))
+    not_whole = ~np.isfinite(codes) | (codes != np.round(codes))
+    if not_whole.any():
+        _refuse(
+            f"{int(not_whole.sum())} cell-month(s) inside the declared cells "
+            f"have a {codes_from} that is missing or not a whole number "
+            f"(first: {codes[not_whole][:3].tolist()})"
+        )
+    no_unit = codes == NO_UNIT_CODE
+    if no_unit.any():
+        _refuse(
+            f"{int(no_unit.sum())} cell-month(s) inside the declared cells have "
+            f"{codes_from} {NO_UNIT_CODE} (no unit); a declared cell set for a "
+            f"unit table must hold only cells with a unit (ADR-057)"
+        )
 
-    has_unit = codes != NO_UNIT_CODE
-    frame = pd.DataFrame(flat[has_unit], columns=list(features))
-    frame["month_id"] = months[has_unit]
-    frame[key] = codes[has_unit]
-    table = frame.groupby(["month_id", key], sort=True).sum()
+    frame = pd.DataFrame(flat, columns=list(features))
+    frame["month_id"] = np.repeat(
+        np.asarray(month_ids, dtype=np.int64), int(in_cells.sum()),
+    )
+    frame[key] = codes.astype(np.int64)
+    return frame.groupby(["month_id", key], sort=True).sum()
 
-    return table
+
+def _refuse(message: str) -> NoReturn:
+    """Log, then raise: every error path logs first (ADR-008)."""
+    logger.error(message)
+    raise ValueError(message)
