@@ -36,7 +36,9 @@ ROW_B, COL_B = _mod.ROW_B, _mod.COL_B
 pytestmark = pytest.mark.synthetic
 
 
-def _run_assembly(root: Path, *, skip: bool = False) -> subprocess.CompletedProcess:
+def _run_assembly(
+    root: Path, *, skip: bool = False, vdem: bool = False,
+) -> subprocess.CompletedProcess:
     cmd = [
         sys.executable,
         "scripts/assemble_grid.py",
@@ -46,6 +48,8 @@ def _run_assembly(root: Path, *, skip: bool = False) -> subprocess.CompletedProc
         "--admin-dir", str(root / "raw" / "gaul_admin"),
         "--output-dir", str(root / "assembled"),
     ]
+    if vdem:
+        cmd += ["--vdem-grid", str(root / "compiled" / "vdem")]
     if skip:
         cmd.append("--skip-if-unchanged")
     return subprocess.run(cmd, capture_output=True, text=True, timeout=120)
@@ -639,3 +643,83 @@ class TestSkipCorrectness:
         assert len(unchanged) >= 1, (
             "Export ledger should contain at least one 'unchanged' entry"
         )
+
+
+VDEM_DECLARED = {"hold": {"max_months": 12, "last_observed_year": 2020}}
+
+
+def _write_vdem(root: Path, ages: list[float], declared: dict = VDEM_DECLARED) -> None:
+    """A compiled V-Dem grid over the first ``len(ages)`` UCDP months: one
+    index and its age (#740), the same in a 2 × 2 block of cells."""
+    grid_dir = root / "compiled" / "vdem"
+    grid_dir.mkdir(parents=True, exist_ok=True)
+    grid = np.full((len(ages), 360, 720, 2), np.nan, dtype=np.float32)
+    for t, age in enumerate(ages):
+        grid[t, 10:12, 10:12] = (0.5, age)
+    np.save(grid_dir / "grid.npy", grid)
+    np.save(grid_dir / "time_steps.npy", _mod.UCDP_MONTHS[: len(ages)])
+    (grid_dir / "feature_names.json").write_text(
+        json.dumps(["vdem_v2x_libdem", "vdem_age_months"]))
+    _mod.write_compiled_provenance(grid_dir, declared)
+
+
+# Four observed months (Jan-Apr 2020), then eight held.
+HELD_AFTER_APRIL = [0.0] * 4 + [float(a) for a in range(1, 9)]
+
+
+class TestVdemHeldMonthsInAssembly:
+    """#740: assembly itself uses the age. Its bound is the last observed
+    month, a hold past 12 months stops it before anything is written, and
+    the declaration is carried and is an input to the skip."""
+
+    def test_the_bound_is_the_last_observed_month(self, tmp_path: Path) -> None:
+        generate(tmp_path)
+        (tmp_path / "assembled").mkdir()
+        _write_vdem(tmp_path, HELD_AFTER_APRIL)
+        r = _run_assembly(tmp_path, vdem=True)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        record = json.loads((tmp_path / "assembled" / "provenance.json").read_text())
+        # April 2020; the eight held months after it do not move the bound.
+        assert record["last_valid_vdem_month_id"] == (2020 - 1980) * 12 + 4
+        assert record["sources"]["vdem_viewpoint"] == VDEM_DECLARED
+
+    def test_a_hold_past_twelve_months_writes_nothing(self, tmp_path: Path) -> None:
+        from datafactory_provenance import compute_file_digest
+
+        generate(tmp_path)
+        (tmp_path / "assembled").mkdir()
+        _write_vdem(tmp_path, HELD_AFTER_APRIL)
+        assert _run_assembly(tmp_path, vdem=True).returncode == 0
+        output = tmp_path / "assembled" / "grid.npy"
+        before = compute_file_digest(output)
+        _write_vdem(tmp_path, [0.0] * 11 + [13.0])
+        r = _run_assembly(tmp_path, vdem=True)
+        assert r.returncode == 1
+        assert "13 months" in r.stdout
+        assert compute_file_digest(output) == before
+
+    def test_a_grid_without_an_age_is_refused(self, tmp_path: Path) -> None:
+        generate(tmp_path)
+        (tmp_path / "assembled").mkdir()
+        _write_vdem(tmp_path, HELD_AFTER_APRIL)
+        grid_dir = tmp_path / "compiled" / "vdem"
+        (grid_dir / "feature_names.json").write_text(
+            json.dumps(["vdem_v2x_libdem", "vdem_v2x_polyarchy"]))
+        r = _run_assembly(tmp_path, vdem=True)
+        assert r.returncode == 1
+        assert "no vdem_age_months" in r.stdout
+
+    def test_a_changed_hold_over_an_unchanged_grid_is_rebuilt(
+        self, tmp_path: Path,
+    ) -> None:
+        generate(tmp_path)
+        (tmp_path / "assembled").mkdir()
+        _write_vdem(tmp_path, HELD_AFTER_APRIL)
+        assert _run_assembly(tmp_path, vdem=True).returncode == 0
+        changed = {"hold": {"max_months": 12, "last_observed_year": 2021}}
+        _mod.write_compiled_provenance(tmp_path / "compiled" / "vdem", changed)
+        r = _run_assembly(tmp_path, vdem=True, skip=True)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        assert "SKIP:" not in r.stdout
+        record = json.loads((tmp_path / "assembled" / "provenance.json").read_text())
+        assert record["sources"]["vdem_viewpoint"] == changed

@@ -612,11 +612,12 @@ def _declared_hold(table: pa.Table) -> dict:
 
 
 # Three countries over 2020 and 2021. Holding 2020 over 2021 errs by
-# 0.1, 0.2 and 0.4 on v2x_libdem, and by 0.0 on v2xcl_dmove.
+# 0.1, 0.2 and 0.4 on v2x_libdem (DNK falls, so a signed error would
+# cancel), and by 0.0 on v2xcl_dmove.
 THREE_COUNTRIES = [
     ("NOR", 2020, 0.5, 0.3), ("NOR", 2021, 0.6, 0.3),
     ("SWE", 2020, 0.5, 0.3), ("SWE", 2021, 0.7, 0.3),
-    ("DNK", 2020, 0.5, 0.3), ("DNK", 2021, 0.9, 0.3),
+    ("DNK", 2020, 0.5, 0.3), ("DNK", 2021, 0.1, 0.3),
 ]
 # month_id of January 2022, the first held month.
 JAN_2022 = (2022 - 1980) * 12 + 1
@@ -656,6 +657,45 @@ class TestHoldForward:
         dnk = df[df["pgid"] == 300]
         assert dnk["month_id"].max() == (2020 - 1980) * 12 + 12
         assert (dnk["age_months"] == 0).all()
+        # The countries observed in the last year still are held.
+        for pgid in (100, 200):
+            cell = df[df["pgid"] == pgid]
+            assert cell["month_id"].max() == JAN_2022 + 11, pgid
+
+    def test_a_country_with_nothing_to_hold_is_not_held(
+        self, tmp_path: Path,
+    ) -> None:
+        # DNK has a 2021 row whose values are all missing: an age of 1-12
+        # would say "held" over nothing.
+        rows = [r for r in THREE_COUNTRIES if r[:2] != ("DNK", 2021)]
+        rows.append(("DNK", 2021, np.nan, np.nan))
+        df = _build(tmp_path, rows).to_pandas()
+        assert df[df["pgid"] == 300]["month_id"].max() < JAN_2022
+        assert df[df["pgid"] == 100]["month_id"].max() == JAN_2022 + 11
+
+    def test_a_build_ending_before_the_source_does_holds_nothing(
+        self, tmp_path: Path,
+    ) -> None:
+        # With end_year 2020 the source's 2021 is filtered out: holding
+        # 2020 over it would call real data "held".
+        from datafactory_viewpoint.builders.vdem_v1 import (
+            VdemViewpointConfig,
+            build_vdem_v1,
+        )
+
+        _build(tmp_path, THREE_COUNTRIES)  # writes source and crosswalk
+        output = tmp_path / "early.parquet"
+        build_vdem_v1(VdemViewpointConfig(
+            source_path=tmp_path / "source.parquet",
+            crosswalk_path=tmp_path / "iso3_code.parquet",
+            output_path=output, ledger_path=tmp_path / "ledger.jsonl",
+            variables=SAMPLE_VARIABLES, start_year=2019, end_year=2020,
+        ))
+        table = pq.read_table(output)
+        df = table.to_pandas()
+        assert (df["age_months"] == 0).all()
+        assert df["month_id"].max() == (2020 - 1980) * 12 + 12
+        assert _declared_hold(table)["features_held"] == []
 
     def test_the_backtest_error_is_declared(self, tmp_path: Path) -> None:
         hold = _declared_hold(_build(tmp_path, THREE_COUNTRIES))

@@ -1063,11 +1063,13 @@ class TestVdemHeldMonths:
         with pytest.raises(ValueError, match="13 months after"):
             mod._vdem_observed_months(grid, self.FEATURES)
 
-    def test_without_an_age_every_month_with_values_is_observed(self) -> None:
+    def test_a_grid_without_an_age_is_refused(self) -> None:
+        # Without the age, held months could not be told from observed
+        # ones and both limits would be off.
         mod = _load_assembly_module()
         grid = self._grid([np.nan] * 3, [0.5, np.nan, 0.5])
-        observed = mod._vdem_observed_months(grid, ["vdem_v2x_libdem", "x"])
-        assert observed.tolist() == [0, 2]
+        with pytest.raises(ValueError, match="no vdem_age_months"):
+            mod._vdem_observed_months(grid, ["vdem_v2x_libdem", "x"])
 
     def test_the_limit_is_one_sampling_interval(self) -> None:
         assert _load_assembly_module().MAX_HOLD_MONTHS == 12

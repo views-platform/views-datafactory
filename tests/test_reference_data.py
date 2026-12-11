@@ -944,6 +944,27 @@ class TestCountryValues:
         assert out["countries_without_values"] == ["Gamma"]
         assert out["countries_with_gaps"] == {"Beta": 2}
 
+    def test_the_age_does_not_count_as_a_vdem_value(
+        self, tmp_path: Path,
+    ) -> None:
+        # #740: the age is 0 on every observed row, values or not. A month
+        # whose indices are all missing is still a gap.
+        from reference_support import VDEM_HOLD, generator
+
+        table = pd.DataFrame({
+            "month_id": [481, 482], "country_id": [1, 1],
+            "v": [1.0, np.nan], "vdem_age_months": [0.0, 0.0],
+        })
+        countries = pd.DataFrame({"gaul0_code": [1], "gaul0_name": ["Alpha"],
+                                  "iso3": ["X01"]})
+        vdem = tmp_path / "vdem.parquet"
+        pd.DataFrame({"country_text_id": ["X01"], "year": [2020]}).to_parquet(vdem)
+        out = generator().describe_country_values(
+            table, countries, ["v", "vdem_age_months"], [], {
+                "last_valid_month_ids": {"last_valid_vdem_month_id": 482},
+                "vdem_viewpoint": {"hold": VDEM_HOLD}}, vdem)["vdem"]
+        assert out["countries_with_gaps"] == {"Alpha": 1}
+
     def test_an_shdi_harvest_without_national_rows_is_refused(
         self, tmp_path: Path,
     ) -> None:

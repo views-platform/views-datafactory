@@ -163,13 +163,14 @@ def compile_pregridded(config: PregriddedCompilationConfig) -> Path:
     if declared is not None:
         try:
             viewpoint_declaration = json.loads(declared)
-        except json.JSONDecodeError:
-            viewpoint_declaration = None
+            problem = "is not a JSON object"
+        except json.JSONDecodeError as exc:
+            problem = f"is not valid JSON ({exc})"
         if not isinstance(viewpoint_declaration, dict):
             err_msg = (
                 f"{config.source_path} carries a viewpoint declaration that "
-                f"is not a JSON object; it cannot be carried towards the "
-                f"published store. Rebuild the viewpoint."
+                f"{problem}; it cannot be carried towards the published "
+                f"store. Rebuild the viewpoint."
             )
             logger.error(err_msg)
             raise ValueError(err_msg)

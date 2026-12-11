@@ -288,6 +288,7 @@ def build_vdem_v1(
         "country_text_id"
     ).to_pylist()
     year_col = source_table.column("year").to_pylist()
+    source_last_year = max(year_col, default=None)
     var_arrays = {
         var: source_table.column(var).to_numpy(
             zero_copy_only=False
@@ -358,6 +359,14 @@ def build_vdem_v1(
         if backtest[var]["n_countries"]
     ]
     unmeasured = sorted(set(config.variables) - set(held_vars))
+    # Hold only past the source's own last year. A build whose end_year
+    # stops earlier would otherwise call real, filtered-out years "held".
+    hold_allowed = last_year == source_last_year
+    if not hold_allowed:
+        logger.info(
+            "V-Dem: end_year %d stops before the source's last year %s; "
+            "nothing is held", config.end_year, source_last_year,
+        )
     if unmeasured:
         logger.warning(
             "V-Dem: holding error not measurable for %s (no country has "
@@ -378,10 +387,17 @@ def build_vdem_v1(
         min_year = years_present[0]
         max_year = years_present[-1]
         # Only a country observed in V-Dem's last year is held: one whose
-        # series ended earlier (a state that no longer exists) is not. With
-        # no feature's error measurable, no month is held at all.
+        # series ended earlier (a state that no longer exists) is not, nor
+        # one whose last-year values are all missing, since its age would
+        # then say "held" over nothing.
+        has_value_to_hold = any(
+            np.isfinite(var_epoch_map[var].get(last_year, np.nan))
+            for var in held_vars
+        )
         n_held = (
-            HOLD_MONTHS if max_year == last_year and held_vars else 0
+            HOLD_MONTHS
+            if hold_allowed and max_year == last_year and has_value_to_hold
+            else 0
         )
         n_countries_held += bool(n_held)
 
@@ -462,11 +478,9 @@ def build_vdem_v1(
             n_filtered, config.start_year, config.end_year,
         )
 
+    # Not empty: country_epochs was checked above, and every country in it
+    # has at least one cell.
     n_output = len(pgid_rows)
-    if n_output == 0:
-        msg = "Viewpoint produced zero output rows"
-        logger.error(msg)
-        raise ValueError(msg)
 
     # Build Arrow table
     columns: dict[str, pa.Array] = {
@@ -487,8 +501,13 @@ def build_vdem_v1(
         "max_months": HOLD_MONTHS,
         "strategy": "constant: the last observed year's value",
         "age_feature": STORE_PREFIX + AGE_COLUMN,
-        "features_held": [STORE_PREFIX + var for var in held_vars],
-        "features_not_held": [STORE_PREFIX + var for var in unmeasured],
+        "features_held": (
+            [STORE_PREFIX + var for var in held_vars] if hold_allowed else []
+        ),
+        "features_not_held": [
+            STORE_PREFIX + var for var in config.variables
+            if not hold_allowed or var in unmeasured
+        ],
         "backtest": {
             "method": (
                 f"hold {last_year - 1} forward over {last_year}; absolute "

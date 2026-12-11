@@ -640,7 +640,10 @@ def describe_country_values(
                 "their error could not be disclosed (ADR-052 §5, #740)"
             )
         observed = table[table["month_id"] <= last]
-        has_value = observed[vdem_features].notna().any(axis=1)
+        # The age is 0 on every observed row, values or not: it says nothing
+        # about whether the country has a V-Dem value.
+        indices = [f for f in vdem_features if f != hold["age_feature"]]
+        has_value = observed[indices].notna().any(axis=1)
         months_with = has_value.groupby(observed[COUNTRY_KEY]).sum()
         n_months = observed["month_id"].nunique()
         try:
