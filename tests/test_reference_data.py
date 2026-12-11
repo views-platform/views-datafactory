@@ -343,7 +343,7 @@ class TestAStoreThatCannotBeTrustedIsRefused:
         first = json.loads((DEFINITIONS / "land_gaul_pgids.json").read_text())[0]
         store = tmp_path / "grid.zarr"
         write_store(store, self.ATTRS, codes={first: 777})
-        self._refused(tmp_path, store, "does not name")
+        self._refused(tmp_path, store, "gaul0_countries.csv does not name")
 
     def test_the_index_counts_the_stores_codes(self, tmp_path: Path) -> None:
         # The count a consumer reads and the count a filter of the file
@@ -519,6 +519,16 @@ class TestTheCountryMonthTable:
         assert not (tmp_path / "out" / "index.json").exists()
 
 
+def _assert_refused(r, out: Path, says: str) -> None:
+    """A refusal: exit 1 with the message, no traceback, nothing published
+    and no staging directory left behind."""
+    assert r.returncode == 1, r.stdout
+    assert says in r.stderr, r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert not (out / "index.json").exists()
+    assert not (out / ".staging").exists()
+
+
 class TestTheAdmin1MonthTable:
     """#725: extensive features summed per GAUL admin-1 unit and month over
     the country table's cells, nesting into it (ADR-040, Invariant 2). In the
@@ -601,9 +611,7 @@ class TestTheAdmin1MonthTable:
         group["gaul1_code"][:] = admin1
         zarr.consolidate_metadata(str(store))
         r = run(tmp_path, store)
-        assert r.returncode == 1, r.stdout
-        assert "have cells in more than one country" in r.stderr
-        assert not (tmp_path / "out" / "index.json").exists()
+        _assert_refused(r, tmp_path / "out", "have cells in more than one country")
 
     def test_an_unnamed_admin1_code_is_refused(self, tmp_path: Path) -> None:
         import zarr
@@ -616,8 +624,7 @@ class TestTheAdmin1MonthTable:
         group["gaul1_code"][:] = admin1
         zarr.consolidate_metadata(str(store))
         r = run(tmp_path, store)
-        assert r.returncode == 1, r.stdout
-        assert "gaul1_admin1.csv does not name" in r.stderr
+        _assert_refused(r, tmp_path / "out", "gaul1_admin1.csv does not name")
 
     def test_a_missing_gaul_unit_list_is_refused(self, tmp_path: Path) -> None:
         store = tmp_path / "grid.zarr"
@@ -626,8 +633,8 @@ class TestTheAdmin1MonthTable:
         write_gaul(gaul)
         shutil.rmtree(gaul / "shapefiles")
         r = run(tmp_path, store, gaul=gaul)
-        assert r.returncode == 1, r.stdout
-        assert "expected one GAUL_2024_L1.dbf" in r.stderr
+        _assert_refused(r, tmp_path / "out", "expected one GAUL_2024_L1.dbf")
+        assert "--force" in r.stderr
 
     def test_the_gaul_unit_list_is_found_wherever_the_zip_put_it(
         self, tmp_path: Path,
@@ -650,8 +657,77 @@ class TestTheAdmin1MonthTable:
         write_gaul(gaul)
         (gaul / "shapefiles" / "GAUL_2024_L1" / "GAUL_2024_L1.dbf").write_bytes(b"x")
         r = run(tmp_path, store, gaul=gaul)
-        assert r.returncode == 1, r.stdout
-        assert "cannot read GAUL's admin-1 units" in r.stderr
+        _assert_refused(r, tmp_path / "out", "cannot read GAUL's admin-1 units")
+
+    @pytest.mark.parametrize("value", ["", "inf"])
+    def test_a_unit_list_with_a_code_that_is_not_a_number_is_refused(
+        self, tmp_path: Path, value: str,
+    ) -> None:
+        import shapefile
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        gaul = tmp_path / "gaul"
+        write_gaul(gaul)
+        dbf = gaul / "shapefiles" / "GAUL_2024_L1" / "GAUL_2024_L1.dbf"
+        with shapefile.Writer(dbf=str(dbf)) as w:
+            w.field("gaul1_code", "C", 10)
+            w.record("10")
+            w.record(value)
+        r = run(tmp_path, store, gaul=gaul)
+        _assert_refused(r, tmp_path / "out", "cannot read GAUL's admin-1 units")
+
+    def test_a_store_that_does_not_declare_gaul1_code_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # The array is there; the declaration is not.
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc",
+                            "feature_order": ["ged_sb_count", "landarea", "gaul0_code"],
+                            "feature_agg_types": ["extensive", "static", "static"]})
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "lacks gaul0_code, gaul1_code or month_id")
+
+    def test_the_file_carries_the_stores_identity(self, out: Path) -> None:
+        import pyarrow.parquet as pq
+
+        meta = pq.read_schema(out / "admin1_month.parquet").metadata
+        assert meta[b"build_commit"] == b"abc"
+        assert meta[b"contract_version"] == b"9.9.9"
+
+    def test_the_export_runs_the_nesting_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # Tables that do not nest, handed to main(): it must refuse them,
+        # not only the check when called directly.
+        import sys
+
+        from reference_support import generator
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        gaul = tmp_path / "gaul"
+        write_gaul(gaul)
+        out = tmp_path / "out"
+        mod = generator()
+        real = mod.sum_unit_tables
+
+        def off_by_one(*a: object, **k: object) -> object:
+            country, admin1 = real(*a, **k)
+            admin1.loc[0, "ged_sb_count"] += 1
+            return country, admin1
+
+        monkeypatch.setattr(mod, "sum_unit_tables", off_by_one)
+        monkeypatch.setenv("VIEWS_PIPELINE_LOCK_HELD", "1")
+        monkeypatch.setattr(sys, "argv", [
+            "export_reference_data.py", "--store", str(store), "--gaul-dir",
+            str(gaul), "--definitions-dir", str(DEFINITIONS),
+            "--output-dir", str(out)])
+        assert mod.main() == 1
+        assert "beyond float32 rounding" in capsys.readouterr().err
+        assert not (out / "index.json").exists()
+        assert not (out / ".staging").exists()
 
     def test_tables_on_different_regions_are_refused(self, tmp_path: Path) -> None:
         definitions = tmp_path / "definitions"
@@ -662,55 +738,100 @@ class TestTheAdmin1MonthTable:
         store = tmp_path / "grid.zarr"
         write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
         r = run(tmp_path, store, definitions=definitions)
-        assert r.returncode == 1, r.stdout
-        assert "they must name the same region" in r.stderr
+        _assert_refused(r, tmp_path / "out", "they must name the same region")
 
 
 class TestTheNestingCheck:
-    """The guard itself, on tables built by hand: it must go red when one
-    admin-1 value is wrong, and stay green on float32 rounding."""
+    """The guard itself, on tables built by hand: it must go red when the
+    table is incomplete or one value is wrong by more than the tolerance,
+    and stay green on one float32 rounding step."""
+
+    UNITS = {-3730, 20, 10}
 
     @staticmethod
     def _tables() -> tuple[pd.DataFrame, pd.DataFrame]:
         import numpy as np
 
         admin1 = pd.DataFrame({
-            "month_id": [481, 481, 481], "gaul1_code": [-3730, 20, 10],
-            "gaul0_code": [2, 2, 1],
-            "x": np.array([0.1, 1e8, 3.0], dtype=np.float32)})
+            "month_id": [481, 481, 481], "gaul1_code": [-3730, 10, 20],
+            "gaul0_code": [2, 1, 2],
+            "x": np.array([0.1, 3.0, 1e8], dtype=np.float32)})
         country = pd.DataFrame({
             "month_id": [481, 481], "country_id": [1, 2],
             "x": np.array([3.0, np.float32(0.1) + np.float32(1e8)],
                           dtype=np.float32)})
         return admin1, country
 
-    def test_tables_that_nest_pass(self) -> None:
+    @staticmethod
+    def _check(admin1: pd.DataFrame, country: pd.DataFrame,
+               units: set[int] | None = None) -> None:
         from reference_support import generator
 
+        generator().check_admin1_nests(
+            admin1, country, TestTheNestingCheck.UNITS if units is None else units)
+
+    @staticmethod
+    def _step(value: float, steps: int) -> object:
+        # ``value`` moved by ``steps`` float32 steps.
+        import numpy as np
+
+        out = np.float32(value)
+        for _ in range(abs(steps)):
+            out = np.nextafter(out, np.float32(np.inf if steps > 0 else -np.inf))
+        return out
+
+    def test_tables_that_nest_pass(self) -> None:
+        self._check(*self._tables())
+
+    def test_one_float32_step_of_rounding_passes(self) -> None:
+        # Real sums regrouped round differently by about one float32 step
+        # (1.1e-7 relative). The tolerance must accept it: with none, the
+        # monthly export would publish nothing.
         admin1, country = self._tables()
-        generator().check_admin1_nests(admin1, country)
+        country.loc[1, "x"] = self._step(country.loc[1, "x"], 1)
+        self._check(admin1, country)
+
+    def test_an_error_of_two_in_a_million_is_refused(self) -> None:
+        # Twenty float32 steps of 1e8 is 1.2e-6 relative: above the
+        # tolerance, so a loosened tolerance goes red here.
+        admin1, country = self._tables()
+        country.loc[1, "x"] = self._step(country.loc[1, "x"], 20)
+        with pytest.raises(ValueError, match="month 481, country 2, x"):
+            self._check(admin1, country)
 
     def test_one_wrong_value_is_refused(self) -> None:
-        from reference_support import generator
-
         admin1, country = self._tables()
-        admin1.loc[2, "x"] = 4.0
+        admin1.loc[1, "x"] = 4.0
         with pytest.raises(ValueError, match="month 481, country 1, x"):
-            generator().check_admin1_nests(admin1, country)
+            self._check(admin1, country)
 
     def test_a_missing_country_row_is_refused(self) -> None:
-        from reference_support import generator
-
         admin1, country = self._tables()
+        admin1 = admin1[admin1["gaul0_code"] == 2]
+        with pytest.raises(ValueError, match="has 2 rows"):
+            self._check(admin1, country)
         with pytest.raises(ValueError, match="in only one of"):
-            generator().check_admin1_nests(admin1.iloc[:2], country)
+            self._check(admin1, country, units={-3730, 20})
+
+    def test_a_dropped_zero_unit_is_refused(self) -> None:
+        # A unit whose values are all zero changes no sum; only the row
+        # count catches its loss.
+        admin1, country = self._tables()
+        admin1.loc[0, "x"] = 0.0
+        country.loc[1, "x"] = 1e8
+        self._check(admin1, country)
+        with pytest.raises(ValueError, match="has 2 rows"):
+            self._check(admin1.drop(index=0), country)
+
+    def test_a_repeated_row_is_refused(self) -> None:
+        admin1, country = self._tables()
+        with pytest.raises(ValueError, match="has 4 rows"):
+            self._check(pd.concat([admin1, admin1.iloc[[1]]]), country)
 
     def test_a_different_feature_list_is_refused(self) -> None:
-        from reference_support import generator
-
         admin1, country = self._tables()
         with pytest.raises(ValueError, match="has features"):
-            generator().check_admin1_nests(admin1.rename(columns={"x": "y"}), country)
+            self._check(admin1.rename(columns={"x": "y"}), country)
 
 
 class TestTheMonthScaleCheck:
@@ -983,7 +1104,7 @@ class TestEveryCountedCodeIsNamed:
                     codes={outside: 777})
         r = run(tmp_path, store)
         assert r.returncode == 1, r.stdout
-        assert "does not name" in r.stderr
+        assert "gaul0_countries.csv does not name" in r.stderr
 
 
 class TestServedFilesFollowTheDeclaration:

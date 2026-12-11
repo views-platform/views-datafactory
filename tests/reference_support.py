@@ -100,7 +100,8 @@ def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
     names.update({code: name for name, code, _ in generator().DISPUTED_UNITS})
     names.update(rename or {})
     gids, code0 = list(codes), list(codes.values())
-    code1 = [admin1_of(g, c, azores_cell()) for g, c in codes.items()]
+    azores = azores_cell()
+    code1 = [admin1_of(g, c, azores) for g, c in codes.items()]
     tables = {
         "gaul0_code": code0,
         "gaul0_name": [names[c] for c in code0],
@@ -170,8 +171,9 @@ def write_store(
     # admin1_of, over the whole grid; a code that is not a whole number
     # stays one, so the generator's refusal of it is still tested.
     admin1 = np.where(code == NO_UNIT, NO_UNIT, code * 10).astype(np.float32)
-    if code[azores_cell() - 1] == 2:
-        admin1[azores_cell() - 1] = AZORES_ADMIN1
+    azores = azores_cell()
+    if code[azores - 1] == 2:
+        admin1[azores - 1] = AZORES_ADMIN1
     group = zarr.open_group(str(store), mode="w")
     group.array("pgid", pgid).attrs["_ARRAY_DIMENSIONS"] = ["lat", "lon"]
     for name, values in (("gaul0_code", code), ("gaul1_code", admin1)):

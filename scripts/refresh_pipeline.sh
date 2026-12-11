@@ -396,8 +396,10 @@ uv run python scripts/export_zarr.py --skip-if-unchanged
 # after every export, so the region files and their index always describe
 # the store served beside them: index.json takes contract_version and
 # build_commit from that store. It also writes the country-month table
-# (#679), summed from that store over the cells of the region declared for it
-# in region_definitions/regions.toml (ADR-057). Written straight to the served directory,
+# (#679) and the admin-1-month table (#725), summed from that store over the
+# cells of the region declared for them in region_definitions/regions.toml
+# (ADR-057); it reads GAUL's admin-1 unit list from the harvest's shapefiles.
+# Written straight to the served directory,
 # which the deployment guide creates; a failure here fails the run.
 # Labelled as part of step 11 rather than a new step, so "N/14" and the
 # step numbers the guides name stay true.

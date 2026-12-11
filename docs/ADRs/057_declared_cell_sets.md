@@ -199,13 +199,14 @@ point. The values are unchanged.
 - `admin1_month` must name the **same region** as `country_month`. A file that gives them
   different regions is refused. If the tables added up different cells, admin-1 totals could not
   sum to country totals.
-- **"Add up exactly" means this.** Before anything is published, the build checks that admin-1
+- **"Add up exactly" means this.** Before anything is published, the build checks that the
+  admin-1 table has one row for every month and every admin-1 unit with a cell, and that admin-1
   totals summed per month and `gaul0_code` give exactly the country table's rows. Each value must
   match to within float32 rounding: one part in a million (`NESTING_RTOL`). The values cannot match
   bit for bit. Both tables are float32 sums, and adding the same cells in a different order rounds
   differently, by about one float32 step: 1.1e-7 relative, measured on 200,000 random values on
-  2026-12-11. A wrong value, a missing row or a dropped feature is far larger than that, and fails
-  the build.
+  2026-12-11. A wrong value or a dropped feature is far larger than that, and fails the build. A
+  missing row fails the row check, even when its values are near zero and change no sum.
 - The build also fails if an admin-1 unit has cells in two countries, which would give its total to
   no single country row. Checked on the served store on 2026-12-11, no unit does: each of the 2,550
   admin-1 units with a `gaul_coded` cell has one country.

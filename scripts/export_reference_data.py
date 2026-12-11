@@ -46,9 +46,12 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import pandas as pd
+
+if TYPE_CHECKING:
+    import numpy as np
 
 # NO_UNIT_CODE, -1: the code the grid gives a cell with no administrative
 # unit (ocean, or land GAUL does not cover; ADR-025; written by assemble_grid's
@@ -358,8 +361,9 @@ def resolve_regions(
     return resolved
 
 
-def country_codes_from_store(store: Path) -> dict[int, int]:
-    """Each cell's gaul0_code, as the store publishes it.
+def codes_from_store(store: Path, feature: str = COUNTRY_FEATURE) -> dict[int, int]:
+    """Each cell's code in ``feature`` (gaul0_code by default), as the store
+    publishes it.
 
     Read from the exported store, not from GAUL, so the code a region file
     gives a cell, and every count in the index, is by construction the code
@@ -367,7 +371,7 @@ def country_codes_from_store(store: Path) -> dict[int, int]:
 
     Raises:
         ValueError: The store lacks either array, lays them out other than
-            as ``gaul0_code (time, lat, lon)`` and ``pgid (lat, lon)``, or
+            as ``feature (time, lat, lon)`` and ``pgid (lat, lon)``, or
             holds a code that is not a whole number.
     """
     import numpy as np
@@ -375,24 +379,24 @@ def country_codes_from_store(store: Path) -> dict[int, int]:
 
     try:
         group = zarr.open_consolidated(str(store), mode="r")
-        pgid, code = group["pgid"], group["gaul0_code"]
+        pgid, code = group["pgid"], group[feature]
         dims = (
             pgid.attrs.get("_ARRAY_DIMENSIONS"),
             code.attrs.get("_ARRAY_DIMENSIONS"),
         )
     except (KeyError, OSError, ValueError) as exc:
-        msg = f"cannot read pgid and gaul0_code from {store}: {exc}"
+        msg = f"cannot read pgid and {feature} from {store}: {exc}"
         raise ValueError(msg) from exc
     if dims != (["lat", "lon"], ["time", "lat", "lon"]) or code.shape[1:] != pgid.shape:
         raise ValueError(
             f"the store at {store} lays out pgid {dims[0]} {pgid.shape} and "
-            f"gaul0_code {dims[1]} {code.shape}; expected (lat, lon) and "
+            f"{feature} {dims[1]} {code.shape}; expected (lat, lon) and "
             "(time, lat, lon) over the same cells"
         )
     codes = code[0].ravel()
     if not np.isfinite(codes).all() or (codes != np.round(codes)).any():
         raise ValueError(
-            f"the store at {store} has gaul0_code values that are not whole "
+            f"the store at {store} has {feature} values that are not whole "
             "numbers"
         )
     return dict(zip(pgid[:].ravel().tolist(), codes.astype(int).tolist(), strict=True))
@@ -605,7 +609,8 @@ def sum_unit_tables(
             )
         pgids = ds["pgid"].values
         in_cells = np.isin(pgids, np.fromiter(cells, dtype=np.int64))
-        country_parts, admin1_parts, parent_pairs = [], [], []
+        country_parts, admin1_parts = [], []
+        parents = None
         for start in range(0, ds.sizes["time"], MONTHS_PER_READ):
             part = ds.isel(time=slice(start, start + MONTHS_PER_READ))
             check_month_ids_on_views_scale(
@@ -626,19 +631,36 @@ def sum_unit_tables(
                     values, codes, pgids, month_ids, features, agg_types,
                     cells, key=key, unit_feature=feature,
                 ))
-            # Each admin-1 unit's country, from the same cell-months. Both
-            # codes are whole numbers here: sum_by_unit refused otherwise.
-            parent_pairs.append(np.unique(np.stack(
-                [admin1[:, in_cells].ravel(), country[:, in_cells].ravel()],
-                axis=1,
-            ).astype(np.int64), axis=0))
+            if parents is None:
+                # Each admin-1 unit's country, from the first month: the
+                # codes are static, one array written into every month
+                # (assemble_grid). If a later month differed, its units
+                # would lack a country and check_admin1_nests refuses the
+                # table. Both codes are whole numbers here: sum_by_unit
+                # refused otherwise.
+                parents = _parents(admin1[0][in_cells], country[0][in_cells])
 
     country_table = pd.concat(country_parts).reset_index()
     admin1_table = pd.concat(admin1_parts).reset_index()
-    parents = pd.DataFrame(
-        np.unique(np.concatenate(parent_pairs), axis=0),
-        columns=[ADMIN1_FEATURE, COUNTRY_FEATURE],
+    admin1_table = admin1_table.merge(
+        parents, on=ADMIN1_FEATURE, how="left", validate="many_to_one",
     )
+    keys = ["month_id", ADMIN1_FEATURE, COUNTRY_FEATURE]
+    admin1_table = admin1_table[keys + features]
+    return country_table, admin1_table
+
+
+def _parents(admin1: np.ndarray, country: np.ndarray) -> pd.DataFrame:
+    """Each admin-1 unit's one country, from paired cell codes.
+
+    Raises:
+        ValueError: A unit has cells in more than one country, so its total
+            would belong to no single country row.
+    """
+    import numpy as np
+
+    pairs = np.unique(np.stack([admin1, country], axis=1).astype(np.int64), axis=0)
+    parents = pd.DataFrame(pairs, columns=[ADMIN1_FEATURE, COUNTRY_FEATURE])
     split = parents[parents[ADMIN1_FEATURE].duplicated(keep=False)]
     if not split.empty:
         units = sorted(split[ADMIN1_FEATURE].unique().tolist())
@@ -648,26 +670,28 @@ def sum_unit_tables(
             "single country row (ADR-039: gaul1_code is the parent of the "
             "winning admin-2 polygon)"
         )
-    admin1_table = admin1_table.merge(
-        parents, on=ADMIN1_FEATURE, how="left", validate="many_to_one",
-    )
-    keys = ["month_id", ADMIN1_FEATURE, COUNTRY_FEATURE]
-    admin1_table = admin1_table[keys + features]
-    return country_table, admin1_table
+    return parents
 
 
-def check_admin1_nests(admin1: pd.DataFrame, country: pd.DataFrame) -> None:
-    """Refuse an admin-1 table whose totals do not sum to the country table.
+def check_admin1_nests(
+    admin1: pd.DataFrame, country: pd.DataFrame, units: set[int],
+) -> None:
+    """Refuse an admin-1 table that is incomplete or does not sum to the
+    country table.
 
     ADR-040, Invariant 2: an aggregate at a coarser level equals the sum of
-    the finer one. Summing the admin-1 rows of one month and ``gaul0_code``
+    the finer one. The admin-1 table must have one row per month of the
+    country table and per unit in ``units``, the units of the declared cells
+    read from the store; a dropped row whose values are near zero would
+    otherwise pass the sums. Summing its rows per month and ``gaul0_code``
     must give exactly the country table's rows, and each value to within
     float32 rounding (``NESTING_RTOL``). The values are non-negative counts,
     so a relative tolerance is enough.
 
     Raises:
-        ValueError: The two tables have different (month, country) rows or
-            features, or any value differs beyond rounding.
+        ValueError: A (month, unit) row is missing, repeated or unexpected;
+            the two tables have different (month, country) rows or features;
+            or any value differs beyond rounding.
     """
     import numpy as np
 
@@ -681,6 +705,19 @@ def check_admin1_nests(admin1: pd.DataFrame, country: pd.DataFrame) -> None:
         raise ValueError(
             f"the admin-1 table has features {admin1_features} and the "
             f"country table {features}"
+        )
+    expected_rows = pd.MultiIndex.from_product(
+        [sorted(country["month_id"].unique().tolist()), sorted(units)],
+        names=["month_id", ADMIN1_FEATURE],
+    )
+    rows = pd.MultiIndex.from_frame(admin1[["month_id", ADMIN1_FEATURE]]).sort_values()
+    if len(rows) != len(expected_rows) or not rows.equals(expected_rows):
+        differ = rows.symmetric_difference(expected_rows)
+        raise ValueError(
+            f"the admin-1 table has {len(rows)} rows where every month times "
+            f"every admin-1 unit with a cell gives {len(expected_rows)} (first "
+            f"missing or unexpected: {list(differ[:3])}); a dropped unit would "
+            "be lost from its country's breakdown"
         )
     summed = admin1.groupby(["month_id", COUNTRY_FEATURE], sort=True)[features].sum()
     summed.index.names = keys
@@ -728,13 +765,30 @@ def check_admin1_codes_are_named(
         )
 
 
+def write_parquet(table: pd.DataFrame, path: Path, from_store: dict) -> None:
+    """Write ``table`` as zstd Parquet, stamped with the store's identity.
+
+    The file metadata carries ``from_store`` (contract_version and
+    build_commit), as index.json does, so a copy left behind by an older
+    exporter can be told from a current one.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    arrow = pa.Table.from_pandas(table, preserve_index=False)
+    stamp = {k.encode(): str(v).encode() for k, v in from_store.items()}
+    arrow = arrow.replace_schema_metadata({**(arrow.schema.metadata or {}), **stamp})
+    pq.write_table(arrow, path, compression="zstd")
+
+
 def count_admin1_units_without_cells(gaul_dir: Path, with_cells: set[int]) -> int:
     """How many of GAUL's admin-1 units win no cell anywhere in the grid.
 
-    Each cell goes to the admin-2 polygon covering most of it (ADR-039), so
-    a unit too small or too narrow to cover most of any cell wins none; its
-    events are in a neighbouring unit's rows. ``with_cells`` are the units
-    that win a cell, those ``gaul1_admin1.csv`` names. Counted against
+    Each cell goes to the single admin-2 polygon with the largest share of
+    it (ADR-039). A unit whose districts hold the largest share of no cell
+    wins none, even one that covers most of a cell split over several of its
+    districts; its events are in a neighbouring unit's rows. ``with_cells``
+    are the units that win a cell, those ``gaul1_admin1.csv`` names. Counted against
     GAUL's own list of units, the L1 attribute table, because the per-cell
     tables name only the units that win a cell.
 
@@ -751,18 +805,23 @@ def count_admin1_units_without_cells(gaul_dir: Path, with_cells: set[int]) -> in
         raise ValueError(
             f"expected one {GAUL_L1_ATTRIBUTES} under "
             f"{gaul_dir / GAUL_SHAPEFILES}, found {len(found)}: GAUL's list of "
-            "admin-1 units; run scripts/harvest_gaul.py first"
+            "admin-1 units; run scripts/harvest_gaul.py --force (without "
+            "--force it downloads nothing while its per-cell tables are cached)"
         )
     path = found[0]
     try:
         with path.open("rb") as dbf, shapefile.Reader(dbf=dbf) as reader:
             units = {int(r[0]) for r in reader.records(fields=[ADMIN1_FEATURE])}
     # A truncated or damaged table raises struct.error from pyshp's header
-    # parsing, not a ShapefileException.
-    except (OSError, shapefile.ShapefileException, ValueError, struct.error) as exc:
+    # parsing, not a ShapefileException; an empty or non-numeric code gives
+    # None (TypeError) and "inf" an OverflowError.
+    except (
+        OSError, shapefile.ShapefileException, ValueError, struct.error,
+        TypeError, OverflowError,
+    ) as exc:
         msg = (
             f"cannot read GAUL's admin-1 units from {path}: {exc}; run "
-            "scripts/harvest_gaul.py first"
+            "scripts/harvest_gaul.py --force"
         )
         raise ValueError(msg) from exc
     if not units:
@@ -1075,8 +1134,11 @@ def build_index(
                 "columns": columns[ADMIN1_MONTH_FILE],
                 "rows": written[ADMIN1_MONTH_FILE],
                 "format": (
-                    "Parquet, zstd-compressed: pandas.read_parquet, R's "
-                    "arrow::read_parquet and DuckDB read it directly"
+                    "Parquet, zstd-compressed. It needs a Parquet reader: "
+                    "pandas with pyarrow installed, R's arrow package, or "
+                    "DuckDB. Its file metadata carries the contract_version "
+                    "and build_commit of the store it was built from; check "
+                    "them against this index."
                 ),
                 "region": admin1_region,
                 "describes": (
@@ -1086,10 +1148,14 @@ def build_index(
                     "gaul1_admin1.csv; gaul0_code is the unit's country. "
                     "Adding up the rows of one month_id and gaul0_code gives "
                     f"that country's row in {COUNTRY_MONTH_FILE}, to within "
-                    "float32 rounding (one part in a million); the export "
-                    "checks this before publishing (ADR-040, Invariant 2). "
-                    "Negative gaul1_code values are real units, the Azores "
-                    "(ADR-043), not missing values. What "
+                    f"float32 rounding (relative tolerance {NESTING_RTOL:g}); "
+                    "the export checks this, and that every unit has a row "
+                    "for every month, before publishing (ADR-040, Invariant "
+                    "2). The negative gaul1_code values -3727 to -3730 are "
+                    "not missing values: they are synthetic codes for parts "
+                    "of the Azores that GAUL 2024 leaves out, with polygons "
+                    "from Natural Earth, not FAO (ADR-043). FAO's own Azores "
+                    "units have positive codes. What "
                     f"{COUNTRY_MONTH_FILE} says about unobserved zeros and "
                     "about stocks holds here too."
                 ),
@@ -1097,12 +1163,15 @@ def build_index(
                     "count": admin1_without_cells,
                     "meaning": (
                         f"{admin1_without_cells} of GAUL 2024's admin-1 units "
-                        "win no cell. Each cell goes to the admin-2 polygon "
-                        "that covers most of it, and these units are too "
-                        "small or too narrow to cover most of any cell. They "
-                        "have no rows here and no entry in gaul1_admin1.csv; "
-                        "their events are in the rows of a neighbouring "
-                        "unit, possibly in another country."
+                        "win no cell. Each cell goes to the single admin-2 "
+                        "polygon with the largest share of it, and no "
+                        "district of these units has the largest share of "
+                        "any cell: most are small, and some cover most of a "
+                        "cell but split it over several districts, each "
+                        "smaller than a neighbour's. They have no rows here "
+                        "and no entry in gaul1_admin1.csv; their events are "
+                        "in the rows of a neighbouring unit, possibly in "
+                        "another country."
                     ),
                 },
             },
@@ -1153,7 +1222,7 @@ def main() -> int:
         "--output-dir",
         type=Path,
         default=Path("data/reference"),
-        help="where to write the CSVs (default: data/reference)",
+        help="where to write the reference set (default: data/reference)",
     )
     args = parser.parse_args()
 
@@ -1204,7 +1273,7 @@ def main() -> int:
                   f"{path.stat().st_size:>8} bytes")
 
         definitions = read_definitions(args.definitions_dir)
-        code_of = country_codes_from_store(args.store)
+        code_of = codes_from_store(args.store)
         cells_of_region = resolve_regions(
             definitions, args.definitions_dir, {"gaul0_code": code_of},
         )
@@ -1249,13 +1318,19 @@ def main() -> int:
         n_units = int((countries["gaul0_code"] != NO_UNIT_CODE).sum())
         # ADR-057: each table adds up the cells of its declared region, the
         # same region for both (read_definitions refuses otherwise).
+        # Read before the unit sums, which take minutes on the full store,
+        # so a missing GAUL unit list fails at once.
+        admin1_without_cells = count_admin1_units_without_cells(
+            args.gaul_dir,
+            set(tables["gaul1_admin1.csv"][ADMIN1_FEATURE].astype(int)),
+        )
+        unit_of = codes_from_store(args.store, ADMIN1_FEATURE)
+        admin1_units = {unit_of[g] for g in table_cells} - {NO_UNIT_CODE}
         country_table, admin1_table = sum_unit_tables(args.store, table_cells)
-        check_admin1_nests(admin1_table, country_table)
+        check_admin1_nests(admin1_table, country_table, admin1_units)
         check_admin1_codes_are_named(admin1_table, tables["gaul1_admin1.csv"])
         country_table.to_csv(staging / COUNTRY_MONTH_FILE, index=False)
-        admin1_table.to_parquet(
-            staging / ADMIN1_MONTH_FILE, index=False, compression="zstd",
-        )
+        write_parquet(admin1_table, staging / ADMIN1_MONTH_FILE, from_store)
         for filename, table in ((COUNTRY_MONTH_FILE, country_table),
                                 (ADMIN1_MONTH_FILE, admin1_table)):
             written[filename] = len(table)
@@ -1269,10 +1344,7 @@ def main() -> int:
             no_country=sum(
                 code_of[g] == NO_UNIT_CODE for g in cells_of_region["land"]
             ),
-            admin1_without_cells=count_admin1_units_without_cells(
-                args.gaul_dir,
-                set(tables["gaul1_admin1.csv"][ADMIN1_FEATURE].astype(int)),
-            ),
+            admin1_without_cells=admin1_without_cells,
         )
         (staging / "index.json").write_text(json.dumps(index, indent=2) + "\n")
     except (ValueError, KeyError, OSError, RuntimeError, TypeError) as exc:

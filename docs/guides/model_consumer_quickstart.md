@@ -125,7 +125,9 @@ curl -s -n http://204.168.219.108/reference/gaul0_countries.csv | grep -E '^223,
 ```
 
 The second prints `223,Afghanistan,AFG`. That is the whole dependency list
-for reading our reference data: a tool that can fetch a URL.
+for reading our CSV reference data: a tool that can fetch a URL. The one
+Parquet file, `admin1_month.parquet`, also needs a Parquet reader (pandas
+with `pyarrow`, R's `arrow`, or DuckDB).
 
 The example below uses `datafactory_query` instead, which some consumers
 still have installed. It is being retired (#644, ADR-054); new work should
