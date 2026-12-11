@@ -85,3 +85,7 @@ The primary missingness (never-covered cells) is MNAR: cells are missing because
 - **Temporal coverage starts 1990.** Grid cells for months before January 1990 will be NaN.
 - **10.1% of land cells never covered.** See coverage table above.
 - **Version coupling.** Tied to current SHDI data version and GDL shapefiles. Updates may require updating column names.
+
+## Units (#728)
+
+All four features: **index, 0-1**, the SHDI and its three dimension indices as GDL publishes them. On the local v10.2 viewpoint every value lies in [0, 1] (checked 2026-12-11).

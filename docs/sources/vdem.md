@@ -17,7 +17,7 @@
 | Update cadence | Annual (typically March) |
 | Access method | Direct download (no authentication) |
 | Authentication | None |
-| Features produced | `vdem_v2xcl_dmove`, `vdem_v2xeg_eqdr`, `vdem_v2xpe_exlsocgr`, `vdem_v2x_clphy`, `vdem_v2xcl_prpty`, `vdem_v2x_ex_military`, `vdem_v2x_ex_party`, `vdem_v2x_horacc`, `vdem_v2xnp_client`, `vdem_v2xnp_regcorr`, `vdem_v2xpe_exlgeo`, `vdem_v2x_veracc`, `vdem_v2xpe_exlpol`, `vdem_v2x_diagacc`, `vdem_v2x_divparctrl`, `vdem_v2xeg_eqprotec`, `vdem_v2x_genpp`, `vdem_v2xpe_exlgender`, `vdem_v2x_hosabort`, `vdem_v2x_libdem`, `vdem_v2xcl_rol`, `vdem_v2x_accountability` |
+| Features produced | `vdem_v2xcl_dmove`, `vdem_v2xeg_eqdr`, `vdem_v2xpe_exlsocgr`, `vdem_v2x_clphy`, `vdem_v2xcl_prpty`, `vdem_v2x_ex_military`, `vdem_v2x_ex_party`, `vdem_v2x_horacc`, `vdem_v2xnp_client`, `vdem_v2xnp_regcorr`, `vdem_v2xpe_exlgeo`, `vdem_v2x_veracc`, `vdem_v2xpe_exlpol`, `vdem_v2x_diagacc`, `vdem_v2x_divparctrl`, `vdem_v2xeg_eqprotec`, `vdem_v2x_genpp`, `vdem_v2xpe_exlgender`, `vdem_v2x_hosabort`, `vdem_v2x_libdem`, `vdem_v2xcl_rol`, `vdem_v2x_accountability`, `vdem_age_months` |
 | Grid layers | Harvest → Viewpoint → Compilation → Assembly |
 | Selection ADR | [ADR-035](../ADRs/035_vdem_as_democracy_source.md) |
 | Provenance ledger | `provenance/vdem/ingestion_ledger.jsonl` |
@@ -63,3 +63,13 @@ The 4 exclusion indices (v2xpe_exlsocgr, v2xpe_exlgeo, v2xpe_exlpol, v2xpe_exlge
 - **Annual step function.** Values are constant across all 12 months within a year. No sub-annual variation exists in the source data.
 - **ISO3 crosswalk gaps.** Some V-Dem countries may not map to GAUL ISO3 codes (e.g., historical states, disputed territories). These are logged as warnings.
 - **Version coupling.** Tied to V-Dem v16. When v17 is released, the harvester URL and potentially variable names may need updating.
+
+## Units (#728)
+
+Published in the store's `feature_units` attribute; declared in `PIPELINE_SOURCES`.
+
+| Features | Unit | Evidence |
+|---|---|---|
+| The 17 bounded indices (see *Scale Classification*) | index, 0-1 | Classified as bounded in *Scale Classification* above (`INTERVAL_SCALE_FEATURES` in `verify_vdem_grid` names the others). On the local v16 viewpoint (checked 2026-12-11) every value lies in [0, 1]. |
+| `v2x_horacc`, `v2x_veracc`, `v2x_diagacc`, `v2x_divparctrl`, `v2x_accountability` | interval scale, unbounded, centred near 0 | Point estimates of V-Dem's measurement model, with no fixed bounds. On the local v16 viewpoint they run from -2.13 to 2.33 (checked 2026-12-11). Stated as unbounded, not as [-2.3, 2.3], because a later V-Dem release can exceed the range seen so far. |
+| `vdem_age_months` | months since last observed | 0 when observed, 1-12 when held (#740). |

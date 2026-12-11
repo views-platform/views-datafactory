@@ -45,3 +45,7 @@ Built-up surface area estimates (m² per grid cell) on a global grid, derived fr
 - **No functional classification.** All built-up surface is treated equally — residential, industrial, commercial, and infrastructure are not distinguished. For conflict forecasting, the type of built-up area may matter more than the total.
 - **2025 and 2030 are modelled.** The last two epochs are projections based on historical trends, not direct satellite observation.
 - **Reference validation.** Global built-up totals validated against raw pixel sums from GHS_BUILT_S R2023A GeoTIFFs (consistent with JRC BUTOT values in GHSL Data Package 2023, Table 13). Grid epoch totals match to within 1–2%, confirming sum aggregation of absolute m² pixel values is correct.
+
+## Units (#728)
+
+`ghsbuilts_built_area`: **m2 of built-up surface**, the built-up square metres of the cell's pixels, summed (ADR-034; ADR-048, amendment of 2026-12-07).

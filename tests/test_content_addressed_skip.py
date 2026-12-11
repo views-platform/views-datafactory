@@ -103,10 +103,18 @@ class TestDeclarationsAndTheSkip:
         record = json.loads(provenance.read_text())
         # Recorded, and taken from the registry's declarations themselves.
         from datafactory_provenance import compute_content_digest
-        from datafactory_provenance.source_registry import get_feature_agg_type_map
+        from datafactory_provenance.source_registry import (
+            get_feature_agg_type_map,
+            get_feature_unit_map,
+        )
 
-        expected = compute_content_digest(
-            json.dumps(get_feature_agg_type_map(), sort_keys=True).encode())
+        # The units are part of the declaration (#728): a corrected unit
+        # over byte-identical grids must rebuild the units sidecar too.
+        expected = compute_content_digest(json.dumps(
+            {"agg_types": get_feature_agg_type_map(),
+             "units": get_feature_unit_map()},
+            sort_keys=True,
+        ).encode())
         assert record["sources"]["feature_declarations_digest"] == expected
         record["sources"]["feature_declarations_digest"] = "declared-otherwise"
         provenance.write_text(json.dumps(record))
@@ -276,6 +284,24 @@ class TestExportSkipSeesStaleMetadata:
             assert published["feature_agg_types"] == agg
         else:
             assert "feature_agg_types" not in published
+
+    def test_a_changed_unit_over_an_unchanged_grid_is_published(
+        self, tmp_path: Path,
+    ) -> None:
+        # #728: the units are compared like every attribute known before
+        # the grid, so a corrected unit is not kept out by the skip.
+        root = tmp_path
+        self._built(root)
+        units_path = root / "assembled" / "feature_units.json"
+        units = json.loads(units_path.read_text())
+        assert self._published(root)["feature_units"] == units
+        units[0] = "a corrected unit"
+        units_path.write_text(json.dumps(units))
+
+        r = _run_export(root, skip=True)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        assert "SKIP:" not in r.stdout
+        assert self._published(root)["feature_units"] == units
 
     def test_a_changed_declaration_over_an_unchanged_grid_is_published(
         self, tmp_path: Path,

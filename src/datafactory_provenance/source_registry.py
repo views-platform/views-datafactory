@@ -49,12 +49,20 @@ class SourceEntry:
         root directory (e.g. ``ucdp_annual/ingestion_ledger.jsonl``,
         not ``provenance/ucdp_annual/...``). Health scripts prepend
         their ``--provenance-dir`` argument.
+    feature_units : tuple[str, ...]
+        The unit of each feature, in the order of ``features`` (ADR-054
+        §2, #728). A code that is not a quantity says so and names its
+        code list (``"code: ..."``). Every feature has one: a missing or
+        empty unit is refused, because a guessed or absent unit lets one
+        published value mean two things. The evidence for each judgment
+        is in the source's page under ``docs/sources/``.
     """
 
     name: str
     required_env_vars: tuple[str, ...] = ()
     features: tuple[str, ...] = ()
     feature_agg_types: tuple[str, ...] = ()
+    feature_units: tuple[str, ...] = ()
     slo_hours: int | None = None
     ledger_path: Path | None = None
 
@@ -83,9 +91,42 @@ class SourceEntry:
                     f"must be one of {sorted(_VALID_AGG_TYPES)}"
                 )
                 raise ValueError(msg)
+        if len(self.feature_units) != len(self.features):
+            msg = (
+                f"{self.name}: feature_units length ({len(self.feature_units)}) "
+                f"must match features length ({len(self.features)})"
+            )
+            raise ValueError(msg)
+        for feat, unit in zip(self.features, self.feature_units, strict=True):
+            if not isinstance(unit, str) or not unit.strip():
+                msg = f"{self.name}: feature {feat!r} has no unit ({unit!r})"
+                raise ValueError(msg)
         if self.slo_hours is not None and self.slo_hours <= 0:
             msg = f"slo_hours must be positive, got {self.slo_hours}"
             raise ValueError(msg)
+
+
+# Units repeated across features (#728). The evidence behind each is in the
+# source's page under docs/sources/.
+
+#: One row of the viewpoint output per cell-month. An event the viewpoint
+#: spreads over several months or cells is a row in each, so it counts once
+#: in each; its deaths are divided among them (ADR-053).
+UCDP_EVENTS = "events (an event spread over cell-months counts once in each)"
+UCDP_DEATHS = "deaths (UCDP best estimate)"
+#: PRIO-GRID states "%"; the values run 0-100.
+PCT_COVER = "% of the cell"
+PCT_MALNOURISHED = "% of children malnourished"
+#: PRIO-GRID states "resource presence"; the harvest holds only 1s.
+RESOURCE_FOUND = "1 = found in the cell, 0 = not"
+#: PRIO-GRID states "persons per 10,000"; the source (SEDAC) is a rate.
+INFANT_DEATHS = "infant deaths per 10,000 live births"
+#: The grid holds 0 where PRIO-GRID has no value (assembly zero-fills).
+MONTH_OF_YEAR = "month of the year, 1-12 (0 = none)"
+VDEM_BOUNDED = "index, 0-1"
+#: V-Dem's measurement-model point estimates: no fixed bounds.
+VDEM_INTERVAL = "interval scale, unbounded, centred near 0"
+SHDI_INDEX = "index, 0-1"
 
 
 PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
@@ -102,6 +143,11 @@ PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
             "extensive", "extensive",
             "extensive", "extensive",
             "extensive", "extensive",
+        ),
+        feature_units=(
+            UCDP_EVENTS, UCDP_DEATHS,
+            UCDP_EVENTS, UCDP_DEATHS,
+            UCDP_EVENTS, UCDP_DEATHS,
         ),
         slo_hours=8760,
         ledger_path=Path(
@@ -139,6 +185,12 @@ PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
             "extensive", "extensive",
             "extensive", "extensive",
         ),
+        feature_units=(
+            "events", "events",
+            "events", "events",
+            "events", "events",
+            "events", "deaths (ACLED reported fatalities)",
+        ),
         slo_hours=744,
         ledger_path=Path(
             "acled/ingestion_ledger.jsonl"
@@ -151,6 +203,9 @@ PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
         ),
         feature_agg_types=(
             "extensive",
+        ),
+        feature_units=(
+            "persons",
         ),
         slo_hours=None,
         ledger_path=Path(
@@ -168,6 +223,9 @@ PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
         # ADR-048 amendment of 2026-12-07).
         feature_agg_types=(
             "extensive",
+        ),
+        feature_units=(
+            "m2 of built-up surface",
         ),
         slo_hours=None,
         ledger_path=Path(
@@ -205,6 +263,22 @@ PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
             "static",
             "static", "static", "static", "static",
             "static", "static",
+        ),
+        feature_units=(
+            PCT_COVER, PCT_COVER, PCT_COVER,
+            PCT_MALNOURISHED, PCT_MALNOURISHED, PCT_MALNOURISHED, PCT_MALNOURISHED,
+            RESOURCE_FOUND, RESOURCE_FOUND,
+            PCT_COVER, RESOURCE_FOUND,
+            RESOURCE_FOUND, RESOURCE_FOUND, RESOURCE_FOUND,
+            MONTH_OF_YEAR, MONTH_OF_YEAR, "hectares",
+            PCT_COVER,
+            INFANT_DEATHS, INFANT_DEATHS, INFANT_DEATHS, INFANT_DEATHS,
+            "km2", "code: MIRCA2000 crop class 1-52, not a quantity (0 = none)",
+            "proportion of the cell, 0-1",
+            RESOURCE_FOUND, MONTH_OF_YEAR,
+            PCT_COVER,
+            "minutes", "minutes", "minutes", "minutes",
+            PCT_COVER, PCT_COVER,
         ),
         slo_hours=None,
         ledger_path=Path(
@@ -249,6 +323,31 @@ PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
             "intensive",
             "intensive",
         ),
+        feature_units=(
+            VDEM_BOUNDED,  # vdem_v2xcl_dmove
+            VDEM_BOUNDED,  # vdem_v2xeg_eqdr
+            VDEM_BOUNDED,  # vdem_v2xpe_exlsocgr
+            VDEM_BOUNDED,  # vdem_v2x_clphy
+            VDEM_BOUNDED,  # vdem_v2xcl_prpty
+            VDEM_BOUNDED,  # vdem_v2x_ex_military
+            VDEM_BOUNDED,  # vdem_v2x_ex_party
+            VDEM_INTERVAL,  # vdem_v2x_horacc
+            VDEM_BOUNDED,  # vdem_v2xnp_client
+            VDEM_BOUNDED,  # vdem_v2xnp_regcorr
+            VDEM_BOUNDED,  # vdem_v2xpe_exlgeo
+            VDEM_INTERVAL,  # vdem_v2x_veracc
+            VDEM_BOUNDED,  # vdem_v2xpe_exlpol
+            VDEM_INTERVAL,  # vdem_v2x_diagacc
+            VDEM_INTERVAL,  # vdem_v2x_divparctrl
+            VDEM_BOUNDED,  # vdem_v2xeg_eqprotec
+            VDEM_BOUNDED,  # vdem_v2x_genpp
+            VDEM_BOUNDED,  # vdem_v2xpe_exlgender
+            VDEM_BOUNDED,  # vdem_v2x_hosabort
+            VDEM_BOUNDED,  # vdem_v2x_libdem
+            VDEM_BOUNDED,  # vdem_v2xcl_rol
+            VDEM_INTERVAL,  # vdem_v2x_accountability
+            "months since last observed",
+        ),
         slo_hours=None,
         ledger_path=Path(
             "vdem/ingestion_ledger.jsonl"
@@ -264,6 +363,10 @@ PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
         feature_agg_types=(
             "intensive", "intensive",
             "intensive", "intensive",
+        ),
+        feature_units=(
+            SHDI_INDEX, SHDI_INDEX,
+            SHDI_INDEX, SHDI_INDEX,
         ),
         slo_hours=None,
         ledger_path=Path(
@@ -284,6 +387,17 @@ PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
         ),
         feature_agg_types=(
             "static", "static", "static",
+        ),
+        feature_units=(
+            "code: GAUL 2024 country code, not a quantity (-1 = none)",
+            (
+                "code: GAUL 2024 admin-1 code, not a quantity "
+                "(-1 = none; other negatives: ADR-043)"
+            ),
+            (
+                "code: GAUL 2024 admin-2 code, not a quantity "
+                "(-1 = none; other negatives: ADR-043)"
+            ),
         ),
         slo_hours=None,
         # No ledger_path: GAUL admin boundaries are static shapefiles
@@ -419,6 +533,17 @@ def get_feature_agg_type_map(
             s.features, s.feature_agg_types, strict=True,
         ):
             result[feat] = agg_type
+    return result
+
+
+def get_feature_unit_map(
+    sources: tuple[SourceEntry, ...] = PIPELINE_SOURCES,
+) -> dict[str, str]:
+    """Build feature_name → unit mapping from the registry (#728)."""
+    result: dict[str, str] = {}
+    for s in sources:
+        for feat, unit in zip(s.features, s.feature_units, strict=True):
+            result[feat] = unit
     return result
 
 

@@ -358,7 +358,7 @@ See [ADR-025](../ADRs/025_country_identity_gaul.md) and C-149 in the risk regist
 
 ## Feature inventory
 
-The assembled grid contains 79 features across eight groups:
+The assembled grid contains 80 features across eight groups. The store attribute `feature_units` gives each one's unit, in the order of `feature_order` (since `contract_version` 1.1.0, #728). A unit starting with `code:` is an identifier, not a quantity. The evidence for each unit is in the source's page under `docs/sources/`.
 
 ### UCDP conflict events (6 features)
 
@@ -371,7 +371,7 @@ The assembled grid contains 79 features across eight groups:
 | `ged_os_count` | One-sided violence events (count) |
 | `ged_os_best` | One-sided violence fatalities (best estimate) |
 
-These are monthly counts and fatality estimates from UCDP/GED, filtered by the production parity viewpoint (priogrid_gid >= 1, type_of_violence <= 3, where_prec not in {4, 6}).
+These are monthly counts and fatality estimates from UCDP/GED, filtered by the production parity viewpoint (priogrid_gid >= 1, type_of_violence <= 3, where_prec not in {4, 6}). A `_count` is not a count of distinct events: an event the viewpoint spreads over several months or cells counts once in each cell-month it reaches, while its deaths are divided among them, so the `_best` totals are conserved and the `_count` totals are not.
 
 ### ACLED conflict events (8 features)
 
@@ -404,7 +404,7 @@ Built-up surface area from the EU Joint Research Centre Global Human Settlement 
 
 ### V-Dem democracy indicators (22 features and their age)
 
-**Scale types:** V-Dem features use two distinct scales. 17 features are bounded indices in [0, 1] (higher = more democratic). 5 accountability features use an interval scale centered near 0 with approximate range [-2.3, +2.3] (V-Dem's additive polyarchy measurement model). Do not normalize interval-scale features to [0, 1] — this clips meaningful variation.
+**Scale types:** V-Dem features use two distinct scales. 17 features are bounded indices in [0, 1] (higher = more of what the index names; for the exclusion, corruption and clientelism indices that is less democratic). 5 accountability features use an interval scale centered near 0 with approximate range [-2.3, +2.3] (V-Dem's additive polyarchy measurement model). Do not normalize interval-scale features to [0, 1] — this clips meaningful variation.
 
 | Feature | Description | Scale |
 |---------|-------------|-------|
@@ -455,26 +455,26 @@ GDL SHDI v10.2 indicators. Admin-1 data (1,801 GDL regions) mapped to PRIO-GRID 
 | `agri_gc` | Agricultural land cover (%) |
 | `aquaveg_gc` | Aquatic vegetation cover (%) |
 | `barren_gc` | Barren land cover (%) |
-| `cmr_max`, `cmr_mean`, `cmr_min`, `cmr_sd` | Child mortality rate (max/mean/min/stdev) |
-| `diamprim_s`, `diamsec_s` | Diamond deposits (primary/secondary) |
+| `cmr_max`, `cmr_mean`, `cmr_min`, `cmr_sd` | Child malnutrition, % of children (max/mean/min/stdev) |
+| `diamprim_s`, `diamsec_s` | Diamond deposits (primary/secondary; 1 = found, 0 = not) |
 | `forest_gc` | Forest cover (%) |
-| `gem_s` | Gemstone deposits |
-| `goldplacer_s`, `goldsurface_s`, `goldvein_s` | Gold deposits (placer/surface/vein) |
-| `growend`, `growstart` | Growing season (end/start month) |
-| `harvarea` | Harvested area |
+| `gem_s` | Gemstone deposits (1 = found, 0 = not) |
+| `goldplacer_s`, `goldsurface_s`, `goldvein_s` | Gold deposits (placer/surface/vein; 1 = found, 0 = not) |
+| `growend`, `growstart` | Growing season of the main crop (end/start month, 1–12; 0 = none) |
+| `harvarea` | Harvested area of the main crop (hectares) |
 | `herb_gc` | Herbaceous cover (%) |
-| `imr_max`, `imr_mean`, `imr_min`, `imr_sd` | Infant mortality rate (max/mean/min/stdev) |
+| `imr_max`, `imr_mean`, `imr_min`, `imr_sd` | Infant mortality, deaths per 10,000 live births (max/mean/min/stdev) |
 | `landarea` | Land area (km2) |
-| `maincrop` | Main crop type |
-| `mountains_mean` | Mountain terrain (mean elevation) |
-| `petroleum_s` | Petroleum deposits |
-| `rainseas` | Rainfall seasonality |
+| `maincrop` | Main crop: a MIRCA2000 crop class code, 1–52 (0 = none) |
+| `mountains_mean` | Mountainous share of the cell, 0–1 |
+| `petroleum_s` | Onshore petroleum deposits (1 = found, 0 = not) |
+| `rainseas` | Starting month of the rainy season (1–12) |
 | `shrub_gc` | Shrub cover (%) |
-| `ttime_max`, `ttime_mean`, `ttime_min`, `ttime_sd` | Travel time to nearest city (max/mean/min/stdev) |
+| `ttime_max`, `ttime_mean`, `ttime_min`, `ttime_sd` | Travel time to the nearest major city, minutes (max/mean/min/stdev) |
 | `urban_gc` | Urban land cover (%) |
 | `water_gc` | Water cover (%) |
 
-These are time-invariant — the same value for every month in the grid.
+These are time-invariant — the same value for every month in the grid. A cell PRIO-GRID gives no value holds 0, not NaN. For some features 0 is then also a real value (`mountains_mean`) or a value the unit cannot take (`imr_*`, `cmr_*`); this is open as #747.
 
 ### GAUL administrative boundaries (3 features)
 

@@ -19,7 +19,7 @@
 | Update cadence | Weekly |
 | Access method | REST API, OAuth2 password grant (ADR-026), cursor pagination (`&cursor=X`) |
 | Authentication | OAuth2 (username + API key → bearer token). Credential sharing prohibited by EULA. |
-| Features produced | `acled_battles`, `acled_explosions`, `acled_violence_against_civilians`, `acled_protests`, `acled_riots`, `acled_strategic_developments`, `acled_fatalities`, `acled_count` |
+| Features produced | `acled_battles`, `acled_explosions`, `acled_vac`, `acled_protests`, `acled_riots`, `acled_strategic`, `acled_fatalities`, `acled_count` |
 | Grid layers | Harvest → Consolidation → Viewpoint → Compilation → Assembly |
 | Selection ADR | [ADR-028](../ADRs/028_acled_consolidation_and_viewpoint.md) |
 | Provenance ledger | `provenance/acled/ingestion_ledger.jsonl` |
@@ -75,3 +75,12 @@ the comparison cannot be repeated: see `reports/investigation_acled_cursor/findi
 - **Rate limiting.** The API has rate limits. The harvester respects these, but large historical re-fetches should be coordinated with ACLED.
 - **Taxonomy differences.** ACLED's event taxonomy does not map 1:1 to UCDP's. The 8 features in the compiled grid are ACLED-native categories, not harmonised with UCDP.
 - **Historical revisions.** ACLED may revise historical events in weekly updates. The consolidation layer handles this via append-only storage with version tracking.
+
+## Units (#728)
+
+Published in the store's `feature_units` attribute; declared in `PIPELINE_SOURCES`.
+
+| Features | Unit | Evidence |
+|---|---|---|
+| `acled_count` and the six event-type features | events | ACLED events are single-day records, so no event is spread over months, and each counts once. |
+| `acled_fatalities` | deaths (ACLED reported fatalities) | The sum of ACLED's `fatalities` field. ACLED's own estimate, not UCDP's. |

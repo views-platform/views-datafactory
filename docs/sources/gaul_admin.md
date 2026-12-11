@@ -19,7 +19,7 @@
 | Update cadence | One-time (annual GAUL releases, but we pin to the 2024 version) |
 | Access method | Direct download, no authentication |
 | Authentication | None |
-| Features produced | `gaul0_code`, `gaul1_code`, `gaul2_code`, `gaul0_name`, `gaul1_name`, `gaul2_name`, `iso3_code` |
+| Features produced | `gaul0_code`, `gaul1_code`, `gaul2_code` in the grid. The names and `iso3_code` are harvested too, and served in the reference files, not the grid |
 | Grid layers | Harvest → Assembly (skips consolidation, viewpoint, compilation) |
 | Assignment method | Area-majority spatial join ([ADR-039](../ADRs/039_area_majority_gaul_assignment.md)) |
 | Selection ADR | [ADR-031](../ADRs/031_gaul_admin_boundaries.md) |
@@ -45,3 +45,7 @@ This enables country-month and sub-national aggregation of grid-level forecasts 
 - **Missing Azorean islands (FAO defect).** GAUL 2024 is missing 4 of 9 Azorean islands (São Miguel, Santa Maria, Flores, Corvo) from both L1 and L2 shapefiles. Supplemented locally with Natural Earth 10m polygons ([ADR-043](../ADRs/043_gaul_azores_supplement.md)). gaul0_code = 325 (Portugal) is correct; gaul1/gaul2 use synthetic negative codes to distinguish from FAO-assigned values.
 - **76 uncovered land cells.** Small islands whose GAUL polygon coverage does not intersect any 0.5° grid cell. These cells have gaul0_code = -1 and are excluded from the `land_gaul` region.
 - **Static snapshot.** We pin to the GAUL 2024 release. Administrative boundary changes after 2024 are not reflected.
+
+## Units (#728)
+
+All three are **codes, not quantities**: `code: GAUL 2024 country code, not a quantity (-1 = none)` and the admin-1 and admin-2 equivalents. -1 is assembly's fill for a cell no GAUL unit wins. The admin-1 and admin-2 codes also have synthetic negative codes for the Azores (ADR-043). A unit starting with `code:` tells a reader not to add or average the values.

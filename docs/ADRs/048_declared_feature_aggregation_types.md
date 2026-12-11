@@ -120,7 +120,12 @@ cell do, so the feature is **extensive**.
 - It is summed into the country table, and into the admin tables that follow, as the 16th count
   column.
 - The meaning of a published field changes, so `contract_version` is incremented in the same
-  release (story #728).
+  release (story #728): it is 1.1.0.
+- The installed reader changes behaviour too, because `load_dataset` reads the aggregation types
+  from the store it opens. Once a rebuilt store is served, `output_format="country_month"` with
+  `ghsbuilts_built_area` stops raising and returns sums, and a caller that selects every extensive
+  feature gets a 16th column. No release of the reader is needed for this; the store alone causes
+  it. (Added 2026-12-11 by #728, from the code review of PR #738.)
 
 **Checked on the served store on 2026-12-07:** no missing value in any coded cell at seven sampled
 months. The global total rises from about 244,000 km² in 1989 to about 498,000 km² in 2026.

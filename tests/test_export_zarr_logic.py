@@ -7,6 +7,7 @@ without requiring real assembled data or a running server.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -529,6 +530,43 @@ class TestPublishedAttributesAreDeclared:
         mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
         spec.loader.exec_module(mod)  # type: ignore[union-attr]
         assert mod.COORDINATES == self._export().PUBLISHED_COORDS
+
+    def test_the_units_sidecar_is_published(self, tmp_path: Path) -> None:
+        # #728: one unit per feature, in feature order.
+        (tmp_path / "feature_units.json").write_text(json.dumps(["events", "km2"]))
+        attrs = self._export().attrs_known_before_the_grid(
+            tmp_path, ["ged_sb_count", "landarea"], 2,
+        )
+        assert attrs["feature_units"] == ["events", "km2"]
+        self._export().check_published_attrs(
+            dict.fromkeys(self._export().REQUIRED_ATTRS, "x")
+            | {"feature_units": attrs["feature_units"]},
+        )
+
+    def test_without_a_units_sidecar_nothing_is_published(
+        self, tmp_path: Path,
+    ) -> None:
+        attrs = self._export().attrs_known_before_the_grid(tmp_path, ["a"], 1)
+        assert "feature_units" not in attrs
+
+    @pytest.mark.parametrize(
+        ("units", "match"),
+        [
+            (["events"], "1 entries, the grid has 2"),
+            (["events", "km2", "km2"], "3 entries, the grid has 2"),
+            ({"a": "events"}, "dict entries"),
+            (["events", None], r"positions \[1\]"),
+            (["", "km2"], r"positions \[0\]"),
+        ],
+    )
+    def test_a_units_sidecar_that_is_not_one_per_feature_is_refused(
+        self, tmp_path: Path, units: object, match: str,
+    ) -> None:
+        # Unlike the aggregation types, not left out with a warning: assembly
+        # writes it with feature_names.json, so a mismatch is not one build.
+        (tmp_path / "feature_units.json").write_text(json.dumps(units))
+        with pytest.raises(ValueError, match=match):
+            self._export().attrs_known_before_the_grid(tmp_path, ["a", "b"], 2)
 
     @pytest.mark.parametrize("key", ["ucdp_viewpoint", "acled_viewpoint"])
     def test_a_null_inside_a_viewpoint_declaration_is_a_value(

@@ -17,6 +17,7 @@ from datafactory_provenance.source_registry import (
     SourceEntry,
     get_all_features,
     get_feature_agg_type_map,
+    get_feature_unit_map,
     get_required_env_vars,
     get_source_slo,
     validate_preflight,
@@ -32,6 +33,7 @@ class TestSourceEntry:
             required_env_vars=("TOKEN",),
             features=("feat_a",),
             feature_agg_types=("extensive",),
+            feature_units=("events",),
             slo_hours=744,
         )
         assert entry.name == "test"
@@ -239,6 +241,7 @@ class TestFeatureAggTypes:
                 name="bad",
                 features=("a",),
                 feature_agg_types=("unknown",),
+                feature_units=("events",),
             )
 
     def test_custom_sources(self) -> None:
@@ -247,10 +250,63 @@ class TestFeatureAggTypes:
                 name="a",
                 features=("x", "y"),
                 feature_agg_types=("extensive", "intensive"),
+                feature_units=("events", "index, 0-1"),
             ),
         )
         agg_map = get_feature_agg_type_map(sources)
         assert agg_map == {"x": "extensive", "y": "intensive"}
+
+
+class TestFeatureUnits:
+    """Each feature's unit (ADR-054 §2, #728)."""
+
+    def test_every_feature_has_a_unit(self) -> None:
+        units = get_feature_unit_map()
+        assert list(units) == list(get_all_features())
+        assert all(u.strip() for u in units.values())
+
+    def test_the_counts_and_deaths_say_so(self) -> None:
+        units = get_feature_unit_map()
+        assert units["ged_sb_best"] == "deaths (UCDP best estimate)"
+        assert units["ged_sb_count"].startswith("events")
+        assert units["acled_battles"] == "events"
+        assert units["ghspop_pop_count"] == "persons"
+        assert units["ghsbuilts_built_area"] == "m2 of built-up surface"
+
+    def test_the_judgments_of_issue_689(self) -> None:
+        # Where PRIO-GRID's stated unit is not published as stated, and the
+        # V-Dem scale split; docs/sources/ holds the evidence for each.
+        units = get_feature_unit_map()
+        assert units["mountains_mean"] == "proportion of the cell, 0-1"
+        assert units["imr_mean"] == "infant deaths per 10,000 live births"
+        assert units["vdem_v2x_libdem"] == "index, 0-1"
+        assert units["vdem_v2x_horacc"].startswith("interval scale, unbounded")
+        assert units["vdem_age_months"] == "months since last observed"
+
+    def test_the_codes_say_they_are_not_quantities(self) -> None:
+        units = get_feature_unit_map()
+        codes = {f for f, u in units.items() if u.startswith("code:")}
+        assert codes == {"maincrop", "gaul0_code", "gaul1_code", "gaul2_code"}
+        assert all("not a quantity" in units[f] for f in codes)
+
+    def test_a_missing_unit_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="feature_units length"):
+            SourceEntry(
+                name="bad",
+                features=("a", "b"),
+                feature_agg_types=("extensive", "extensive"),
+                feature_units=("events",),
+            )
+
+    @pytest.mark.parametrize("unit", ["", "   ", None])
+    def test_an_empty_or_null_unit_is_refused(self, unit: object) -> None:
+        with pytest.raises(ValueError, match="has no unit"):
+            SourceEntry(
+                name="bad",
+                features=("a",),
+                feature_agg_types=("extensive",),
+                feature_units=(unit,),  # type: ignore[arg-type]
+            )
 
 
 class TestGetSourceSlo:
@@ -285,11 +341,13 @@ class TestGetAllFeatures:
                 name="a",
                 features=("x", "y"),
                 feature_agg_types=("extensive", "intensive"),
+                feature_units=("events", "index, 0-1"),
             ),
             SourceEntry(
                 name="b",
                 features=("z",),
                 feature_agg_types=("static",),
+                feature_units=("km2",),
             ),
         )
         assert get_all_features(sources) == ("x", "y", "z")

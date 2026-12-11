@@ -19,7 +19,7 @@
 | Update cadence | Annual (GED release) + monthly (candidate + .9 consolidated) |
 | Access method | REST API, no authentication |
 | Authentication | None |
-| Features produced | `sb_best`, `ns_best`, `os_best`, `sb_count`, `ns_count`, `os_count` |
+| Features produced | `ged_sb_best`, `ged_ns_best`, `ged_os_best`, `ged_sb_count`, `ged_ns_count`, `ged_os_count` |
 | Grid layers | Harvest → Consolidation → Viewpoint → Compilation → Assembly |
 | Selection ADR | Original source — no selection ADR (foundational) |
 | Provenance ledger | `provenance/ucdp_annual/`, `provenance/ucdp_candidate/`, `provenance/ucdp_dot9/` |
@@ -50,3 +50,12 @@ UCDP is the foundational conflict data source for the VIEWS project and was the 
 - **Geocoding precision.** Events vary in spatial precision from exact coordinates to country centroids. The `where_prec` field encodes this — viewpoints can filter by precision.
 - **Summary events.** Some events span multiple months (`date_start` ≠ `date_end`). Temporal distribution strategies handle this, but the choice of strategy affects results.
 - **Annual lag.** The definitive GED release lags ~6 months behind real-time. Candidate data fills this gap but at lower confidence.
+
+## Units (#728)
+
+Published in the store's `feature_units` attribute; declared in `PIPELINE_SOURCES`.
+
+| Features | Unit | Evidence |
+|---|---|---|
+| `ged_*_best` | deaths (UCDP best estimate) | `sum_field` over the GED `best` field. A summary event spread over months has its deaths divided among the months, conserving the total (`_EXTENSIVE_FIELDS` in `temporal_distribution`; ADR-053). |
+| `ged_*_count` | events (an event spread over cell-months counts once in each) | The `count` aggregation counts viewpoint rows per cell-month. The viewpoint writes one row per month and cell an event is spread to, so a spread event counts once in each, and the grid's total count exceeds the number of distinct events. |
