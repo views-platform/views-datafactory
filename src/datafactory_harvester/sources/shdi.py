@@ -200,7 +200,10 @@ def fetch_shdi(
     output_path = config.output_path
     crosswalk_path = config.crosswalk_path
 
-    # Cache check
+    # Cache check. A cached file without every kept level was written
+    # before #726: re-downloaded, and recorded as a change even though
+    # GDL's raw CSV, and so its digest, is the same.
+    stale_cache = False
     if (
         not force_refresh
         and output_path.exists()
@@ -209,8 +212,11 @@ def fetch_shdi(
         previous = last_digest_for_version(
             config.ledger_path, config.version
         )
-        cached_levels = _levels_in(output_path)
+        cached_levels = (
+            _levels_in(output_path) if previous is not None else set()
+        )
         if previous is not None and cached_levels != KEPT_LEVELS:
+            stale_cache = True
             # Written before #726 kept national rows: the raw CSV and its
             # digest are unchanged, so only the file shows it is stale.
             logger.info(
@@ -321,6 +327,32 @@ def fetch_shdi(
         })
         raise ValueError(msg)
 
+    # A code at two levels would give its cells one level's value
+    # silently; refused here, before the file is written or cached.
+    levels_of: dict[str, set[str]] = {}
+    for code, level in zip(
+        table.column("GDLCODE").to_pylist(),
+        table.column("Level").to_pylist(),
+        strict=True,
+    ):
+        levels_of.setdefault(str(code), set()).add(str(level))
+    at_two_levels = sorted(c for c, lv in levels_of.items() if len(lv) > 1)
+    if at_two_levels:
+        msg = (
+            f"SHDI CSV has {len(at_two_levels)} GDL code(s) at more than "
+            f"one level (first: {at_two_levels[:5]})"
+        )
+        logger.error(msg)
+        append_ledger_entry(config.ledger_path, {
+            "dataset": DATASET_ID,
+            "version": config.version,
+            "outcome": "failed",
+            "reason": msg,
+            "ledger_version": LEDGER_VERSION,
+            "digest_algorithm": DIGEST_SCHEME,
+        })
+        raise ValueError(msg)
+
     # Write data Parquet
     output_path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(table, output_path, compression="snappy")
@@ -395,7 +427,9 @@ def fetch_shdi(
         config.ledger_path, config.version
     )
     outcome = (
-        "unchanged" if previous == content_digest else "success"
+        "unchanged"
+        if previous == content_digest and not stale_cache
+        else "success"
     )
 
     gdl_col = table.column("GDLCODE").to_pylist()

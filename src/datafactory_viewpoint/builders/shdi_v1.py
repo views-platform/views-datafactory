@@ -169,13 +169,17 @@ def build_shdi_v1(
     National rows (``Level == "National"``, #726) take the same path:
     the crosswalk maps cells to a national code only where GDL does not
     divide the country, so a national row fills those cells and no
-    other. A national code with no cells in the crosswalk is a country
-    GDL divides; it is expected and counted, not warned about.
+    other. A national code with no cells is expected for a country GDL
+    divides, and counted; for one it does not divide, the crosswalk has
+    lost it, and it is warned about like any unmapped region.
+
+    The source must carry GDL's ``Level`` column. One with no National
+    rows (a harvest from before #726) is warned about.
 
     Raises:
-        ValueError: A GDL code appears at two levels, so its cells would
-            take one level's value silently; a missing variable; or no
-            output rows.
+        ValueError: No ``Level`` column; a GDL code appears at two levels,
+            so its cells would take one level's value silently; a missing
+            variable; or no output rows.
 
     Returns:
         ViewpointResult with row counts and output digest.
@@ -199,9 +203,24 @@ def build_shdi_v1(
     source_table = pq.read_table(config.source_path)
     n_input = source_table.num_rows
 
+    if "Level" not in source_table.column_names:
+        msg = (
+            f"Source Parquet {config.source_path} has no Level column; "
+            "harvest it again with scripts/harvest_shdi.py"
+        )
+        logger.error(msg)
+        raise ValueError(msg)
     gdl_col = source_table.column("GDLCODE").to_pylist()
     year_col = source_table.column("Year").to_pylist()
     level_col = source_table.column("Level").to_pylist()
+    # 10: a harvest from before #726 has no national rows; the grid built
+    # from it lacks every undivided country.
+    if "National" not in set(level_col):
+        logger.warning(
+            "SHDI source %s has no National rows: countries GDL does not "
+            "divide get no SHDI. Harvest again (#726).",
+            config.source_path,
+        )
     var_arrays = {
         var: source_table.column(var).to_numpy(
             zero_copy_only=False
@@ -235,6 +254,15 @@ def build_shdi_v1(
         logger.error(msg)
         raise ValueError(msg)
 
+    # Countries GDL divides, by the ISO3 prefix every GDL code carries
+    # ("AFGr101", "AFGt"). Their national rows are expected to have no
+    # cells; an undivided country's national row without cells means the
+    # crosswalk lost it, and is warned about like any unmapped region.
+    divided = {
+        str(code)[:3] for code, level in zip(gdl_col, level_col, strict=True)
+        if level == "Subnat"
+    }
+
     # Phase 1: group source rows by region, building epoch dicts
     unmapped_regions: set[str] = set()
     national_unused: set[str] = set()
@@ -253,7 +281,7 @@ def build_shdi_v1(
             continue
 
         if gdl_to_pgids.get(gdl_code) is None:
-            if level_col[i] == "National":
+            if level_col[i] == "National" and gdl_code[:3] in divided:
                 national_unused.add(gdl_code)
             else:
                 unmapped_regions.add(gdl_code)

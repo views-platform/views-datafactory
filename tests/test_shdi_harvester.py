@@ -884,7 +884,8 @@ class TestNationalRowsAndTheCache:
 
         result = _fetch(config, counting)
         assert calls == 4  # the four indicator CSVs; the shapefile is cached
-        assert result["outcome"] in ("success", "unchanged")
+        # Recorded as a change: the file did change, though GDL's CSV did not.
+        assert result["outcome"] == "success"
         levels = set(pq.read_table(config.output_path).column("Level").to_pylist())
         assert levels == {"Subnat", "National"}
 
@@ -918,3 +919,20 @@ class TestNationalRowsAndTheCache:
                             ledger_path=tmp_path / "ledger.jsonl")
         with pytest.raises(ValueError, match=f"no rows of level.*{dropped}"):
             _fetch(config, lambda *a, **kw: next(responses))
+
+    def test_a_code_at_two_levels_is_refused_before_it_is_cached(
+        self, tmp_path: Path,
+    ) -> None:
+        from datafactory_harvester.sources.shdi import ShdiConfig
+
+        def csv_with_doubled_code(variable: str) -> bytes:
+            text = _make_indicator_csv(variable)
+            return text.replace("NORt,National", "NORr101,National").encode()
+
+        responses = iter([_mock_response(csv_with_doubled_code(v)) for v in
+                          ("shdi", "healthindex", "edindex", "incindex")])
+        config = ShdiConfig(data_dir=tmp_path / "raw",
+                            ledger_path=tmp_path / "ledger.jsonl")
+        with pytest.raises(ValueError, match="more than one level"):
+            _fetch(config, lambda *a, **kw: next(responses))
+        assert not config.output_path.exists()

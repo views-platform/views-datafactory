@@ -767,3 +767,50 @@ class TestNationalRows:
         )
         with pytest.raises(ValueError, match="more than one level"):
             build_shdi_v1(config)
+
+    def test_an_undivided_countrys_national_code_without_cells_is_warned(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # Iceland has no subnational rows, so its national row must reach
+        # cells; with none in the crosswalk, the crosswalk has lost it.
+        import json
+        import logging
+
+        with caplog.at_level(logging.WARNING):
+            _, config = self._build(tmp_path, ["NORr101", "FROt"], "lost")
+        assert "not in GDL crosswalk" in caplog.text
+        entry = json.loads(config.ledger_path.read_text().splitlines()[-1])
+        assert entry["unmapped_regions"] == 1
+        assert entry["national_codes_unused"] == 0
+
+    def test_a_source_without_national_rows_is_warned(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+
+        with caplog.at_level(logging.WARNING):
+            self._build(tmp_path, ["NORr101"], "old")
+        assert "has no National rows" in caplog.text
+
+    def test_a_source_without_a_level_column_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        from datafactory_viewpoint.builders.shdi_v1 import (
+            ShdiViewpointConfig,
+            build_shdi_v1,
+        )
+
+        source = tmp_path / "shdi.parquet"
+        crosswalk = tmp_path / "xwalk.parquet"
+        self._crosswalk_with_iceland(crosswalk)
+        _write_source(source, regions=["NORr101"])
+        table = pq.read_table(source)
+        pq.write_table(table.drop(["Level"]), source)
+        config = ShdiViewpointConfig(
+            source_path=source, crosswalk_path=crosswalk,
+            output_path=tmp_path / "out.parquet",
+            ledger_path=tmp_path / "ledger.jsonl",
+            variables=SAMPLE_VARIABLES,
+        )
+        with pytest.raises(ValueError, match="no Level column"):
+            build_shdi_v1(config)
