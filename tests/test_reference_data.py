@@ -561,6 +561,8 @@ class TestTheAdmin1MonthTable:
         table = pd.read_parquet(out / "admin1_month.parquet")
         assert list(table.columns) == [
             "month_id", "gaul1_code", "gaul0_code", "ged_sb_count"]
+        for key in ("month_id", "gaul1_code", "gaul0_code"):
+            assert table[key].dtype == "int64", key
         assert set(table["month_id"]) == {481}
 
     def test_the_negative_codes_of_the_azores_are_kept(self, out: Path) -> None:
@@ -591,10 +593,10 @@ class TestTheAdmin1MonthTable:
         assert entry["columns"] == list(table.columns)
         assert entry["region"] == index["files"]["country_month.csv"]["region"]
         assert "Parquet" in entry["format"]
-        # GAUL's unit list holds every unit gaul1_admin1.csv names plus one
-        # that wins no cell anywhere.
-        assert entry["units_without_cells"]["count"] == 1
-        assert ADMIN1_WITHOUT_CELLS not in set(table["gaul1_code"])
+        # GAUL's unit list holds every unit gaul1_admin1.csv names plus two
+        # that win no cell anywhere, one of them negative.
+        assert entry["units_without_cells"]["count"] == 2
+        assert not set(ADMIN1_WITHOUT_CELLS) & set(table["gaul1_code"])
         assert index["files"]["region_gaul_coded.csv"]["added_up_by"] == [
             "admin1_month.parquet", "country_month.csv"]
 
@@ -612,6 +614,63 @@ class TestTheAdmin1MonthTable:
         zarr.consolidate_metadata(str(store))
         r = run(tmp_path, store)
         _assert_refused(r, tmp_path / "out", "have cells in more than one country")
+
+    def test_an_unnamed_negative_admin1_code_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # Negative codes are units, so they are checked like any other.
+        import zarr
+        from reference_support import AZORES_ADMIN1
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        group = zarr.open_group(str(store), mode="r+")
+        admin1 = group["gaul1_code"][:]
+        admin1[admin1 == AZORES_ADMIN1] = AZORES_ADMIN1 - 1
+        group["gaul1_code"][:] = admin1
+        zarr.consolidate_metadata(str(store))
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "gaul1_admin1.csv does not name")
+
+    def test_each_feature_is_summed_on_its_own_and_zero_units_are_kept(
+        self, tmp_path: Path,
+    ) -> None:
+        # Two extensive features that differ cell by cell, and one unit
+        # (country 1's, code 10) that is zero in both: each feature's sum
+        # per unit must be its own, and the zero unit must keep its row.
+        import numpy as np
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        group = zarr.open_group(str(store), mode="r+")
+        admin1 = group["gaul1_code"][:]
+        pgid = group["pgid"][:]
+        ged = np.where(admin1 == 10, 0.0, 0.25).astype(np.float32)
+        acled = np.where(admin1 == 10, 0.0, (pgid % 7)[None]).astype(np.float32)
+        group["ged_sb_count"][:] = ged
+        array = group.array("acled_count", acled, fill_value=np.nan)
+        array.attrs["_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
+        group.attrs.update({
+            "feature_order": ["ged_sb_count", "acled_count", "landarea",
+                              "gaul0_code", "gaul1_code"],
+            "feature_agg_types": ["extensive", "extensive", "static",
+                                  "static", "static"]})
+        zarr.consolidate_metadata(str(store))
+        r = run(tmp_path, store)
+        assert r.returncode == 0, r.stderr
+        table = pd.read_parquet(tmp_path / "out" / "admin1_month.parquet")
+        region = pd.read_csv(tmp_path / "out" / "region_gaul_coded.csv")
+        cells = region["priogrid_id"].to_numpy() - 1
+        expected = pd.DataFrame({
+            "gaul1_code": admin1.ravel()[cells].astype(int),
+            "ged_sb_count": ged.ravel()[cells].astype(np.float64),
+            "acled_count": acled.ravel()[cells].astype(np.float64),
+        }).groupby("gaul1_code").sum()
+        got = table.set_index("gaul1_code")[["ged_sb_count", "acled_count"]]
+        pd.testing.assert_frame_equal(
+            got.sort_index().astype(np.float64), expected, check_names=False)
+        assert (got.loc[10] == 0).all()
 
     def test_an_unnamed_admin1_code_is_refused(self, tmp_path: Path) -> None:
         import zarr
@@ -646,7 +705,8 @@ class TestTheAdmin1MonthTable:
         gaul = tmp_path / "gaul"
         write_gaul(gaul)
         shapefiles = gaul / "shapefiles"
-        (shapefiles / "GAUL_2024_L1").rename(shapefiles / "other_layout")
+        (shapefiles / "deeper").mkdir()
+        (shapefiles / "GAUL_2024_L1").rename(shapefiles / "deeper" / "other_layout")
         r = run(tmp_path, store, gaul=gaul)
         assert r.returncode == 0, r.stderr
 
@@ -827,6 +887,14 @@ class TestTheNestingCheck:
         admin1, country = self._tables()
         with pytest.raises(ValueError, match="has 4 rows"):
             self._check(pd.concat([admin1, admin1.iloc[[1]]]), country)
+
+    def test_a_wrong_value_in_a_second_feature_is_refused(self) -> None:
+        admin1, country = self._tables()
+        admin1["y"] = admin1["x"]
+        country["y"] = country["x"]
+        admin1.loc[1, "y"] = 4.0
+        with pytest.raises(ValueError, match="month 481, country 1, y"):
+            self._check(admin1, country)
 
     def test_a_different_feature_list_is_refused(self) -> None:
         admin1, country = self._tables()

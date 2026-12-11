@@ -67,8 +67,9 @@ def fixture_codes(disputed_cells: int = 4) -> dict[int, int]:
 # A negative GAUL admin-1 code, as the Azores' are (ADR-043). The fixtures
 # give it to one cell of country 2, so country 2 has two admin-1 units.
 AZORES_ADMIN1 = -3730
-# A GAUL admin-1 unit that wins no cell: in GAUL's unit list only.
-ADMIN1_WITHOUT_CELLS = 99990
+# GAUL admin-1 units that win no cell, in GAUL's unit list only: one
+# positive, one negative.
+ADMIN1_WITHOUT_CELLS = (99990, -9990)
 
 
 def admin1_of(cell: int, country: int, azores_cell: int) -> int:
@@ -122,10 +123,13 @@ def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
     l1 = gaul_dir / "shapefiles" / "GAUL_2024_L1"
     l1.mkdir(parents=True, exist_ok=True)
     with shapefile.Writer(dbf=str(l1 / "GAUL_2024_L1.dbf")) as w:
+        # Another field first, as the real table has (iso3_code, map_code,
+        # gaul0_code, gaul1_code, ...): the code is read by name.
+        w.field("gaul0_code", "N", 10, 0)
         w.field("gaul1_code", "N", 10, 0)
         for code in sorted({c for c in code1 if c != NO_UNIT}
-                           | {ADMIN1_WITHOUT_CELLS}):
-            w.record(code)
+                           | set(ADMIN1_WITHOUT_CELLS)):
+            w.record(7, code)
 
 
 NO_UNIT = -1
