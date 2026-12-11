@@ -33,7 +33,7 @@ V-Dem is country-year data — every cell in a country gets the same value for e
 **Harvest → Viewpoint → Compilation → Assembly.** Consolidation is skipped (single annual release).
 
 - **Harvest:** Downloads V-Dem CSV (ZIP) from the V-Dem distribution. Filters to 22 variables + country/year identifiers. Stores as Parquet.
-- **Viewpoint:** Reads GAUL `iso3_code.parquet` for ISO3→pgid crosswalk. Expands annual values to 12 monthly rows (step function: constant within year). Outputs (pgid, month_id, variables) Parquet.
+- **Viewpoint:** Reads GAUL `iso3_code.parquet` for ISO3→pgid crosswalk. Expands annual values to 12 monthly rows (step function: constant within year). Holds the last observed year's values for at most 12 more months, with an age column, and measures the error of doing so (ADR-052, amendment of 2026-12-11; #740). Outputs (pgid, month_id, variables, age_months) Parquet.
 - **Compilation:** Places (pgid, month_id, value) data onto [T, H, W, C] grid via `compile_pregridded`.
 - **Assembly:** Combined with UCDP, ACLED, GHS-POP, GHS-BUILT-S, PRIO-GRID static, and GAUL admin into the final grid.
 
@@ -50,8 +50,10 @@ The interval-scale features use V-Dem's additive polyarchy measurement model. Th
 
 | Features | Coverage | Grid behavior after cutoff |
 |----------|----------|---------------------------|
-| 18 main features | Through 2025 | NaN beyond Dec 2025 |
-| 4 exclusion features (v2xpe_exl*) | Through 2023 | NaN after Dec 2023 |
+| 18 main features | Through 2025 | Held at the 2025 value through Dec 2026 (`vdem_age_months` 1–12); NaN after |
+| 4 exclusion features (v2xpe_exl*) | Through 2023 | NaN after Dec 2023: not held, because without a 2025 value the error of holding cannot be measured |
+
+**Held months (#740).** A forecast needs V-Dem at the forecast origin, which is up to a year past V-Dem's last release. So each country V-Dem observes in its last year keeps that year's values for at most 12 more months. `vdem_age_months` says how many months a value has been held: 0 when observed, 1–12 when held. Keep rows where it is 0 to refuse held values. `last_valid_month_ids.last_valid_vdem_month_id` stays the last *observed* month. The error of holding is measured in every build, by holding the year before the last over the last, and is published per feature in the store's `vdem_viewpoint.hold.backtest` and in `reference/index.json`. On the v16 harvest (2024 held over 2025, 179 countries, measured 2026-12-11) the mean absolute error was 0.016 on `v2x_libdem`, and 0.006 to 0.226 across features.
 
 The 4 exclusion indices (v2xpe_exlsocgr, v2xpe_exlgeo, v2xpe_exlpol, v2xpe_exlgender) are published with a ~2 year lag in V-Dem's release cycle. Consumers using these features for 2024–2025 predictions should be aware that values will be NaN. The verification script (`scripts/verify_vdem_grid.py`, Plot 13) visualizes this cutoff as a vertical dashed line.
 

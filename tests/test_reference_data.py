@@ -853,6 +853,27 @@ class TestCountryValues:
                          "vdem_v2x_polyarchy": "intensive",
                          "shdi_shdi": "intensive"}
 
+    def test_the_index_discloses_the_vdem_hold(self, out: Path) -> None:
+        # #740: the held months and the error of holding, as the store
+        # declares them, with how to refuse them.
+        from reference_support import VDEM_HOLD
+
+        held = json.loads((out / "index.json").read_text())[
+            "country_values"]["vdem"]["held"]
+        assert held["backtest"] == VDEM_HOLD["backtest"]
+        assert held["max_months"] == 12
+        assert "vdem_age_months" in held["meaning"]
+
+    def test_a_store_that_does_not_say_how_vdem_was_held_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS | {"vdem_viewpoint": {}},
+                    country_values=True)
+        r = run(tmp_path, store)
+        assert r.returncode != 0
+        assert "vdem_viewpoint.hold" in r.stdout + r.stderr
+
     def test_a_country_whose_cells_disagree_on_vdem_is_refused(
         self, tmp_path: Path,
     ) -> None:
@@ -914,9 +935,12 @@ class TestCountryValues:
                                   "iso3": ["X01", "X02", "X03"]})
         vdem = tmp_path / "vdem.parquet"
         pd.DataFrame({"country_text_id": ["X01"], "year": [2020]}).to_parquet(vdem)
+        from reference_support import VDEM_HOLD
+
         out = generator().describe_country_values(
             table, countries, ["v"], [], {"last_valid_month_ids": {
-                "last_valid_vdem_month_id": 483}}, vdem)["vdem"]
+                "last_valid_vdem_month_id": 483},
+                "vdem_viewpoint": {"hold": VDEM_HOLD}}, vdem)["vdem"]
         assert out["countries_without_values"] == ["Gamma"]
         assert out["countries_with_gaps"] == {"Beta": 2}
 

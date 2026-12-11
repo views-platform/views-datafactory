@@ -587,7 +587,7 @@ class TestRegistryAssemblySync:
             "GHS-POP": 1,
             "GHS-BUILT-S": 1,
             "PRIO-GRID Static": 34,
-            "V-Dem": 22,
+            "V-Dem": 23,
             "SHDI": 4,
             "GAUL Admin": 3,
         }
@@ -602,15 +602,15 @@ class TestRegistryAssemblySync:
                     f"got {len(source.features)}"
                 )
 
-    def test_total_feature_count_79(self) -> None:
-        """Total features across all sources is 79."""
+    def test_total_feature_count_80(self) -> None:
+        """Total features across all sources is 80 (V-Dem gained its age, #740)."""
         from datafactory_provenance.source_registry import (
             get_all_features,
         )
 
         all_features = get_all_features()
-        assert len(all_features) == 79, (
-            f"Expected 79 total features, got {len(all_features)}"
+        assert len(all_features) == 80, (
+            f"Expected 80 total features, got {len(all_features)}"
         )
 
     def test_feature_names_match_registry(self) -> None:
@@ -754,7 +754,7 @@ class TestAssemblyRed:
     """
 
     def test_partial_sources_produce_fewer_features(self) -> None:
-        """Assembling with subset of sources → fewer than 79 features.
+        """Assembling with subset of sources → fewer than 80 features.
 
         This characterizes the partial-flag footgun: omitting source
         flags silently produces a smaller grid. No error, no warning.
@@ -764,7 +764,7 @@ class TestAssemblyRed:
             get_all_features,
         )
 
-        all_79 = get_all_features()
+        all_80 = get_all_features()
         ucdp_entry = next(
             s for s in PIPELINE_SOURCES
             if s.name == "UCDP Annual"
@@ -782,11 +782,11 @@ class TestAssemblyRed:
             + len(static_entry.features)
             + len(admin_entry.features)
         )
-        assert partial_count < len(all_79), (
+        assert partial_count < len(all_80), (
             f"UCDP+static+admin = {partial_count} should be "
-            f"< 79, but got {len(all_79)}"
+            f"< 80, but got {len(all_80)}"
         )
-        assert partial_count == 6 + 34 + 3  # 43, not 79
+        assert partial_count == 6 + 34 + 3  # 43, not 80
 
     def test_nan_in_source_grid_propagates(self) -> None:
         """NaN values in a source grid propagate to assembled output."""
@@ -1019,3 +1019,55 @@ class TestTemporalAnchorRed:
             "them apart"
         )
         assert pre_coverage.dtype == observed_zero.dtype
+
+
+class TestVdemHeldMonths:
+    """#740: assembly takes V-Dem's last observed month from its age, and
+    refuses a value held longer than ADR-052 §5 allows."""
+
+    FEATURES = ["vdem_v2x_libdem", "vdem_age_months"]
+
+    def _grid(self, ages: list[float], values: list[float]) -> np.ndarray:
+        grid = np.full((len(ages), 2, 2, 2), np.nan, dtype=np.float32)
+        for t, (age, value) in enumerate(zip(ages, values, strict=True)):
+            grid[t, 0, 0] = (value, age)
+        return grid
+
+    def test_held_months_are_not_observed(self) -> None:
+        mod = _load_assembly_module()
+        grid = self._grid([0, 0, 1, 2], [0.5, 0.5, 0.5, 0.5])
+        observed = mod._vdem_observed_months(grid, self.FEATURES)
+        assert observed.tolist() == [0, 1]
+
+    def test_twelve_held_months_are_accepted(self) -> None:
+        mod = _load_assembly_module()
+        ages = [0.0] + [float(a) for a in range(1, 13)]
+        grid = self._grid(ages, [0.5] * 13)
+        assert mod._vdem_observed_months(grid, self.FEATURES).tolist() == [0]
+
+    def test_an_age_past_twelve_is_refused(self) -> None:
+        mod = _load_assembly_module()
+        grid = self._grid([0, 13], [0.5, 0.5])
+        with pytest.raises(ValueError, match="13 months"):
+            mod._vdem_observed_months(grid, self.FEATURES)
+
+    def test_a_value_thirteen_months_after_the_last_observation_is_refused(
+        self,
+    ) -> None:
+        # The age says 1, but the month is 13 past the last observed one:
+        # the distance is checked, not only the age the builder wrote.
+        mod = _load_assembly_module()
+        ages = [0.0] + [np.nan] * 12 + [1.0]
+        values = [0.5] + [np.nan] * 12 + [0.5]
+        grid = self._grid(ages, values)
+        with pytest.raises(ValueError, match="13 months after"):
+            mod._vdem_observed_months(grid, self.FEATURES)
+
+    def test_without_an_age_every_month_with_values_is_observed(self) -> None:
+        mod = _load_assembly_module()
+        grid = self._grid([np.nan] * 3, [0.5, np.nan, 0.5])
+        observed = mod._vdem_observed_months(grid, ["vdem_v2x_libdem", "x"])
+        assert observed.tolist() == [0, 2]
+
+    def test_the_limit_is_one_sampling_interval(self) -> None:
+        assert _load_assembly_module().MAX_HOLD_MONTHS == 12

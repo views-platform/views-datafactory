@@ -633,7 +633,7 @@ This runs 10 checks against the remote server:
 | 4. Metadata | `.zmetadata` returns valid JSON |
 | 5. Dataset attributes | CRS, resolution, source, feature count |
 | 6. Dimensions | 456 months, 360 lat, 720 lon |
-| 7. Variables | 6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 22 V-Dem + 4 SHDI + 34 static + 3 admin = 79 |
+| 7. Variables | 6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 23 V-Dem + 4 SHDI + 34 static + 3 admin = 80 |
 | 8. Data access | xarray opens store, loads 1 chunk |
 | 9. Data sanity | ged_sb_best has plausible non-zero values |
 | 10. Status page | `status.html` is served without authentication |

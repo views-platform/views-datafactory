@@ -4,6 +4,13 @@ Reads V-Dem harvest output (country-year Parquet), applies ISO3→pgid
 crosswalk via GAUL admin boundaries, and expands annual values to
 monthly (step function: constant within each year).
 
+Past V-Dem's last observed year, each country observed in that year keeps
+that year's values for at most ``HOLD_MONTHS`` months, and an age column
+says, per row, how many months a value has been held (ADR-052 §5, #740).
+The error of holding is measured by holding the year before the last
+forward over the last, and is written into the parquet's declaration.
+A feature whose error cannot be measured is not held.
+
 No consolidation layer (ADR-035: single annual release).
 Viewpoint reads directly from data/raw/vdem/.
 
@@ -28,6 +35,7 @@ from datafactory_provenance import (
     compute_file_digest,
 )
 from datafactory_viewpoint.builders import register_builder
+from datafactory_viewpoint.declaration import with_declaration
 from datafactory_viewpoint.temporal import (
     VALID_TEMPORAL_INTERPOLATIONS,
     interpolate_temporal,
@@ -37,6 +45,20 @@ from datafactory_viewpoint.viewpoint_result import ViewpointResult
 logger = logging.getLogger(__name__)
 
 DATASET_ID = "vdem_viewpoint"
+
+#: How many months past V-Dem's last observed year its values are held:
+#: one sampling interval of a yearly series, the most ADR-052 §5
+#: criterion 3 allows. Assembly checks the result independently.
+HOLD_MONTHS = 12
+
+#: The output column giving, per row, how many months its values have
+#: been held: 0 inside an observed year, 1 to ``HOLD_MONTHS`` after it.
+AGE_COLUMN = "age_months"
+
+#: Compilation publishes every V-Dem column under this prefix
+#: (``compile_vdem.VDEM_FEATURES``); the declaration names features as
+#: the store does.
+STORE_PREFIX = "vdem_"
 
 VDEM_VARIABLES: tuple[str, ...] = (
     "v2xcl_dmove",
@@ -62,6 +84,50 @@ VDEM_VARIABLES: tuple[str, ...] = (
     "v2xcl_rol",
     "v2x_accountability",
 )
+
+
+# ---- Holding forward ----
+
+
+def hold_backtest(
+    country_epochs: dict[str, dict[str, dict[int, float]]],
+    variables: tuple[str, ...],
+    last_year: int,
+) -> dict[str, dict[str, float | int | None]]:
+    """The error of holding one year's values forward over the next.
+
+    For each variable: every country with a finite value in both
+    ``last_year - 1`` and ``last_year`` contributes the absolute
+    difference, which is the error a one-year hold of ``last_year - 1``
+    would have made (ADR-052 §5 criterion 4). Countries are weighted
+    equally, whatever their number of cells.
+
+    Returns, per variable, ``n_countries``, ``mae`` and
+    ``p90_abs_error``. With no country to compare, ``n_countries`` is 0
+    and the two errors are ``None``: the error cannot be measured.
+    """
+    result: dict[str, dict[str, float | int | None]] = {}
+    for var in variables:
+        errors = [
+            abs(epochs[var][last_year] - epochs[var][last_year - 1])
+            for epochs in country_epochs.values()
+            if last_year in epochs[var] and last_year - 1 in epochs[var]
+            and np.isfinite(epochs[var][last_year])
+            and np.isfinite(epochs[var][last_year - 1])
+        ]
+        if errors:
+            result[var] = {
+                "n_countries": len(errors),
+                "mae": round(float(np.mean(errors)), 6),
+                "p90_abs_error": round(
+                    float(np.quantile(errors, 0.9)), 6,
+                ),
+            }
+        else:
+            result[var] = {
+                "n_countries": 0, "mae": None, "p90_abs_error": None,
+            }
+    return result
 
 
 # ---- Config ----
@@ -278,6 +344,29 @@ def build_vdem_v1(
         var: [] for var in config.variables
     }
 
+    if not country_epochs:
+        msg = "Viewpoint produced zero output rows"
+        logger.error(msg)
+        raise ValueError(msg)
+    last_year = max(
+        max(epochs[config.variables[0]])
+        for epochs in country_epochs.values()
+    )
+    backtest = hold_backtest(country_epochs, config.variables, last_year)
+    held_vars = [
+        var for var in config.variables
+        if backtest[var]["n_countries"]
+    ]
+    unmeasured = sorted(set(config.variables) - set(held_vars))
+    if unmeasured:
+        logger.warning(
+            "V-Dem: holding error not measurable for %s (no country has "
+            "finite values in both %d and %d); these stay empty after %d",
+            unmeasured, last_year - 1, last_year, last_year,
+        )
+    age_chunks: list[np.ndarray] = []
+    n_countries_held = 0
+
     for iso3, var_epoch_map in country_epochs.items():
         pgid_arr = np.array(
             iso3_to_pgids[iso3], dtype=np.int32
@@ -288,6 +377,13 @@ def build_vdem_v1(
         years_present = sorted(var_epoch_map[first_var].keys())
         min_year = years_present[0]
         max_year = years_present[-1]
+        # Only a country observed in V-Dem's last year is held: one whose
+        # series ended earlier (a state that no longer exists) is not. With
+        # no feature's error measurable, no month is held at all.
+        n_held = (
+            HOLD_MONTHS if max_year == last_year and held_vars else 0
+        )
+        n_countries_held += bool(n_held)
 
         monthly_vals: dict[str, list[float]] = {}
         for var, epochs in var_epoch_map.items():
@@ -300,7 +396,16 @@ def build_vdem_v1(
                 end_month=12,
             )
 
-        n_months = len(monthly_vals[first_var])
+        n_observed = len(monthly_vals[first_var])
+        for var in config.variables:
+            held = (
+                var_epoch_map[var].get(max_year, np.nan)
+                if var in held_vars else np.nan
+            )
+            monthly_vals[var] = (
+                list(monthly_vals[var]) + [held] * n_held
+            )
+        n_months = n_observed + n_held
         month_id_arr = np.array(
             [
                 (min_year - VIEWS_EPOCH_YEAR) * 12 + m + 1
@@ -308,11 +413,16 @@ def build_vdem_v1(
             ],
             dtype=np.int32,
         )
+        age_arr = np.concatenate([
+            np.zeros(n_observed, dtype=np.float64),
+            np.arange(1, n_held + 1, dtype=np.float64),
+        ])
 
         pgid_chunks.append(np.tile(pgid_arr, n_months))
         month_chunks.append(
             np.repeat(month_id_arr, n_pgids)
         )
+        age_chunks.append(np.repeat(age_arr, n_pgids))
         for var in config.variables:
             vals = np.array(
                 monthly_vals[var], dtype=np.float64
@@ -331,6 +441,7 @@ def build_vdem_v1(
         np.concatenate(month_chunks) if month_chunks
         else empty_i32
     )
+    age_rows = np.concatenate(age_chunks)
     var_rows: dict[str, np.ndarray] = {}
     for var in config.variables:
         chunks = var_chunks[var]
@@ -366,9 +477,30 @@ def build_vdem_v1(
         columns[var] = pa.array(
             var_rows[var], type=pa.float64()
         )
-    del pgid_rows, month_id_rows, var_rows
+    columns[AGE_COLUMN] = pa.array(age_rows, type=pa.float64())
+    del pgid_rows, month_id_rows, var_rows, age_rows
 
-    table = pa.table(columns)
+    # What shaped the held months, carried to the published store
+    # (ADR-052 §5 criteria 4 and 5, ADR-054 §2).
+    hold = {
+        "last_observed_year": last_year,
+        "max_months": HOLD_MONTHS,
+        "strategy": "constant: the last observed year's value",
+        "age_feature": STORE_PREFIX + AGE_COLUMN,
+        "features_held": [STORE_PREFIX + var for var in held_vars],
+        "features_not_held": [STORE_PREFIX + var for var in unmeasured],
+        "backtest": {
+            "method": (
+                f"hold {last_year - 1} forward over {last_year}; absolute "
+                f"error per country, each country weighted equally"
+            ),
+            "errors": {
+                STORE_PREFIX + var: backtest[var]
+                for var in config.variables
+            },
+        },
+    }
+    table = with_declaration(pa.table(columns), {"hold": hold})
 
     # Write Parquet
     config.output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -386,6 +518,9 @@ def build_vdem_v1(
         "unmapped_countries": len(unmapped_countries),
         "n_filtered_years": n_filtered,
         "year_range": [config.start_year, config.end_year],
+        "last_observed_year": last_year,
+        "n_countries_held": n_countries_held,
+        "hold": hold,
         "output_path": str(config.output_path),
         "output_digest": output_digest,
         "outcome": "success",

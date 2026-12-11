@@ -301,11 +301,12 @@ class TestZarrExport:
     ) -> None:
         # The synthetic pipeline has ACLED coverage bounds, an aggregation
         # sidecar and UCDP data, so every conditional attribute applies
-        # and the published set is the whole declared set: none missing,
-        # none extra. The case where none applies is the bare export
-        # below.
+        # except V-Dem's, which it does not build (#740), and the published
+        # set is the rest of the declared set: none missing, none extra.
+        # The case where none applies is the bare export below.
         export = _export()
-        declared = export.REQUIRED_ATTRS | export.CONDITIONAL_ATTRS
+        declared = (export.REQUIRED_ATTRS | export.CONDITIONAL_ATTRS) - {
+            "vdem_viewpoint"}
         assert set(self._consolidated(pipeline)[".zattrs"]) == declared
 
     def test_no_published_attribute_has_been_removed_or_renamed(

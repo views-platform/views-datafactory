@@ -197,7 +197,7 @@ result = load_dataset(
     region="land",                          # geographic filter
     start=None,                             # time range start (inclusive)
     end=None,                               # time range end (inclusive)
-    features=None,                          # feature subset (None = all 79)
+    features=None,                          # feature subset (None = all 80)
     output_format="feature_frame",          # "feature_frame" or "dataframe"
     data_dir=Path("data/assembled"),        # local path or zarr URL
     gaul_dir=Path("data/raw/gaul_admin"),   # GAUL admin data
@@ -327,9 +327,9 @@ This uses the GAUL admin boundary Parquet files to identify which PRIO-GRID cell
 
 ## Server endpoints
 
-The server at `http://204.168.219.108` serves the grid at `/grid.zarr`: **79 features** (6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 22 V-Dem + 4 SHDI + 34 static + 3 GAUL), from `data/assembled/`. Beside it, `/reference/` holds the region files, the code tables, the country-month table and the admin-1-month table; `/reference/index.json` lists them.
+The server at `http://204.168.219.108` serves the grid at `/grid.zarr`: **80 features** (6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 23 V-Dem + 4 SHDI + 34 static + 3 GAUL), from `data/assembled/`. Beside it, `/reference/` holds the region files, the code tables, the country-month table and the admin-1-month table; `/reference/index.json` lists them.
 
-`country_month.csv` also carries each country's V-Dem and SHDI values beside the sums (#727). These are not sums. V-Dem is the one value every cell of the country holds on the grid; the export refuses a country whose cells disagree. SHDI is GDL's own national value, joined through ISO3, not the grid's subnational values, and is empty after GDL's last year (2023 in the release harvested on 2026-12-11; `index.json` gives it as `last_year`). `index.json` gives each column's aggregation type under `agg_types`, and under `country_values` lists what these columns cannot hold: the V-Dem units with no cells in the grid's years (nine, among them The Gambia and Luxembourg), the countries with V-Dem gaps, and the countries GDL gives no national SHDI (72 of 255, mostly territories, measured 2026-12-11). Static features have no monthly country value and are not in the table.
+`country_month.csv` also carries each country's V-Dem and SHDI values beside the sums (#727). These are not sums. V-Dem is the one value every cell of the country holds on the grid; the export refuses a country whose cells disagree. SHDI is GDL's own national value, joined through ISO3, not the grid's subnational values, and is empty after GDL's last year (2023 in the release harvested on 2026-12-11; `index.json` gives it as `last_year`). `index.json` gives each column's aggregation type under `agg_types`, and under `country_values` lists what these columns cannot hold: the V-Dem units with no cells in the grid's years (nine, among them The Gambia and Luxembourg), the countries with V-Dem gaps, and the countries GDL gives no national SHDI (72 of 255, mostly territories, measured 2026-12-11). Static features have no monthly country value and are not in the table. The V-Dem columns include the held months after V-Dem's last year, with `vdem_age_months` beside them; `index.json` gives the error of holding under `country_values.vdem.held` (#740).
 
 `/reference/admin1_month.parquet` holds each extensive feature summed per GAUL admin-1 unit (province) and month, over the same cells as `country_month.csv`. It is Parquet, not CSV, because as CSV it would be about 85 MB. Reading it needs a Parquet reader: pandas with `pyarrow` installed, R's `arrow` package, or DuckDB. Its file metadata carries the `contract_version` and `build_commit` of the store it was built from. Each row carries `gaul1_code`, named in `gaul1_admin1.csv`, and the unit's country, `gaul0_code`. Adding up one month's rows for a `gaul0_code` gives that country's sums in `country_month.csv`, to within float32 rounding; the export checks this, and that every unit has a row for every month, before publishing. The negative `gaul1_code` values -3727 to -3730 are not missing values: they are synthetic codes for parts of the Azores that GAUL 2024 leaves out, with polygons from Natural Earth, not FAO (ADR-043). Some GAUL provinces win no cell: each cell goes to the single district with the largest share of it, and none of their districts has the largest share of any cell. They have no rows, and their events are in a neighbouring unit's rows. `index.json` gives their number (#725).
 
@@ -402,7 +402,7 @@ Population grid from the EU Joint Research Centre Global Human Settlement Layer,
 
 Built-up surface area from the EU Joint Research Centre Global Human Settlement Layer: the built-up square metres of the cell's pixels, summed, so it adds up over cells like population (extensive since 2026-12-07, #724). 5-year epochs interpolated to monthly. Cells with no built-up surface, ocean included, hold 0, not NaN (checked on the served store, 2026-12-07).
 
-### V-Dem democracy indicators (22 features)
+### V-Dem democracy indicators (22 features and their age)
 
 **Scale types:** V-Dem features use two distinct scales. 17 features are bounded indices in [0, 1] (higher = more democratic). 5 accountability features use an interval scale centered near 0 with approximate range [-2.3, +2.3] (V-Dem's additive polyarchy measurement model). Do not normalize interval-scale features to [0, 1] — this clips meaningful variation.
 
@@ -434,6 +434,8 @@ Built-up surface area from the EU Joint Research Centre Global Human Settlement 
 † Exclusion features have data through 2023 only (V-Dem v16). Values are NaN for 2024 onward. See `docs/sources/vdem.md` (Temporal Caveats).
 
 V-Dem (Varieties of Democracy) v16 indicators. Country-year data mapped to PRIO-GRID cells via GAUL ISO3 crosswalk and expanded to monthly. NaN for countries/years not covered by V-Dem.
+
+**Held months, and `vdem_age_months` (#740).** Past V-Dem's last observed year, each country V-Dem observed in that year keeps that year's values for at most 12 months, so a forecast has a value at its origin. The 23rd V-Dem feature, `vdem_age_months`, says per cell-month how many months the value has been held: 0 when observed, 1–12 when held. To refuse held values, keep rows where it is 0. `last_valid_vdem_month_id` remains the last observed month. The error of holding, measured in every build by holding the year before the last over the last, is in the store attribute `vdem_viewpoint.hold.backtest` and in `reference/index.json`. Features whose error cannot be measured (the † exclusion features in v16) are not held. SHDI is never held: its last year is too far back (ADR-052, amendment of 2026-12-11).
 
 ### SHDI subnational human development (4 features)
 

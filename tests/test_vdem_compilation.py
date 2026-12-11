@@ -197,6 +197,36 @@ class TestVdemCompilationGreen:
         assert "source_digest" in entry
         assert "output_digest" in entry
 
+    def test_the_viewpoint_declaration_is_carried(
+        self, tmp_path: Path,
+    ) -> None:
+        # #740: how V-Dem was held reaches assembly through the compiled
+        # provenance, read from the same file that was compiled.
+        from datafactory_viewpoint.declaration import with_declaration
+
+        source = tmp_path / "vdem_v1.parquet"
+        _write_vdem_viewpoint(source, pgids=[1], month_ids=[1])
+        declared = {"hold": {"max_months": 12}}
+        pq.write_table(
+            with_declaration(pq.read_table(source), declared), source,
+        )
+        result_dir = compile_pregridded(_make_vdem_config(tmp_path, source))
+        prov = json.loads((result_dir / "provenance.json").read_text())
+        assert prov["viewpoint"] == declared
+
+    def test_a_declaration_that_is_not_an_object_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        from datafactory_provenance import VIEWPOINT_DECLARATION_KEY
+
+        source = tmp_path / "vdem_v1.parquet"
+        _write_vdem_viewpoint(source, pgids=[1], month_ids=[1])
+        table = pq.read_table(source)
+        pq.write_table(table.replace_schema_metadata(
+            {VIEWPOINT_DECLARATION_KEY: b"[1, 2]"}), source)
+        with pytest.raises(ValueError, match="not a JSON object"):
+            compile_pregridded(_make_vdem_config(tmp_path, source))
+
     def test_sidecar_files_written(self, tmp_path: Path) -> None:
         source = tmp_path / "vdem_v1.parquet"
         _write_vdem_viewpoint(source, pgids=[1], month_ids=[1])
