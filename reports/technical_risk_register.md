@@ -5129,6 +5129,31 @@ exists for small candidate versions and is loose for annual by inheritance, not 
 and the harvest tolerances; the shortfall scenario itself is reasoned, not reproduced.
 
 
+
+### C-380: A rollback leaves reference files that only the newer exporter writes served, stale and unlisted
+
+**Source:** `/code-review` on PR #742 (story 5 of epic #720, #725), 2026-12-11, checked by running the new exporter and then the pre-PR exporter into one directory.
+
+**Trigger:** A deploy rolls back to a tag older than the release that adds `admin1_month.parquet`, or a later release adds a served file and is then rolled back.
+
+**Location:** the stale-file removal at the end of `main` in `scripts/export_reference_data.py`, which covers `region_*.csv` only.
+
+**Tier 3, not 4.** A consumer reading the stale file gets totals from an older store, with no error, after the next run (16181 against 32362 in the review's probe). Not Tier 2: it needs a rollback past this release, and none is recorded. Since #725 the file carries the store's `contract_version` and `build_commit` in its Parquet metadata, so it can be detected, but nothing removes it.
+
+**What would close this:** the exporter removes every served file it does not write, not only region files, or rollbacks clear the reference directory.
+
+### C-381: The reference step needs GAUL's L1 attribute table, and the harvest does not restore it once its per-cell tables are cached
+
+**Source:** `/code-review` on PR #742 (#725), 2026-12-11, checked by deleting the L1 folder with the per-cell tables cached and running `harvest_gaul.py`.
+
+**Trigger:** Someone deletes the GAUL shapefiles under `data/raw/gaul_admin/shapefiles` to free disk on the server.
+
+**Location:** `count_admin1_units_without_cells` in `scripts/export_reference_data.py`; the cache check in `src/datafactory_harvester/sources/gaul_admin.py`.
+
+**Tier 4.** It fails red at once, with `harvest_gaul.py --force` named in the message. The cost is a failed monthly run and a reference set left at the previous store while the grid is new, until someone acts.
+
+**What would close this:** the harvest re-downloads L1 when its attribute table is missing, or the unit list is kept as a small tracked file.
+
 ## Deferred by Design
 
 ### C-365: The rot check watched the lock, not upstream — so C-337's guard reported success over the same package, frozen again — [OPEN]
