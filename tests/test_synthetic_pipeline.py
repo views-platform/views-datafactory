@@ -129,7 +129,7 @@ class TestAssemblyFeatures:
             (pipeline["assembled"] / "feature_names.json").read_text()
         )
         expected = (
-            UCDP_FEATURES + ACLED_FEATURES + ["landarea", "gaul0_code"]
+            UCDP_FEATURES + ACLED_FEATURES + ["landarea", "gaul0_code", "gaul1_code"]
         )
         assert features == expected
 
@@ -586,9 +586,12 @@ class TestZarrExport:
         mod = generator()
         monkeypatch.setattr(mod, "MONTHS_PER_READ", 5)
         gaul_coded = self._coded_cells(pipeline)
-        mod.write_country_month(tmp_path, self._store(pipeline), gaul_coded)
+        country, admin1 = mod.sum_unit_tables(self._store(pipeline), gaul_coded)
         pd.testing.assert_frame_equal(
-            self._served_country_month(tmp_path), self._served_country_month(reference))
+            country.set_index(["month_id", "country_id"]),
+            self._served_country_month(reference), check_dtype=False)
+        pd.testing.assert_frame_equal(
+            admin1, pd.read_parquet(reference / "admin1_month.parquet"))
 
     def test_the_served_country_month_table_is_on_the_grids_month_scale(
         self, pipeline: dict, reference: Path,

@@ -32,5 +32,8 @@ gaul_coded = "gaul_coded"
 africa_me_legacy = { cells = "africa_me_legacy_pgids.json" }
 africa_me_gaul = { cells = "africa_me_gaul_pgids.json" }
 
+# The served tables and the region each adds up. admin1_month must name the
+# same region as country_month, so that its totals sum to the country totals.
 [tables]
 country_month = "gaul_coded"
+admin1_month = "gaul_coded"

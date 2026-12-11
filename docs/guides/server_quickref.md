@@ -294,6 +294,7 @@ Eleven files are written:
 | `region_africa_me_legacy.csv` | 13,110 | |
 | `region_africa_me_gaul.csv` | 13,105 | |
 | `country_month.csv` | 92,112 on the 2026-12-01 store (202 countries × 456 months, over `land_gaul`) | each extensive feature summed per country and month over the cells of its declared region, `gaul_coded` since #723 (ADR-057); more countries from the next run |
+| `admin1_month.parquet` | about 1.16 million expected (2,550 admin-1 units × 456 months), from the first run after #725 is deployed | each extensive feature summed per GAUL admin-1 unit and month over the same cells as `country_month.csv`; Parquet (zstd), about 11 MB; keyed by `month_id`, `gaul1_code` and `gaul0_code`, and the build refuses to publish it unless it sums to `country_month.csv` |
 | `index.json` | — | names the others, so a consumer can discover them |
 
 `global` is **not** written: it is every cell, 1 to 259,200. Since #669 one

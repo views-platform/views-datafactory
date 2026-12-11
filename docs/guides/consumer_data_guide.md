@@ -327,7 +327,9 @@ This uses the GAUL admin boundary Parquet files to identify which PRIO-GRID cell
 
 ## Server endpoints
 
-The server at `http://204.168.219.108` serves the grid at `/grid.zarr`: **79 features** (6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 22 V-Dem + 4 SHDI + 34 static + 3 GAUL), from `data/assembled/`. Beside it, `/reference/` holds the region files, the code tables and the country-month table; `/reference/index.json` lists them.
+The server at `http://204.168.219.108` serves the grid at `/grid.zarr`: **79 features** (6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 22 V-Dem + 4 SHDI + 34 static + 3 GAUL), from `data/assembled/`. Beside it, `/reference/` holds the region files, the code tables, the country-month table and the admin-1-month table; `/reference/index.json` lists them.
+
+`/reference/admin1_month.parquet` holds each extensive feature summed per GAUL admin-1 unit (province) and month, over the same cells as `country_month.csv`. It is Parquet, not CSV, because as CSV it would be about 85 MB; `pd.read_parquet`, R's `arrow::read_parquet` and DuckDB read it directly. Each row carries `gaul1_code`, named in `gaul1_admin1.csv`, and the unit's country, `gaul0_code`. Adding up one month's rows for a `gaul0_code` gives that country's row in `country_month.csv`, to within float32 rounding; the export checks this before publishing. Negative `gaul1_code` values are the Azores' real units, not missing values. Some GAUL provinces are too small to win any cell; they have no rows, and their events are in a neighbouring unit's rows. `index.json` gives their number (#725).
 
 `notebooks/reading_without_installing.ipynb` reads all of this with `xarray`, `pandas` and `~/.netrc` only: the build identity, months by `month_id`, one country's cells, and the country-month table checked against the grid.
 

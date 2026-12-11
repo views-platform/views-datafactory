@@ -64,6 +64,30 @@ def fixture_codes(disputed_cells: int = 4) -> dict[int, int]:
     return codes
 
 
+# A negative GAUL admin-1 code, as the Azores' are (ADR-043). The fixtures
+# give it to one cell of country 2, so country 2 has two admin-1 units.
+AZORES_ADMIN1 = -3730
+# A GAUL admin-1 unit that wins no cell: in GAUL's unit list only.
+ADMIN1_WITHOUT_CELLS = 99990
+
+
+def admin1_of(cell: int, country: int, azores_cell: int) -> int:
+    """The fixtures' admin-1 code: the country's code times ten, -1 for none.
+
+    ``azores_cell`` gets ``AZORES_ADMIN1`` instead, when its country is 2.
+    """
+    if country == NO_UNIT:
+        return NO_UNIT
+    if cell == azores_cell and country == 2:
+        return AZORES_ADMIN1
+    return country * 10
+
+
+def azores_cell() -> int:
+    """The first fixture cell of country 2."""
+    return min(g for g, c in fixture_codes().items() if c == 2)
+
+
 def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
                rename: dict[int, str] | None = None) -> None:
     """A tiny GAUL table set over ``fixture_codes``.
@@ -76,12 +100,13 @@ def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
     names.update({code: name for name, code, _ in generator().DISPUTED_UNITS})
     names.update(rename or {})
     gids, code0 = list(codes), list(codes.values())
+    code1 = [admin1_of(g, c, azores_cell()) for g, c in codes.items()]
     tables = {
         "gaul0_code": code0,
         "gaul0_name": [names[c] for c in code0],
         "iso3_code": [f"X{abs(c):02d}"[:3] for c in code0],
-        "gaul1_code": [c * 10 for c in code0],
-        "gaul1_name": [f"unit {c * 10}" for c in code0],
+        "gaul1_code": code1,
+        "gaul1_name": [f"unit {c}" for c in code1],
         "gaul2_code": [c * 100 for c in code0],
         "gaul2_name": [f"unit {c * 100}" for c in code0],
     }
@@ -89,6 +114,17 @@ def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
         pd.DataFrame({"gid": gids, "value": values}).to_parquet(
             gaul_dir / f"{name}.parquet", index=False,
         )
+    # GAUL's own list of admin-1 units, the L1 attribute table: every unit
+    # with a cell, plus one that wins none.
+    import shapefile
+
+    l1 = gaul_dir / "shapefiles" / "GAUL_2024_L1"
+    l1.mkdir(parents=True, exist_ok=True)
+    with shapefile.Writer(dbf=str(l1 / "GAUL_2024_L1.dbf")) as w:
+        w.field("gaul1_code", "N", 10, 0)
+        for code in sorted({c for c in code1 if c != NO_UNIT}
+                           | {ADMIN1_WITHOUT_CELLS}):
+            w.record(code)
 
 
 NO_UNIT = -1
@@ -109,7 +145,8 @@ def write_store(
     ``pgid`` over the full grid, and a one-step ``gaul0_code`` consistent
     with ``definitions``: code 1 on every land_gaul cell, -1 elsewhere, then
     the fixture codes the tiny GAUL tables use (``fixture_codes``), then
-    ``codes``. One month, January 2020; one extensive feature,
+    ``codes``; and a ``gaul1_code`` derived from it by ``admin1_of``. One
+    month, January 2020; one extensive feature,
     ``ged_sb_count``, equal to ``CELL_VALUE`` on every cell, so a country's
     sum in the country-month table is that times its number of cells; and
     one static feature, ``landarea``, which the table must leave out. Laid
@@ -130,10 +167,16 @@ def write_store(
             code[cell - 1] = value
     for cell, value in (codes or {}).items():
         code[cell - 1] = value
+    # admin1_of, over the whole grid; a code that is not a whole number
+    # stays one, so the generator's refusal of it is still tested.
+    admin1 = np.where(code == NO_UNIT, NO_UNIT, code * 10).astype(np.float32)
+    if code[azores_cell() - 1] == 2:
+        admin1[azores_cell() - 1] = AZORES_ADMIN1
     group = zarr.open_group(str(store), mode="w")
     group.array("pgid", pgid).attrs["_ARRAY_DIMENSIONS"] = ["lat", "lon"]
-    group.array("gaul0_code", code.reshape(1, 360, 720)).attrs[
-        "_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
+    for name, values in (("gaul0_code", code), ("gaul1_code", admin1)):
+        group.array(name, values.reshape(1, 360, 720)).attrs[
+            "_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
     time = group.array("time", np.array([18262], dtype=np.int64))  # 2020-01-01
     time.attrs.update({"_ARRAY_DIMENSIONS": ["time"],
                        "units": "days since 1970-01-01",
@@ -144,8 +187,10 @@ def write_store(
         array = group.array(name, np.full((1, 360, 720), value, dtype=np.float32),
                             fill_value=np.nan)
         array.attrs["_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
-    group.attrs.update({"feature_order": ["ged_sb_count", "landarea", "gaul0_code"],
-                        "feature_agg_types": ["extensive", "static", "static"]})
+    group.attrs.update({"feature_order": ["ged_sb_count", "landarea", "gaul0_code",
+                                          "gaul1_code"],
+                        "feature_agg_types": ["extensive", "static", "static",
+                                              "static"]})
     group.attrs.update(attrs)
     zarr.consolidate_metadata(str(store))
 
