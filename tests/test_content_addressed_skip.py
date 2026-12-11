@@ -294,6 +294,12 @@ class TestExportSkipSeesStaleMetadata:
         self._built(root)
         units_path = root / "assembled" / "feature_units.json"
         units = json.loads(units_path.read_text())
+        # Assembly wrote the registry's unit for each feature, in order.
+        from datafactory_provenance.source_registry import get_feature_unit_map
+
+        names = json.loads((root / "assembled" / "feature_names.json").read_text())
+        registry = get_feature_unit_map()
+        assert units == [registry[f] for f in names]
         assert self._published(root)["feature_units"] == units
         units[0] = "a corrected unit"
         units_path.write_text(json.dumps(units))

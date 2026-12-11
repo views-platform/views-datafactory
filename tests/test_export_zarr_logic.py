@@ -549,6 +549,14 @@ class TestPublishedAttributesAreDeclared:
         attrs = self._export().attrs_known_before_the_grid(tmp_path, ["a"], 1)
         assert "feature_units" not in attrs
 
+    def test_an_assembly_output_from_before_units_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # Review of PR #749: it would be published as 1.1.0 without units.
+        (tmp_path / "feature_agg_types.json").write_text(json.dumps(["static"]))
+        with pytest.raises(ValueError, match="assembled before #728"):
+            self._export().attrs_known_before_the_grid(tmp_path, ["a"], 1)
+
     @pytest.mark.parametrize(
         ("units", "match"),
         [

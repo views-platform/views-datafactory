@@ -234,6 +234,15 @@ def attrs_known_before_the_grid(
         attrs["feature_units"] = _feature_units(
             json.loads(units_path.read_text()), n_features,
         )
+    elif agg_path.exists():
+        # An assembly output writes both sidecars (#728). One with the
+        # aggregation types and no units was assembled before units existed;
+        # publishing it would label the store 1.1.0 without the field.
+        msg = (
+            f"{input_dir} has feature_agg_types.json but no "
+            f"feature_units.json: assembled before #728. Re-run assembly."
+        )
+        raise ValueError(msg)
     return attrs
 
 
