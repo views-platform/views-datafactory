@@ -214,7 +214,10 @@ def write_store(
                                   "intensive", "intensive"],
             "source_features": {"vdem_features": ["vdem_v2x_polyarchy"],
                                 "shdi_features": ["shdi_shdi"]},
-            "last_valid_month_ids": {"last_valid_vdem_month_id": 481},
+            # V-Dem valid to the store's one month; SHDI to the end of 2020,
+            # the last year of the fixture harvest (write_harvests).
+            "last_valid_month_ids": {"last_valid_vdem_month_id": 481,
+                                     "last_valid_shdi_month_id": 492},
         })
     group.attrs.update(attrs)
     zarr.consolidate_metadata(str(store))

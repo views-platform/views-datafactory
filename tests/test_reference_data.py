@@ -886,6 +886,40 @@ class TestCountryValues:
         r = run(tmp_path, store)
         _assert_refused(r, tmp_path / "out", "differ between a country's cells")
 
+    def test_an_shdi_harvest_from_another_release_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # The store's SHDI ends in 2019; the harvest on disk ends in 2020:
+        # it is not the one the grid was built from.
+        store = tmp_path / "grid.zarr"
+        write_store(store, {**self.ATTRS, "last_valid_month_ids": {
+            "last_valid_vdem_month_id": 481, "last_valid_shdi_month_id": 480}},
+            country_values=True)
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "not the one the grid was built from")
+
+    def test_the_gap_lists_follow_the_last_valid_month(self, tmp_path: Path) -> None:
+        # Months 481-484; V-Dem valid to 483. Country 1 has every month,
+        # country 2 only 483, country 3 none; month 484 is past V-Dem's end
+        # and counts as no gap.
+        from reference_support import generator
+
+        table = pd.DataFrame({
+            "month_id": [481, 482, 483, 484] * 3,
+            "country_id": [1] * 4 + [2] * 4 + [3] * 4,
+            "v": [1, 1, 1, np.nan, np.nan, np.nan, 2, np.nan] + [np.nan] * 4,
+        })
+        countries = pd.DataFrame({"gaul0_code": [1, 2, 3],
+                                  "gaul0_name": ["Alpha", "Beta", "Gamma"],
+                                  "iso3": ["X01", "X02", "X03"]})
+        vdem = tmp_path / "vdem.parquet"
+        pd.DataFrame({"country_text_id": ["X01"], "year": [2020]}).to_parquet(vdem)
+        out = generator().describe_country_values(
+            table, countries, ["v"], [], {"last_valid_month_ids": {
+                "last_valid_vdem_month_id": 483}}, vdem)["vdem"]
+        assert out["countries_without_values"] == ["Gamma"]
+        assert out["countries_with_gaps"] == {"Beta": 2}
+
     def test_an_shdi_harvest_without_national_rows_is_refused(
         self, tmp_path: Path,
     ) -> None:

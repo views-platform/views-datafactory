@@ -525,11 +525,7 @@ def read_from_store(store: Path) -> dict:
             lacks either field — the index would then describe a store it
             cannot be matched against.
     """
-    path = store / ".zmetadata"
-    try:
-        attrs = json.loads(path.read_text())["metadata"][".zattrs"]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise ValueError(f"cannot read the store's metadata at {path}: {exc}") from exc
+    attrs = store_attrs(store)
     # A null is refused like an absence: the store may publish a null build
     # identity when git could not answer, and an index naming a null commit
     # cannot be matched against anything.
@@ -552,9 +548,33 @@ def store_attrs(store: Path) -> dict:
         raise ValueError(f"cannot read the store's metadata at {path}: {exc}") from exc
 
 
+def harvest_path(given: Path | None, source: str) -> Path:
+    """``given``, or the harvester's own output path for ``source``.
+
+    The harvesters own their paths. They are imported only when a path is
+    needed, because they bring their download dependencies with them.
+
+    Raises:
+        ValueError: The harvester cannot be imported.
+    """
+    if given is not None:
+        return given
+    try:
+        if source == SHDI_SOURCE:
+            from datafactory_harvester.sources.shdi import ShdiConfig
+
+            return ShdiConfig().output_path
+        from datafactory_harvester.sources.vdem import VdemConfig
+
+        return VdemConfig().output_path
+    except ImportError as exc:
+        msg = f"cannot find the {source} harvest: {exc}; pass its path"
+        raise ValueError(msg) from exc
+
+
 def add_country_values(
     country_table: pd.DataFrame, vdem: pd.DataFrame, attrs: dict,
-    countries: pd.DataFrame, shdi_source: Path,
+    countries: pd.DataFrame, shdi_source: Path | None,
 ) -> tuple[pd.DataFrame, list[str], list[str]]:
     """The country table with V-Dem and SHDI beside the sums (#727).
 
@@ -576,8 +596,8 @@ def add_country_values(
     table = country_table.merge(vdem, on=keys, how="left", validate="one_to_one")
     if shdi_features:
         shdi = shdi_national_values(
-            shdi_source, countries, shdi_features,
-            sorted(table["month_id"].unique().tolist()),
+            harvest_path(shdi_source, SHDI_SOURCE), countries, shdi_features,
+            sorted(table["month_id"].unique().tolist()), attrs,
         )
         table = table.merge(shdi, on=keys, how="left", validate="one_to_one")
     if len(table) != len(country_table):
@@ -590,7 +610,7 @@ def add_country_values(
 
 def describe_country_values(
     table: pd.DataFrame, countries: pd.DataFrame, vdem_features: list[str],
-    shdi_features: list[str], attrs: dict, vdem_source: Path,
+    shdi_features: list[str], attrs: dict, vdem_source: Path | None,
 ) -> dict:
     """What the country values cannot hold, computed for index.json.
 
@@ -598,23 +618,32 @@ def describe_country_values(
         ValueError: The V-Dem harvest is unreadable while the store declares
             V-Dem.
     """
+    from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
+
     name_of = dict(zip(countries["gaul0_code"].astype(int),
                        countries["gaul0_name"], strict=True))
     served = sorted(set(table[COUNTRY_KEY].astype(int)))
     out: dict = {}
     if vdem_features:
         last = (attrs.get("last_valid_month_ids") or {}).get(
-            "last_valid_vdem_month_id", int(table["month_id"].max()))
+            "last_valid_vdem_month_id")
+        if last is None:
+            raise ValueError(
+                "the store declares V-Dem but no last_valid_vdem_month_id, so "
+                "its gaps cannot be told from its end"
+            )
         observed = table[table["month_id"] <= last]
         has_value = observed[vdem_features].notna().any(axis=1)
         months_with = has_value.groupby(observed[COUNTRY_KEY]).sum()
         n_months = observed["month_id"].nunique()
         try:
-            units = pd.read_parquet(vdem_source, columns=["country_text_id", "year"])
+            units = pd.read_parquet(
+                harvest_path(vdem_source, VDEM_SOURCE),
+                columns=["country_text_id", "year"])
         except (OSError, KeyError, ValueError) as exc:
             msg = f"cannot read V-Dem's units from {vdem_source}: {exc}"
             raise ValueError(msg) from exc
-        first_year = (int(table["month_id"].min()) - 1) // 12 + 1980
+        first_year = (int(table["month_id"].min()) - 1) // 12 + VIEWS_EPOCH_YEAR
         recent = units[units["year"] >= first_year]["country_text_id"]
         served_iso3 = set(countries.loc[
             countries["gaul0_code"].isin(served), "iso3"].dropna())
@@ -629,9 +658,11 @@ def describe_country_values(
                     "YMD) or small states without cells (LUX, SGP, GMB)."
                 ),
             },
+            # With no V-Dem month in the table, no country lacks a value it
+            # could have had.
             "countries_without_values": sorted(
                 name_of.get(c, str(c)) for c in served
-                if months_with.get(c, 0) == 0),
+                if n_months and months_with.get(c, 0) == 0),
             "countries_with_gaps": {
                 name_of.get(c, str(c)): int(n_months - months_with.get(c, 0))
                 for c in served
@@ -654,10 +685,11 @@ def describe_country_values(
             "countries_without_values": sorted(
                 name_of.get(c, str(c)) for c in served
                 if not has_shdi.get(c, False)),
-            "after_last_year": (
-                "empty after GDL's last year (2023 today): it is not carried "
-                "forward"
-            ),
+            "last_year": int(
+                table.loc[table[shdi_features].notna().any(axis=1), "month_id"]
+                .max() - 1) // 12 + VIEWS_EPOCH_YEAR
+            if table[shdi_features].notna().any().any() else None,
+            "after_last_year": "empty: SHDI is not carried forward",
         }
     return out
 
@@ -851,7 +883,7 @@ def country_constant_values(
 
 def shdi_national_values(
     path: Path, countries: pd.DataFrame, features: list[str],
-    month_ids: list[int],
+    month_ids: list[int], attrs: dict,
 ) -> pd.DataFrame:
     """GDL's national SHDI per (month_id, country_id), from the harvest.
 
@@ -862,8 +894,10 @@ def shdi_national_values(
 
     Raises:
         ValueError: The harvest is missing or unreadable, has no National
-            rows (written before #726), lacks a feature's column, or gives
-            one country and year two values.
+            rows (written before #726), lacks a feature's column, gives one
+            country and year two values, or ends in another year than the
+            store's SHDI (``last_valid_shdi_month_id``): it was harvested
+            after, or before, the grid it would sit beside.
     """
     from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
 
@@ -881,6 +915,14 @@ def shdi_national_values(
         raise ValueError(
             f"{path} has no National rows (harvested before #726); run "
             "scripts/harvest_shdi.py"
+        )
+    last = (attrs.get("last_valid_month_ids") or {}).get("last_valid_shdi_month_id")
+    harvest_last = int(national["Year"].max())
+    if last is None or (int(last) - 1) // 12 + VIEWS_EPOCH_YEAR != harvest_last:
+        raise ValueError(
+            f"the SHDI harvest at {path} ends in {harvest_last}, and the "
+            f"store's SHDI at month {last}; the harvest is not the one the "
+            "grid was built from"
         )
     national = national.assign(iso3=national["GDLCODE"].str[:3]).merge(
         countries[["gaul0_code", "iso3"]], on="iso3",
@@ -1250,7 +1292,9 @@ def build_index(
             "one_macro_region": (
                 f"filter region_{table_region}.csv on the gaul0_codes that "
                 "macro_regions.csv lists for that region; its total is then "
-                "the sum of those countries' country_month.csv rows. A "
+                "the sum of those countries' country_month.csv rows, in the "
+                "columns agg_types marks extensive. V-Dem and SHDI are not "
+                "sums and cannot be added up. A "
                 "country it lists with an empty code has no cells."
             ),
             "gaul_coded": (
@@ -1405,7 +1449,7 @@ def build_index(
                     "gaul1_code is the grid's gaul1_code, named in "
                     "gaul1_admin1.csv; gaul0_code is the unit's country. "
                     "Adding up the rows of one month_id and gaul0_code gives "
-                    f"that country's row in {COUNTRY_MONTH_FILE}, to within "
+                    f"that country's sums in {COUNTRY_MONTH_FILE}, to within "
                     f"float32 rounding (relative tolerance {NESTING_RTOL:g}); "
                     "the export checks this, and that every unit has a row "
                     "for every month, before publishing (ADR-040, Invariant "
@@ -1497,16 +1541,6 @@ def main() -> int:
              "harvester's output path)",
     )
     args = parser.parse_args()
-    # The harvesters own their output paths; imported here only, because
-    # they bring their download dependencies with them.
-    if args.shdi_source is None:
-        from datafactory_harvester.sources.shdi import ShdiConfig
-
-        args.shdi_source = ShdiConfig().output_path
-    if args.vdem_source is None:
-        from datafactory_harvester.sources.vdem import VdemConfig
-
-        args.vdem_source = VdemConfig().output_path
 
     if not args.gaul_dir.is_dir():
         print(
