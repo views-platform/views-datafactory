@@ -17,6 +17,18 @@ entry could.
 
 ---
 
+## 2026-12-11 — C-380 and C-381 from the admin-1 table's reviews
+
+- **C-380** (Tier 3) registered: a rollback past #725 leaves `admin1_month.parquet` served, stale
+  and unlisted, because the export's stale-file cleanup covers only `region_*.csv`. Found by the
+  code review of PR #742; the file now carries its store's identity in its metadata.
+- **C-381** (Tier 4) registered: the reference step now reads GAUL's L1 attribute table, which the
+  harvest does not re-download while its per-cell tables are cached. Found by the same review; the
+  error message names `harvest_gaul.py --force`.
+- Not registered: the nesting check's tolerance of one part in a million (accepted by design,
+  ADR-057 amendment of 2026-12-11). Every other finding of the code review and the guard audit was
+  fixed in the PR.
+
 ## 2026-12-07 — C-379's cause removed in code; header history moved here
 
 - **C-379** updated: story 3 of epic #720 (#723, PR #737) makes the country table's cell set a

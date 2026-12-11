@@ -192,12 +192,11 @@ def write_synthetic_gaul(admin_dir: Path) -> dict[str, Path]:
 
     Written to its own directory, never to the assembly's
     ``raw/gaul_admin``: ``assemble_grid.py`` turns every crosswalk it
-    finds there into a grid channel (``admin_numeric_fields``), so
-    dropping a ``gaul1_code`` beside the assembly's ``gaul0_code``
-    silently adds a feature and shifts the channel order that
+    finds there into a grid channel (``admin_numeric_fields``), so a file
+    dropped there adds a feature and shifts the channel order that
     ``tests/test_synthetic_pipeline.py`` asserts on. The allocator and
     the assembly are different consumers of GAUL and get separate
-    fixtures.
+    fixtures; the assembly's has its own ``gaul1_code``.
 
     Writing this pair under a ``tmp_path`` is what lets the spatial
     guards run with nothing under ``data/``.
@@ -435,6 +434,12 @@ def generate(output_dir: Path) -> dict:
         "value": list(ADMIN_PLANTS.values()),
     })
     admin_df.to_parquet(admin_dir / "gaul0_code.parquet", index=False)
+    # Each cell's admin-1 unit, under its country, as the real grid has it:
+    # the reference set's admin-1 table reads it (#725). The country code
+    # times ten, which the reference tests' GAUL tables name.
+    admin_df.assign(value=admin_df["value"] * 10).to_parquet(
+        admin_dir / "gaul1_code.parquet", index=False,
+    )
     print(f"Admin: {len(admin_df)} cells")
 
     # ── Geography and events, for the allocator ─────────────
