@@ -89,7 +89,7 @@ a rotation, and the consequence is on the record: the GDL token leaked into `log
 platform an Appwrite key expires on 2026-11-30 and gets attention precisely because a date exists.
 
 **Correction 2026-12-11 (#701): the GDL token does expire.** GDL ends a token three months after
-its last use. Our monthly run uses its cached harvest and makes no request, so the token expired
+its last use. It was rotated on 2026-12-11. Our monthly run uses its cached harvest and makes no request, so the token expired
 unseen and was found refused with HTTP 403 on 2026-12-11. Because the date moves with every use, it
 is not written in the table below; the review date there is set before the earliest possible
 expiry, and #743 proposes using the token once a month.
@@ -103,7 +103,7 @@ an intention into the slot where a fact belongs is how ADR-026:97 went wrong in 
 | Data-server HTTP basic auth | `~/.netrc` on each consumer machine; Caddy on the server | Pipeline operator | 2026-11-30 |
 | `UCDP_API_TOKEN` | `~/.profile` on the pipeline host | Pipeline operator | 2026-11-30 |
 | `ACLED_USERNAME` / `ACLED_PASSWORD` | `~/.profile` on the pipeline host | Pipeline operator | 2026-11-30 |
-| `GDL_API_TOKEN` | `~/.profile` on the pipeline host | Pipeline operator | 2027-02-24 (rotated 2026-12-11, #701) |
+| `GDL_API_TOKEN` | `~/.profile` on the pipeline host | Pipeline operator | 2027-02-24 |
 
 Owner is a **role**, not a person — the role survives whoever currently holds it. At the time of
 writing that is Simon Polichinel von der Maase, who is also the only holder.
