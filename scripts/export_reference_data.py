@@ -98,10 +98,13 @@ ADMIN1_FEATURE = "gaul1_code"
 # random values, 2026-12-11). Any real discrepancy is far larger.
 NESTING_RTOL = 1e-6
 # GAUL's own list of admin-1 units: the attribute table of the L1 shapefile
-# the monthly run's harvest downloads (harvest_gaul.py). The per-cell tables
-# name only units that win a cell, so the units that win none are counted
-# from this one.
-GAUL_L1_ATTRIBUTES = Path("shapefiles/GAUL_2024_L1/GAUL_2024_L1.dbf")
+# the monthly run's harvest unpacks under shapefiles/ (harvest_gaul.py). It
+# is found as the harvester finds its files, by name anywhere under that
+# directory, because the layout is whatever FAO's zip holds. The per-cell
+# tables name only units that win a cell, so the units that win none are
+# counted from this one.
+GAUL_SHAPEFILES = "shapefiles"
+GAUL_L1_ATTRIBUTES = "GAUL_2024_L1.dbf"
 
 
 def build_country_table(gaul_dir: Path) -> pd.DataFrame:
@@ -725,26 +728,38 @@ def check_admin1_codes_are_named(
         )
 
 
-def count_admin1_units_without_cells(gaul_dir: Path, served: set[int]) -> int:
-    """How many of GAUL's admin-1 units have no row in the admin-1 table.
+def count_admin1_units_without_cells(gaul_dir: Path, with_cells: set[int]) -> int:
+    """How many of GAUL's admin-1 units win no cell anywhere in the grid.
 
     Each cell goes to the admin-2 polygon covering most of it (ADR-039), so
     a unit too small or too narrow to cover most of any cell wins none; its
-    events are in a neighbouring unit's rows. Counted against GAUL's own
-    list of units, the L1 attribute table, because the per-cell tables name
-    only the units that win a cell.
+    events are in a neighbouring unit's rows. ``with_cells`` are the units
+    that win a cell, those ``gaul1_admin1.csv`` names. Counted against
+    GAUL's own list of units, the L1 attribute table, because the per-cell
+    tables name only the units that win a cell.
 
     Raises:
-        ValueError: The attribute table is missing, unreadable, or has no
-            ``gaul1_code`` field.
+        ValueError: The attribute table is missing, found more than once,
+            unreadable, or has no ``gaul1_code`` field.
     """
+    import struct
+
     import shapefile
 
-    path = gaul_dir / GAUL_L1_ATTRIBUTES
+    found = sorted((gaul_dir / GAUL_SHAPEFILES).glob(f"**/{GAUL_L1_ATTRIBUTES}"))
+    if len(found) != 1:
+        raise ValueError(
+            f"expected one {GAUL_L1_ATTRIBUTES} under "
+            f"{gaul_dir / GAUL_SHAPEFILES}, found {len(found)}: GAUL's list of "
+            "admin-1 units; run scripts/harvest_gaul.py first"
+        )
+    path = found[0]
     try:
         with path.open("rb") as dbf, shapefile.Reader(dbf=dbf) as reader:
             units = {int(r[0]) for r in reader.records(fields=[ADMIN1_FEATURE])}
-    except (OSError, shapefile.ShapefileException, ValueError) as exc:
+    # A truncated or damaged table raises struct.error from pyshp's header
+    # parsing, not a ShapefileException.
+    except (OSError, shapefile.ShapefileException, ValueError, struct.error) as exc:
         msg = (
             f"cannot read GAUL's admin-1 units from {path}: {exc}; run "
             "scripts/harvest_gaul.py first"
@@ -752,7 +767,7 @@ def count_admin1_units_without_cells(gaul_dir: Path, served: set[int]) -> int:
         raise ValueError(msg) from exc
     if not units:
         raise ValueError(f"{path} lists no admin-1 unit")
-    return len(units - served)
+    return len(units - with_cells)
 
 
 def cells_per_country(code_of: dict[int, int], cells: set[int]) -> dict[int, int]:
@@ -1255,7 +1270,8 @@ def main() -> int:
                 code_of[g] == NO_UNIT_CODE for g in cells_of_region["land"]
             ),
             admin1_without_cells=count_admin1_units_without_cells(
-                args.gaul_dir, set(admin1_table[ADMIN1_FEATURE].tolist()),
+                args.gaul_dir,
+                set(tables["gaul1_admin1.csv"][ADMIN1_FEATURE].astype(int)),
             ),
         )
         (staging / "index.json").write_text(json.dumps(index, indent=2) + "\n")

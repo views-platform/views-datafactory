@@ -581,10 +581,9 @@ class TestTheAdmin1MonthTable:
         assert entry["columns"] == list(table.columns)
         assert entry["region"] == index["files"]["country_month.csv"]["region"]
         assert "Parquet" in entry["format"]
-        # GAUL's unit list holds every fixture unit plus one that wins no
-        # cell; the Kuril Islands' unit has none either, as this store does
-        # not code its cell.
-        assert entry["units_without_cells"]["count"] == 2
+        # GAUL's unit list holds every unit gaul1_admin1.csv names plus one
+        # that wins no cell anywhere.
+        assert entry["units_without_cells"]["count"] == 1
         assert ADMIN1_WITHOUT_CELLS not in set(table["gaul1_code"])
         assert index["files"]["region_gaul_coded.csv"]["added_up_by"] == [
             "admin1_month.parquet", "country_month.csv"]
@@ -626,6 +625,30 @@ class TestTheAdmin1MonthTable:
         gaul = tmp_path / "gaul"
         write_gaul(gaul)
         shutil.rmtree(gaul / "shapefiles")
+        r = run(tmp_path, store, gaul=gaul)
+        assert r.returncode == 1, r.stdout
+        assert "expected one GAUL_2024_L1.dbf" in r.stderr
+
+    def test_the_gaul_unit_list_is_found_wherever_the_zip_put_it(
+        self, tmp_path: Path,
+    ) -> None:
+        # The harvester unpacks FAO's zip as it comes; the list is found by
+        # name, as the harvester finds its shapefiles.
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        gaul = tmp_path / "gaul"
+        write_gaul(gaul)
+        shapefiles = gaul / "shapefiles"
+        (shapefiles / "GAUL_2024_L1").rename(shapefiles / "other_layout")
+        r = run(tmp_path, store, gaul=gaul)
+        assert r.returncode == 0, r.stderr
+
+    def test_an_unreadable_gaul_unit_list_is_refused(self, tmp_path: Path) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        gaul = tmp_path / "gaul"
+        write_gaul(gaul)
+        (gaul / "shapefiles" / "GAUL_2024_L1" / "GAUL_2024_L1.dbf").write_bytes(b"x")
         r = run(tmp_path, store, gaul=gaul)
         assert r.returncode == 1, r.stdout
         assert "cannot read GAUL's admin-1 units" in r.stderr
