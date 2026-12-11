@@ -814,3 +814,30 @@ class TestNationalRows:
         )
         with pytest.raises(ValueError, match="no Level column"):
             build_shdi_v1(config)
+
+
+class TestShdiIsNotHeld:
+    """#740: SHDI fails ADR-052 §5 criterion 3 (its last year is ~3 years
+    before the forecast origin), so unlike V-Dem it is not held: nothing
+    is written after its last year."""
+
+    def test_no_month_after_the_last_year(self, tmp_path: Path) -> None:
+        from datafactory_viewpoint.builders.shdi_v1 import (
+            ShdiViewpointConfig,
+            build_shdi_v1,
+        )
+
+        source = tmp_path / "source.parquet"
+        crosswalk = tmp_path / "gdl_to_pgid.parquet"
+        output = tmp_path / "shdi_v1.parquet"
+        _write_source(source, years=[2020, 2021])
+        _write_crosswalk(crosswalk)
+        build_shdi_v1(ShdiViewpointConfig(
+            source_path=source, crosswalk_path=crosswalk,
+            output_path=output, ledger_path=tmp_path / "ledger.jsonl",
+            variables=SAMPLE_VARIABLES, start_year=2020, end_year=2023,
+        ))
+        table = pq.read_table(output)
+        assert max(table.column("month_id").to_pylist()) == (
+            (2021 - 1980) * 12 + 12)
+        assert "age_months" not in table.column_names

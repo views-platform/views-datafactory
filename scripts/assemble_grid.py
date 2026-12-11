@@ -154,6 +154,68 @@ def _load_source_grid(
     return grid, features, offset
 
 
+#: The longest a yearly source may be held past its last observation: one
+#: sampling interval (ADR-052 §5 criterion 3). Deliberately not imported
+#: from the V-Dem builder, because this is the check on that builder.
+MAX_HOLD_MONTHS = 12
+
+#: The V-Dem feature saying how many months each value has been held (#740).
+VDEM_AGE_FEATURE = "vdem_age_months"
+
+
+def _vdem_observed_months(
+    grid: np.ndarray, feature_names: list[str],
+) -> np.ndarray:
+    """Time indices at which V-Dem was observed rather than held.
+
+    A month is observed when some cell has age 0 in the age feature (#740),
+    so ``last_valid_vdem_month_id`` keeps meaning the last observed month
+    and the held months are disclosed by the age column, not hidden inside
+    the coverage bound (ADR-052 §1). Called before anything is written.
+
+    Raises:
+        ValueError: The grid has no age feature, so held months could not
+            be told from observed ones; or a value is held more than
+            ``MAX_HOLD_MONTHS`` months, by its age or by its distance from
+            the last observed month.
+    """
+    if VDEM_AGE_FEATURE not in feature_names:
+        raise ValueError(
+            f"the V-Dem grid has no {VDEM_AGE_FEATURE} feature, so its held "
+            f"months cannot be told from its observed ones (ADR-052 §5). "
+            f"Rebuild the V-Dem viewpoint and recompile it."
+        )
+    age_idx = feature_names.index(VDEM_AGE_FEATURE)
+    has_data = np.zeros(len(grid), dtype=bool)
+    observed = np.zeros(len(grid), dtype=bool)
+    oldest = 0.0
+    for t in range(len(grid)):
+        month = np.asarray(grid[t])
+        has_data[t] = np.nansum(month) > 0
+        age = month[:, :, age_idx]
+        finite = age[np.isfinite(age)]
+        if finite.size:
+            observed[t] = bool((finite == 0).any())
+            oldest = max(oldest, float(finite.max()))
+    if oldest > MAX_HOLD_MONTHS:
+        raise ValueError(
+            f"V-Dem holds a value {oldest:g} months past its last observed "
+            f"year; ADR-052 §5 allows at most {MAX_HOLD_MONTHS}. Fix the "
+            f"V-Dem viewpoint and rebuild it."
+        )
+    observed_at = np.where(observed)[0]
+    if len(observed_at):
+        too_late = np.where(has_data[observed_at[-1] + MAX_HOLD_MONTHS + 1:])[0]
+        if len(too_late):
+            raise ValueError(
+                f"V-Dem has values {MAX_HOLD_MONTHS + 1 + int(too_late[0])} "
+                f"months after its last observed month; ADR-052 §5 allows "
+                f"at most {MAX_HOLD_MONTHS}. Fix the V-Dem viewpoint and "
+                f"rebuild it."
+            )
+    return observed_at
+
+
 def _carried_viewpoint(grid_dir: Path, grid_digest: str) -> dict | None:
     """What the viewpoint behind a compiled grid declared, if anything.
 
@@ -422,6 +484,15 @@ def main() -> int:
             )
             if has_acled else None
         )
+        # Hashed once: the same digest serves the skip and the provenance.
+        vdem_grid_digest = (
+            compute_file_digest(config.vdem_grid_dir / "grid.npy")
+            if has_vdem else None
+        )
+        vdem_viewpoint = (
+            _carried_viewpoint(config.vdem_grid_dir, vdem_grid_digest)
+            if vdem_grid_digest is not None else None
+        )
     except ValueError as exc:
         print(f"FAIL: {exc}")
         return 1
@@ -435,6 +506,7 @@ def main() -> int:
 
     ucdp_viewpoint_digest = _declaration_digest(ucdp_viewpoint)
     acled_viewpoint_digest = _declaration_digest(acled_viewpoint)
+    vdem_viewpoint_digest = _declaration_digest(vdem_viewpoint)
     # What the registry declares about the features (their aggregation
     # types) is an input too: a re-declaration over byte-identical grids
     # must rebuild, or the assembled sidecar keeps the old declaration (#724).
@@ -473,10 +545,8 @@ def main() -> int:
             current_digests["ghsbuilts_digest"] = compute_file_digest(
                 config.ghsbuilts_grid_dir / "grid.npy"
             )
-        if has_vdem:
-            current_digests["vdem_digest"] = compute_file_digest(
-                config.vdem_grid_dir / "grid.npy"
-            )
+        if vdem_grid_digest is not None:
+            current_digests["vdem_digest"] = vdem_grid_digest
         if has_shdi:
             current_digests["shdi_digest"] = compute_file_digest(
                 config.shdi_grid_dir / "grid.npy"
@@ -489,6 +559,8 @@ def main() -> int:
             current_digests["ucdp_viewpoint_digest"] = ucdp_viewpoint_digest
         if acled_viewpoint_digest is not None:
             current_digests["acled_viewpoint_digest"] = acled_viewpoint_digest
+        if vdem_viewpoint_digest is not None:
+            current_digests["vdem_viewpoint_digest"] = vdem_viewpoint_digest
         current_digests["feature_declarations_digest"] = feature_declarations_digest
 
         static_digest = _composite_parquet_digest(config.static_dir)
@@ -598,6 +670,13 @@ def main() -> int:
             if vdem_result is None:
                 return 1
             vdem_grid, vdem_features, vdem_offset = vdem_result
+            # Checked before anything is written: a refused hold must not
+            # leave a new grid beside an old provenance record (#740).
+            try:
+                vdem_observed = _vdem_observed_months(vdem_grid, vdem_features)
+            except ValueError as exc:
+                print(f"FAIL: {exc}")
+                return 1
         else:
             vdem_grid, vdem_features, vdem_offset = None, [], 0
         n_vdem = len(vdem_features)
@@ -869,10 +948,7 @@ def main() -> int:
             compute_file_digest(config.ghsbuilts_grid_dir / "grid.npy")
             if has_ghsbuilts else None
         )
-        vdem_digest = (
-            compute_file_digest(config.vdem_grid_dir / "grid.npy")
-            if has_vdem else None
-        )
+        vdem_digest = vdem_grid_digest
         shdi_digest = (
             compute_file_digest(config.shdi_grid_dir / "grid.npy")
             if has_shdi else None
@@ -1002,18 +1078,14 @@ def main() -> int:
         last_valid_vdem_month_id: int | None = None
         first_valid_vdem_month_id: int | None = None
         if has_vdem:
-            vdem_grid_ro = np.load(
-                config.vdem_grid_dir / "grid.npy",
-                mmap_mode="r",
-            )
             vdem_ts = np.load(
                 config.vdem_grid_dir / "time_steps.npy",
             )
             first_valid_vdem_month_id = int(
                 to_views_month_id(vdem_ts[0])
             )
-            vdem_has_data = np.nansum(vdem_grid_ro, axis=(1, 2, 3)) > 0
-            vdem_valid = np.where(vdem_has_data)[0]
+            # Observed months, from the age, found before writing.
+            vdem_valid = vdem_observed
             if len(vdem_valid) > 0:
                 vdem_last = int(vdem_valid[-1])
                 vdem_last_dt = vdem_ts[vdem_last]
@@ -1029,7 +1101,6 @@ def main() -> int:
                 f"First valid V-Dem month: "
                 f"{first_valid_vdem_month_id} ({vdem_ts[0]})"
             )
-            del vdem_grid_ro
 
         # SHDI data boundary
         last_valid_shdi_month_id: int | None = None
@@ -1107,6 +1178,8 @@ def main() -> int:
                     if has_vdem else None
                 ),
                 "vdem_digest": vdem_digest,
+                "vdem_viewpoint": vdem_viewpoint,
+                "vdem_viewpoint_digest": vdem_viewpoint_digest,
                 "vdem_features": vdem_features or None,
                 "vdem_temporal_offset": (
                     vdem_offset if has_vdem else None

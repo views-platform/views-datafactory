@@ -218,9 +218,24 @@ def write_store(
             # the last year of the fixture harvest (write_harvests).
             "last_valid_month_ids": {"last_valid_vdem_month_id": 481,
                                      "last_valid_shdi_month_id": 492},
+            # How V-Dem was held past its last year (#740).
+            "vdem_viewpoint": {"hold": VDEM_HOLD},
         })
     group.attrs.update(attrs)
     zarr.consolidate_metadata(str(store))
+
+
+# What a V-Dem viewpoint declares about its hold, as the store carries it
+# (#740).
+VDEM_HOLD = {
+    "last_observed_year": 2020, "max_months": 12,
+    "strategy": "constant: the last observed year's value",
+    "age_feature": "vdem_age_months",
+    "features_held": ["vdem_v2x_polyarchy"], "features_not_held": [],
+    "backtest": {"method": "hold 2019 forward over 2020",
+                 "errors": {"vdem_v2x_polyarchy": {
+                     "n_countries": 3, "mae": 0.02, "p90_abs_error": 0.04}}},
+}
 
 
 # The national SHDI the fixtures give country 1 for 2020 (#727).

@@ -67,12 +67,13 @@ class TestF3DocumentationIndices:
             "index table was not updated."
         )
 
-    def test_sources_readme_feature_count_79(self) -> None:
+    def test_sources_readme_feature_count_80(self) -> None:
         readme = (DOCS / "sources" / "README.md").read_text()
-        assert "79" in readme.split("Total features")[1], (
+        assert "80" in readme.split("Total features")[1], (
             "docs/sources/README.md total feature count is not "
-            "79 — 6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S"
-            " + 22 V-Dem + 4 SHDI + 34 static + 3 admin."
+            "80 — 6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S"
+            " + 23 V-Dem (with its age, #740) + 4 SHDI + 34 static"
+            " + 3 admin."
         )
 
     def test_adrs_readme_lists_035(self) -> None:
@@ -106,16 +107,16 @@ class TestF4AdrDrift:
 
 
 class TestF5ConsumerGuide:
-    """Consumer data guide must reflect 79 features."""
+    """Consumer data guide must reflect 80 features."""
 
-    def test_consumer_guide_says_79(self) -> None:
+    def test_consumer_guide_says_80(self) -> None:
         guide = (DOCS / "guides" / "consumer_data_guide.md").read_text()
         inventory = guide.split("Feature inventory")[1].split("##")[0]
         assert "51" not in inventory, (
             "consumer_data_guide.md feature inventory still says 51"
         )
-        assert "79" in guide, (
-            "consumer_data_guide.md does not mention 79 features"
+        assert "80 features" in guide, (
+            "consumer_data_guide.md does not mention 80 features"
         )
 
     def test_consumer_guide_lists_vdem(self) -> None:

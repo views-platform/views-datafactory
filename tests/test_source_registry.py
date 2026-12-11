@@ -84,10 +84,10 @@ class TestPipelineSources:
         dupes = [f for f in set(all_feats) if all_feats.count(f) > 1]
         assert not dupes, f"duplicate features: {dupes}"
 
-    def test_feature_count_is_79(self) -> None:
+    def test_feature_count_is_80(self) -> None:
         """6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S
-        + 22 V-Dem + 4 SHDI + 34 static + 3 admin = 79."""
-        assert len(get_all_features()) == 79
+        + 23 V-Dem + 4 SHDI + 34 static + 3 admin = 80."""
+        assert len(get_all_features()) == 80
 
     def test_shdi_has_four_features(self) -> None:
         """SHDI contributes 4 features to the grid."""
@@ -155,9 +155,9 @@ class TestFeatureAggTypes:
                     f"{s.name}: invalid agg type {agg_type!r}"
                 )
 
-    def test_map_returns_79_entries(self) -> None:
+    def test_map_returns_80_entries(self) -> None:
         agg_map = get_feature_agg_type_map()
-        assert len(agg_map) == 79
+        assert len(agg_map) == 80
 
     def test_map_covers_all_features(self) -> None:
         agg_map = get_feature_agg_type_map()
@@ -192,7 +192,7 @@ class TestFeatureAggTypes:
     def test_the_extensive_features_are_exactly_these(self) -> None:
         # Pinned by name, not by count: a swap that keeps the totals (one
         # count declared intensive, one index declared extensive) would
-        # otherwise pass. With the 79-feature and static-37 tests, this also
+        # otherwise pass. With the 80-feature and static-37 tests, this also
         # fixes the intensive set. That the built-up area is a sum of m² is
         # tested in test_ghsbuilts_viewpoint.py, on the aggregation helper
         # (TestAggregationConservationGreen) and end to end only by

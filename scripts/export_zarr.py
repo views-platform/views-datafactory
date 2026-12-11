@@ -99,11 +99,14 @@ CONDITIONAL_ATTRS: frozenset[str] = frozenset({
     # carried a declaration — a raw export has none.
     "ucdp_viewpoint",
     "acled_viewpoint",
+    # How V-Dem was held past its last year, and the measured error of
+    # holding (ADR-052 §5, #740).
+    "vdem_viewpoint",
 })
 
 #: Sources built by a viewpoint, whose declaration the store must publish
 #: whenever their data is in it (ADR-054 §2, #676).
-VIEWPOINT_SOURCES: tuple[str, ...] = ("ucdp", "acled")
+VIEWPOINT_SOURCES: tuple[str, ...] = ("ucdp", "acled", "vdem")
 
 #: The per-source coverage dictionaries. In these a null entry would read as
 #: "no coverage", so one is refused rather than published (#476). The

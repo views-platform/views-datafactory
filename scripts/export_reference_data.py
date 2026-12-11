@@ -632,8 +632,18 @@ def describe_country_values(
                 "the store declares V-Dem but no last_valid_vdem_month_id, so "
                 "its gaps cannot be told from its end"
             )
+        hold = (attrs.get("vdem_viewpoint") or {}).get("hold")
+        if not hold:
+            raise ValueError(
+                "the store declares V-Dem but not how it was held past its "
+                "last year (vdem_viewpoint.hold), so the held months and "
+                "their error could not be disclosed (ADR-052 §5, #740)"
+            )
         observed = table[table["month_id"] <= last]
-        has_value = observed[vdem_features].notna().any(axis=1)
+        # The age is 0 on every observed row, values or not: it says nothing
+        # about whether the country has a V-Dem value.
+        indices = [f for f in vdem_features if f != hold["age_feature"]]
+        has_value = observed[indices].notna().any(axis=1)
         months_with = has_value.groupby(observed[COUNTRY_KEY]).sum()
         n_months = observed["month_id"].nunique()
         try:
@@ -673,6 +683,19 @@ def describe_country_values(
                 "the country has no V-Dem value, such as successor states "
                 "before they existed"
             ),
+            "held": {
+                **hold,
+                "meaning": (
+                    f"after month {last}, V-Dem's last observed month, each "
+                    f"country observed in {hold['last_observed_year']} keeps "
+                    f"that year's values for at most {hold['max_months']} "
+                    f"months. {hold['age_feature']} says how many months a "
+                    f"value has been held (0 when observed); keep rows where "
+                    f"it is 0 to refuse held values. backtest.errors is the "
+                    f"error a one-year hold made the last time it could be "
+                    f"checked."
+                ),
+            },
         }
     if shdi_features:
         has_shdi = table[shdi_features].notna().any(axis=1).groupby(

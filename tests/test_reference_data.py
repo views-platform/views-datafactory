@@ -853,6 +853,27 @@ class TestCountryValues:
                          "vdem_v2x_polyarchy": "intensive",
                          "shdi_shdi": "intensive"}
 
+    def test_the_index_discloses_the_vdem_hold(self, out: Path) -> None:
+        # #740: the held months and the error of holding, as the store
+        # declares them, with how to refuse them.
+        from reference_support import VDEM_HOLD
+
+        held = json.loads((out / "index.json").read_text())[
+            "country_values"]["vdem"]["held"]
+        assert held["backtest"] == VDEM_HOLD["backtest"]
+        assert held["max_months"] == 12
+        assert "vdem_age_months" in held["meaning"]
+
+    def test_a_store_that_does_not_say_how_vdem_was_held_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS | {"vdem_viewpoint": {}},
+                    country_values=True)
+        r = run(tmp_path, store)
+        assert r.returncode != 0
+        assert "vdem_viewpoint.hold" in r.stdout + r.stderr
+
     def test_a_country_whose_cells_disagree_on_vdem_is_refused(
         self, tmp_path: Path,
     ) -> None:
@@ -914,11 +935,35 @@ class TestCountryValues:
                                   "iso3": ["X01", "X02", "X03"]})
         vdem = tmp_path / "vdem.parquet"
         pd.DataFrame({"country_text_id": ["X01"], "year": [2020]}).to_parquet(vdem)
+        from reference_support import VDEM_HOLD
+
         out = generator().describe_country_values(
             table, countries, ["v"], [], {"last_valid_month_ids": {
-                "last_valid_vdem_month_id": 483}}, vdem)["vdem"]
+                "last_valid_vdem_month_id": 483},
+                "vdem_viewpoint": {"hold": VDEM_HOLD}}, vdem)["vdem"]
         assert out["countries_without_values"] == ["Gamma"]
         assert out["countries_with_gaps"] == {"Beta": 2}
+
+    def test_the_age_does_not_count_as_a_vdem_value(
+        self, tmp_path: Path,
+    ) -> None:
+        # #740: the age is 0 on every observed row, values or not. A month
+        # whose indices are all missing is still a gap.
+        from reference_support import VDEM_HOLD, generator
+
+        table = pd.DataFrame({
+            "month_id": [481, 482], "country_id": [1, 1],
+            "v": [1.0, np.nan], "vdem_age_months": [0.0, 0.0],
+        })
+        countries = pd.DataFrame({"gaul0_code": [1], "gaul0_name": ["Alpha"],
+                                  "iso3": ["X01"]})
+        vdem = tmp_path / "vdem.parquet"
+        pd.DataFrame({"country_text_id": ["X01"], "year": [2020]}).to_parquet(vdem)
+        out = generator().describe_country_values(
+            table, countries, ["v", "vdem_age_months"], [], {
+                "last_valid_month_ids": {"last_valid_vdem_month_id": 482},
+                "vdem_viewpoint": {"hold": VDEM_HOLD}}, vdem)["vdem"]
+        assert out["countries_with_gaps"] == {"Alpha": 1}
 
     def test_an_shdi_harvest_without_national_rows_is_refused(
         self, tmp_path: Path,

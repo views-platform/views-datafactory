@@ -186,3 +186,52 @@ meant is how a correction becomes a second error.
 - `scripts/generate_consumer_data.py` (the manifest)
 - `src/datafactory_viewpoint/temporal.py` (the carry-forward this ADR names)
 - GitHub: #476, #420; views-postprocessing#292; register C-352, C-130
+
+## Amendment 2026-12-11: V-Dem is held for one year; SHDI is not (#740)
+
+§4 introduced no new extrapolation because criterion 7 failed: nobody was blocked by missing
+values. That changed. A forecasting model needs each feature's value at the forecast origin, and
+views-dhurb (views-dhurb#61, #68; #736) is the named consumer for whom an empty V-Dem month is
+worse than a held one. The views-models adapter only translates (#719), so the decision is made
+here. The operator decided on 2026-12-07, by applying §5:
+
+| §5 criterion | V-Dem | SHDI |
+|---|---|---|
+| 1. Stock, not flow | an index of a state | an index of a state |
+| 2. Constant-hold only | the last observed year's value, no trend | — |
+| 3. At most one sampling interval | at most 12 months on a yearly series | **fails**: its last year is about three years before the origin |
+| 4. Back-tested error, published | measured in every build, below | — |
+| 5. Distinguishable per cell-month | `vdem_age_months` | — |
+| 6. Refusable | keep rows where `vdem_age_months` is 0 | — |
+| 7. A named consumer | views-dhurb | — |
+
+**V-Dem is held. SHDI is not**, and stays empty after its last year unless this ADR is amended
+again.
+
+**How the hold works.** The V-Dem viewpoint builder (`build_vdem_v1`) gives every country that V-Dem
+observes in its last year that year's values for the next `HOLD_MONTHS` (12) months, and writes the
+age of each value: 0 inside an observed year, 1 to 12 when held. A country whose series ended
+earlier, such as a state that no longer exists, is not held. Assembly checks the result
+independently (`_vdem_observed_months`, `MAX_HOLD_MONTHS`): it refuses an age above 12 and any V-Dem
+value more than 12 months after the last observed month.
+
+**The coverage bound keeps its meaning.** `last_valid_vdem_month_id` is the last *observed* month,
+read from the age, so the held months are disclosed by the age column and not hidden inside the
+bound (§1).
+
+**The error is measured in every build, from the harvest itself.** The builder holds the year
+before V-Dem's last year forward over the last year and measures, per feature, the mean absolute
+error and the 90th percentile of the absolute error over countries, each country weighted equally
+(`hold_backtest`). The numbers are published in the store's `vdem_viewpoint.hold` attribute and in
+`index.json` under `country_values.vdem.held`. **A feature whose error cannot be measured is not
+held** (criterion 4). In V-Dem v16 that is the four exclusion indices (`v2xpe_exl*`), which have no
+2025 value for any country.
+
+Measured on the v16 harvest on 2026-12-11, holding 2024 over 2025 across 179 countries: the mean
+absolute error per feature runs from 0.006 (`v2x_hosabort`) to 0.226 (`v2x_divparctrl`, an interval
+scale). On the liberal democracy index (`v2x_libdem`, 0 to 1) it is 0.016, and 90% of countries
+erred by at most 0.041.
+
+**What this leaves unproven.** One year's back-test is one sample of the hold's error. A year of
+abrupt change (a coup, a war) errs by more than the published percentile suggests, and the hold
+cannot know when one has happened.

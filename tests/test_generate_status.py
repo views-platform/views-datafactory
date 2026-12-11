@@ -508,7 +508,7 @@ class TestGenerateHtml:
             self._make_results(),
             datetime.now(tz=UTC),
         )
-        assert "79" in html
+        assert "80" in html
 
 
 class TestSourceCards:
@@ -651,4 +651,4 @@ class TestDeliveryContract:
         html = generate_html(
             self._dummy_results(), datetime(2026, 1, 1, tzinfo=UTC),
         )
-        assert "79 features" in html
+        assert "80 features" in html

@@ -52,6 +52,8 @@ VDEM_FEATURES: tuple[PregriddedFeatureSpec, ...] = (
     PregriddedFeatureSpec("vdem_v2x_libdem", "v2x_libdem"),
     PregriddedFeatureSpec("vdem_v2xcl_rol", "v2xcl_rol"),
     PregriddedFeatureSpec("vdem_v2x_accountability", "v2x_accountability"),
+    # Months each value has been held past V-Dem's last year (#740).
+    PregriddedFeatureSpec("vdem_age_months", "age_months"),
 )
 
 

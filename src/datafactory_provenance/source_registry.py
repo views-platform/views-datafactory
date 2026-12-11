@@ -236,6 +236,7 @@ PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
             "vdem_v2x_libdem",
             "vdem_v2xcl_rol",
             "vdem_v2x_accountability",
+            "vdem_age_months",
         ),
         feature_agg_types=(
             "intensive", "intensive", "intensive",
@@ -245,6 +246,7 @@ PIPELINE_SOURCES: tuple[SourceEntry, ...] = (
             "intensive", "intensive", "intensive",
             "intensive", "intensive", "intensive",
             "intensive", "intensive", "intensive",
+            "intensive",
             "intensive",
         ),
         slo_hours=None,

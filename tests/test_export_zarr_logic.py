@@ -544,7 +544,7 @@ class TestPublishedAttributesAreDeclared:
         with pytest.raises(ValueError, match="ucdp_viewpoint"):
             self._export().check_published_attrs(attrs)
 
-    @pytest.mark.parametrize("source", ["ucdp", "acled"])
+    @pytest.mark.parametrize("source", ["ucdp", "acled", "vdem"])
     def test_a_viewpoint_source_without_a_declaration_is_refused(
         self, source: str,
     ) -> None:
@@ -565,6 +565,17 @@ class TestPublishedAttributesAreDeclared:
         attrs = self._export()._attrs_from_provenance(prov)
         assert attrs["ucdp_viewpoint"] == {"seed": 1}
         assert "acled_viewpoint" not in attrs
+
+    def test_the_vdem_hold_is_published(self) -> None:
+        # #740: how V-Dem was held past its last year, and the error of
+        # holding, reach the store's attributes unchanged.
+        hold = {"max_months": 12, "backtest": {"errors": {}}}
+        prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
+                            "vdem_digest": "def",
+                            "vdem_viewpoint": {"hold": hold}}}
+        attrs = self._export()._attrs_from_provenance(prov)
+        assert attrs["vdem_viewpoint"] == {"hold": hold}
+        self._export().check_published_attrs(self._required() | attrs)
 
     def test_the_profile_name_is_not_published(self) -> None:
         prov = {"sources": {"ucdp_digest": "abc",
