@@ -28,7 +28,7 @@ _SAMPLE_ID_ROWS = [
     "NORr102,Subnat,Norway,Bergen,2020",
     "NORr101,Subnat,Norway,Oslo,2021",
     "NORr102,Subnat,Norway,Bergen,2021",
-    "NOR,National,Norway,Total,2020",
+    "NORt,National,Norway,Total,2020",
 ]
 
 _SAMPLE_VALUES: dict[str, list[str]] = {
@@ -222,8 +222,8 @@ class TestFetchShdiGreen:
         assert result["dataset"] == "shdi"
         assert result["outcome"] == "success"
         assert "content_digest" in result
-        assert result["n_rows"] == 4
-        assert result["n_regions"] == 2
+        assert result["n_rows"] == 5  # 4 Subnat + 1 National (#726)
+        assert result["n_regions"] == 3  # NORr101, NORr102 and national NORt
         assert result["n_pgids_mapped"] == 3
         assert config.output_path.exists()
         assert config.crosswalk_path.exists()
@@ -236,9 +236,9 @@ class TestFetchShdiGreen:
         ]
         assert entries[-1]["outcome"] == "success"
         assert entries[-1]["n_variables"] == 4
-        assert entries[-1]["n_regions"] == 2
+        assert entries[-1]["n_regions"] == 3
 
-    def test_national_rows_filtered(self, tmp_path: Path) -> None:
+    def test_national_rows_kept(self, tmp_path: Path) -> None:
         from datafactory_harvester.sources.shdi import (
             ShdiConfig,
             fetch_shdi,
@@ -265,10 +265,11 @@ class TestFetchShdiGreen:
         ):
             result = fetch_shdi(config)
 
+        # #726: GDL's national rows are kept beside the subnational ones.
         table = pq.read_table(config.output_path)
         levels = set(table.column("Level").to_pylist())
-        assert levels == {"Subnat"}
-        assert result["n_rows"] == 4
+        assert levels == {"Subnat", "National"}
+        assert result["n_rows"] == 5
 
     def test_cache_hit_skips_download(
         self, tmp_path: Path,
@@ -708,7 +709,7 @@ class TestFetchShdiRed:
         for var in config.variables:
             csv = (
                 f"GDLCODE,Level,Country,Region,Year,{var}\n"
-                f"NOR,National,Norway,Total,2020,{nat_values[var]}\n"
+                f"NORt,National,Norway,Total,2020,{nat_values[var]}\n"
             )
             responses.append(_mock_response(csv.encode()))
         responses.append(_mock_response(b"fake-shapefile-zip"))
@@ -723,7 +724,7 @@ class TestFetchShdiRed:
                 f"{_SHDI_MODULE}.request_with_retry",
                 side_effect=lambda *a, **kw: next(it),
             ),
-            pytest.raises(ValueError, match="subnational"),
+            pytest.raises(ValueError, match=r"no rows of level.*Subnat"),
         ):
             fetch_shdi(config)
 
@@ -834,3 +835,104 @@ class TestShdiRegistryGreen:
         from datafactory_harvester.sources import list_sources
 
         assert "shdi" in list_sources()
+
+
+# ===================================================================
+# National rows and the cache (#726)
+# ===================================================================
+
+
+def _fetch(config, side_effect):
+    from datafactory_harvester.sources.shdi import fetch_shdi
+
+    with (
+        patch(f"{_SHDI_MODULE}.get_gdl_token", return_value="test-token"),
+        patch(f"{_SHDI_MODULE}.request_with_retry", side_effect=side_effect),
+        patch(f"{_SHDI_MODULE}._build_crosswalk",
+              side_effect=_mock_build_crosswalk),
+    ):
+        return fetch_shdi(config)
+
+
+class TestNationalRowsAndTheCache:
+
+    def test_a_cache_without_national_rows_is_downloaded_again(
+        self, tmp_path: Path,
+    ) -> None:
+        # A harvest written before #726 holds Subnat rows only. Its raw CSV,
+        # and so its digest, is unchanged, so only the file can show it is
+        # stale; the run must download again, or national rows never arrive.
+        import pyarrow.compute as pc
+
+        from datafactory_harvester.sources.shdi import ShdiConfig
+
+        config = ShdiConfig(data_dir=tmp_path / "raw",
+                            ledger_path=tmp_path / "ledger.jsonl")
+        _fetch(config, _side_effect_for_download())
+        table = pq.read_table(config.output_path)
+        pq.write_table(
+            table.filter(pc.equal(table.column("Level"), "Subnat")),
+            config.output_path)
+
+        calls = 0
+        fetch = _side_effect_for_download()
+
+        def counting(*a, **kw):
+            nonlocal calls
+            calls += 1
+            return fetch(*a, **kw)
+
+        result = _fetch(config, counting)
+        assert calls == 4  # the four indicator CSVs; the shapefile is cached
+        # Recorded as a change: the file did change, though GDL's CSV did not.
+        assert result["outcome"] == "success"
+        levels = set(pq.read_table(config.output_path).column("Level").to_pylist())
+        assert levels == {"Subnat", "National"}
+
+    def test_a_cache_with_both_levels_is_used(self, tmp_path: Path) -> None:
+        from datafactory_harvester.sources.shdi import ShdiConfig
+
+        config = ShdiConfig(data_dir=tmp_path / "raw",
+                            ledger_path=tmp_path / "ledger.jsonl")
+        _fetch(config, _side_effect_for_download())
+
+        def no_download(*a, **kw):
+            raise AssertionError("should not download again")
+
+        assert _fetch(config, no_download)["outcome"] == "cached"
+
+    @pytest.mark.parametrize("dropped", ["National", "Subnat"])
+    def test_a_table_missing_a_level_is_refused(
+        self, tmp_path: Path, dropped: str,
+    ) -> None:
+        from datafactory_harvester.sources.shdi import ShdiConfig
+
+        def csv_without(variable: str) -> bytes:
+            lines = _make_indicator_csv(variable).splitlines()
+            kept = [lines[0]] + [ln for ln in lines[1:]
+                                 if f",{dropped}," not in ln]
+            return ("\n".join(kept) + "\n").encode()
+
+        responses = iter([_mock_response(csv_without(v)) for v in
+                          ("shdi", "healthindex", "edindex", "incindex")])
+        config = ShdiConfig(data_dir=tmp_path / "raw",
+                            ledger_path=tmp_path / "ledger.jsonl")
+        with pytest.raises(ValueError, match=f"no rows of level.*{dropped}"):
+            _fetch(config, lambda *a, **kw: next(responses))
+
+    def test_a_code_at_two_levels_is_refused_before_it_is_cached(
+        self, tmp_path: Path,
+    ) -> None:
+        from datafactory_harvester.sources.shdi import ShdiConfig
+
+        def csv_with_doubled_code(variable: str) -> bytes:
+            text = _make_indicator_csv(variable)
+            return text.replace("NORt,National", "NORr101,National").encode()
+
+        responses = iter([_mock_response(csv_with_doubled_code(v)) for v in
+                          ("shdi", "healthindex", "edindex", "incindex")])
+        config = ShdiConfig(data_dir=tmp_path / "raw",
+                            ledger_path=tmp_path / "ledger.jsonl")
+        with pytest.raises(ValueError, match="more than one level"):
+            _fetch(config, lambda *a, **kw: next(responses))
+        assert not config.output_path.exists()
