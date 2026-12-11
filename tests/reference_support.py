@@ -144,6 +144,7 @@ def write_store(
     definitions: Path = DEFINITIONS,
     codes: dict[int, int] | None = None,
     disputed_cells: int = 4,
+    country_values: bool = False,
 ) -> None:
     """A small zarr store with the arrays the generator reads.
 
@@ -197,8 +198,55 @@ def write_store(
                                           "gaul1_code"],
                         "feature_agg_types": ["extensive", "static", "static",
                                               "static"]})
+    if country_values:
+        # #727: one V-Dem feature, broadcast per country as the grid does
+        # (the country's code / 100, missing where there is no country),
+        # and one SHDI feature, declared as sources.
+        vdem = np.where(code == NO_UNIT, np.nan, code / 100).astype(np.float32)
+        for name, values in (("vdem_v2x_polyarchy", vdem),
+                             ("shdi_shdi", np.full_like(vdem, 0.5))):
+            array = group.array(name, values.reshape(1, 360, 720), fill_value=np.nan)
+            array.attrs["_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
+        group.attrs.update({
+            "feature_order": [*group.attrs["feature_order"],
+                              "vdem_v2x_polyarchy", "shdi_shdi"],
+            "feature_agg_types": [*group.attrs["feature_agg_types"],
+                                  "intensive", "intensive"],
+            "source_features": {"vdem_features": ["vdem_v2x_polyarchy"],
+                                "shdi_features": ["shdi_shdi"]},
+            "last_valid_month_ids": {"last_valid_vdem_month_id": 481},
+        })
     group.attrs.update(attrs)
     zarr.consolidate_metadata(str(store))
+
+
+# The national SHDI the fixtures give country 1 for 2020 (#727).
+NATIONAL_SHDI = 0.731
+
+
+def write_harvests(tmp: Path, national: bool = True) -> tuple[Path, Path]:
+    """Tiny SHDI and V-Dem harvests beside the fixture store (#727).
+
+    SHDI: a national row for country 1 (ISO3 "X01", as write_gaul names it)
+    in 2020, and a subnational row; country 2 has none. ``national=False``
+    gives a harvest from before #726. V-Dem: countries 1 and 2; The Gambia,
+    which has no cells, in 2020; and the German Democratic Republic, which
+    has none either but ends in 1990, before the fixture store's months.
+    """
+    shdi = tmp / "harvest" / "shdi.parquet"
+    vdem = tmp / "harvest" / "vdem.parquet"
+    shdi.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({
+        "GDLCODE": ["X01t", "X01r101"],
+        "Level": ["National" if national else "Subnat", "Subnat"],
+        "Year": [2020, 2020],
+        "shdi": [NATIONAL_SHDI, 0.6],
+    }).to_parquet(shdi, index=False)
+    pd.DataFrame({
+        "country_text_id": ["X01", "X02", "GMB", "DDR"],
+        "year": [2020, 2020, 2020, 1990],
+    }).to_parquet(vdem, index=False)
+    return shdi, vdem
 
 
 def run(tmp: Path, store: Path, definitions: Path = DEFINITIONS,
@@ -207,10 +255,14 @@ def run(tmp: Path, store: Path, definitions: Path = DEFINITIONS,
     if gaul is None:
         gaul = tmp / "gaul"
         write_gaul(gaul)
+    shdi, vdem = tmp / "harvest" / "shdi.parquet", tmp / "harvest" / "vdem.parquet"
+    if not shdi.exists():
+        write_harvests(tmp)
     return subprocess.run(
         [sys.executable, "-c", _WITHOUT_THE_READER, str(SCRIPT),
          "--store", str(store), "--gaul-dir", str(gaul),
          "--definitions-dir", str(definitions),
+         "--shdi-source", str(shdi), "--vdem-source", str(vdem),
          "--output-dir", str(out or tmp / "out")],
         capture_output=True, text=True, cwd=ROOT, timeout=120,
     )

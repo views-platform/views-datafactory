@@ -10,6 +10,7 @@ import json
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 from reference_support import (
@@ -774,9 +775,9 @@ class TestTheAdmin1MonthTable:
         real = mod.sum_unit_tables
 
         def off_by_one(*a: object, **k: object) -> object:
-            country, admin1 = real(*a, **k)
-            admin1.loc[0, "ged_sb_count"] += 1
-            return country, admin1
+            tables = real(*a, **k)
+            tables.admin1.loc[0, "ged_sb_count"] += 1
+            return tables
 
         monkeypatch.setattr(mod, "sum_unit_tables", off_by_one)
         monkeypatch.setenv("VIEWS_PIPELINE_LOCK_HELD", "1")
@@ -799,6 +800,102 @@ class TestTheAdmin1MonthTable:
         write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
         r = run(tmp_path, store, definitions=definitions)
         _assert_refused(r, tmp_path / "out", "they must name the same region")
+
+
+class TestCountryValues:
+    """#727: V-Dem and SHDI beside the sums in the country table. V-Dem is
+    the value a country's cells share on the grid (the fixtures broadcast
+    code / 100); SHDI is GDL's national row, joined through ISO3."""
+
+    ATTRS = {"contract_version": "9.9.9", "build_commit": "abc"}
+
+    @pytest.fixture
+    def out(self, tmp_path: Path) -> Path:
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, country_values=True)
+        r = run(tmp_path, store)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        return tmp_path / "out"
+
+    def test_vdem_is_the_value_every_cell_of_the_country_holds(
+        self, out: Path,
+    ) -> None:
+        table = pd.read_csv(out / "country_month.csv")
+        got = table.set_index("country_id")["vdem_v2x_polyarchy"]
+        for code, value in got.items():
+            assert value == pytest.approx(code / 100, rel=1e-6), code
+
+    def test_shdi_is_gdls_national_value(self, out: Path) -> None:
+        from reference_support import NATIONAL_SHDI
+
+        table = pd.read_csv(out / "country_month.csv").set_index("country_id")
+        assert table.loc[1, "shdi_shdi"] == pytest.approx(NATIONAL_SHDI)
+        # Country 2 has no national row: empty, not the grid's value.
+        assert pd.isna(table.loc[2, "shdi_shdi"])
+
+    def test_the_sums_are_unchanged(self, out: Path) -> None:
+        # The new columns sit beside the sums and do not disturb them.
+        table = pd.read_csv(out / "country_month.csv")
+        assert list(table.columns[:3]) == ["month_id", "country_id", "ged_sb_count"]
+        admin1 = pd.read_parquet(out / "admin1_month.parquet")
+        assert "vdem_v2x_polyarchy" not in admin1.columns
+
+    def test_the_index_discloses_what_cannot_be_held(self, out: Path) -> None:
+        index = json.loads((out / "index.json").read_text())
+        values = index["country_values"]
+        # The Gambia has no cells; East Germany has none either, but ends
+        # before the store's first month, so it is not a loss.
+        assert values["vdem"]["units_without_cells"]["units"] == ["GMB"]
+        assert "Beta" in values["shdi"]["countries_without_values"]
+        assert "Alpha" not in values["shdi"]["countries_without_values"]
+        types = index["files"]["country_month.csv"]["agg_types"]
+        assert types == {"ged_sb_count": "extensive",
+                         "vdem_v2x_polyarchy": "intensive",
+                         "shdi_shdi": "intensive"}
+
+    def test_a_country_whose_cells_disagree_on_vdem_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, country_values=True)
+        group = zarr.open_group(str(store), mode="r+")
+        vdem = group["vdem_v2x_polyarchy"][:]
+        codes = group["gaul0_code"][:]
+        first = tuple(np.argwhere(codes == 1)[0])
+        vdem[first] = 0.99
+        group["vdem_v2x_polyarchy"][:] = vdem
+        zarr.consolidate_metadata(str(store))
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "differ between a country's cells")
+
+    def test_a_country_with_vdem_in_only_some_cells_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, country_values=True)
+        group = zarr.open_group(str(store), mode="r+")
+        vdem = group["vdem_v2x_polyarchy"][:]
+        codes = group["gaul0_code"][:]
+        vdem[tuple(np.argwhere(codes == 1)[0])] = np.nan
+        group["vdem_v2x_polyarchy"][:] = vdem
+        zarr.consolidate_metadata(str(store))
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "differ between a country's cells")
+
+    def test_an_shdi_harvest_without_national_rows_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        from reference_support import write_harvests
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, country_values=True)
+        write_harvests(tmp_path, national=False)
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "has no National rows")
 
 
 class TestTheNestingCheck:

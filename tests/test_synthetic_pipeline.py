@@ -586,7 +586,7 @@ class TestZarrExport:
         mod = generator()
         monkeypatch.setattr(mod, "MONTHS_PER_READ", 5)
         gaul_coded = self._coded_cells(pipeline)
-        country, admin1 = mod.sum_unit_tables(self._store(pipeline), gaul_coded)
+        country, admin1, _ = mod.sum_unit_tables(self._store(pipeline), gaul_coded)
         pd.testing.assert_frame_equal(
             country.set_index(["month_id", "country_id"]),
             self._served_country_month(reference), check_dtype=False)
