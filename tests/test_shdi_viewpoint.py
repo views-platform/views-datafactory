@@ -64,8 +64,13 @@ def _write_source(
                 rows_vals[v].append(round(val, 4))
                 val += 0.01
 
+    # GDL's whole-country codes end in "t" and are its National rows.
     columns: dict[str, pa.Array] = {
         "GDLCODE": pa.array(rows_gdl, type=pa.string()),
+        "Level": pa.array(
+            ["National" if c.endswith("t") else "Subnat" for c in rows_gdl],
+            type=pa.string(),
+        ),
         "Year": pa.array(rows_year, type=pa.int64()),
     }
     for v in variables:
@@ -663,3 +668,102 @@ class TestShdiViewpointRegistryGreen:
         from datafactory_viewpoint.builders import list_builders
 
         assert "shdi_v1" in list_builders()
+
+
+# ===================================================================
+# National rows (#726)
+# ===================================================================
+
+
+class TestNationalRows:
+    """GDL's national rows fill only the cells the crosswalk gives a
+    whole-country code, and change no other cell."""
+
+    @staticmethod
+    def _crosswalk_with_iceland(path: Path) -> None:
+        table = pa.table({
+            "gid": pa.array([100, 101, 200, 201, 202, 300, 301], type=pa.int32()),
+            "gdl_code": pa.array(
+                ["NORr101", "NORr101", "SWEr201", "SWEr201", "SWEr202",
+                 "ISLt", "ISLt"], type=pa.string()),
+        })
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(table, path)
+
+    def _build(self, tmp_path: Path, regions: list[str], name: str):
+        from datafactory_viewpoint.builders.shdi_v1 import (
+            ShdiViewpointConfig,
+            build_shdi_v1,
+        )
+
+        source = tmp_path / name / "shdi.parquet"
+        crosswalk = tmp_path / "xwalk.parquet"
+        self._crosswalk_with_iceland(crosswalk)
+        _write_source(source, regions=regions)
+        config = ShdiViewpointConfig(
+            source_path=source,
+            crosswalk_path=crosswalk,
+            output_path=tmp_path / name / "out.parquet",
+            ledger_path=tmp_path / name / "ledger.jsonl",
+            variables=SAMPLE_VARIABLES,
+        )
+        build_shdi_v1(config)
+        return pq.read_table(config.output_path).to_pandas(), config
+
+    def test_a_country_gdl_does_not_divide_gets_its_national_value(
+        self, tmp_path: Path,
+    ) -> None:
+        out, _ = self._build(tmp_path, ["NORr101", "ISLt"], "with")
+        assert set(out.loc[out["pgid"].isin([300, 301]), "pgid"]) == {300, 301}
+
+    def test_no_subnational_cell_changes(self, tmp_path: Path) -> None:
+        # The same subnational rows, with and without national rows for
+        # Iceland and for Norway (which GDL divides): every cell that had a
+        # value keeps it exactly.
+        without, _ = self._build(tmp_path, ["NORr101", "SWEr201"], "without")
+        with_national, _ = self._build(
+            tmp_path, ["NORr101", "SWEr201", "ISLt", "NORt"], "with")
+        keys = ["pgid", "month_id"]
+        merged = without.merge(with_national, on=keys, suffixes=("", "_new"))
+        assert len(merged) == len(without)
+        for var in SAMPLE_VARIABLES:
+            assert (merged[var] == merged[f"{var}_new"]).all(), var
+        # Norway's national row reaches no cell: Norway is divided.
+        assert set(with_national["pgid"]) - set(without["pgid"]) == {300, 301}
+
+    def test_a_national_code_without_cells_is_counted_not_warned(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import json
+        import logging
+
+        with caplog.at_level(logging.WARNING):
+            _, config = self._build(tmp_path, ["NORr101", "NORt"], "nat")
+        assert "not in GDL crosswalk" not in caplog.text
+        entry = json.loads(config.ledger_path.read_text().splitlines()[-1])
+        assert entry["national_codes_unused"] == 1
+        assert entry["unmapped_regions"] == 0
+
+    def test_a_code_at_two_levels_is_refused(self, tmp_path: Path) -> None:
+        from datafactory_viewpoint.builders.shdi_v1 import (
+            ShdiViewpointConfig,
+            build_shdi_v1,
+        )
+
+        source = tmp_path / "shdi.parquet"
+        crosswalk = tmp_path / "xwalk.parquet"
+        self._crosswalk_with_iceland(crosswalk)
+        _write_source(source, regions=["ISLt"])
+        table = pq.read_table(source)
+        doubled = pa.concat_tables([table, table.set_column(
+            table.column_names.index("Level"), "Level",
+            pa.array(["Subnat"] * table.num_rows, type=pa.string()))])
+        pq.write_table(doubled, source)
+        config = ShdiViewpointConfig(
+            source_path=source, crosswalk_path=crosswalk,
+            output_path=tmp_path / "out.parquet",
+            ledger_path=tmp_path / "ledger.jsonl",
+            variables=SAMPLE_VARIABLES,
+        )
+        with pytest.raises(ValueError, match="more than one level"):
+            build_shdi_v1(config)

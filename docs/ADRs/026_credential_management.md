@@ -97,7 +97,7 @@ an intention into the slot where a fact belongs is how ADR-026:97 went wrong in 
 | Data-server HTTP basic auth | `~/.netrc` on each consumer machine; Caddy on the server | Pipeline operator | 2026-11-30 |
 | `UCDP_API_TOKEN` | `~/.profile` on the pipeline host | Pipeline operator | 2026-11-30 |
 | `ACLED_USERNAME` / `ACLED_PASSWORD` | `~/.profile` on the pipeline host | Pipeline operator | 2026-11-30 |
-| `GDL_API_TOKEN` | `~/.profile` on the pipeline host | Pipeline operator | 2026-11-30 |
+| `GDL_API_TOKEN` | `~/.profile` on the pipeline host | Pipeline operator | 2027-02-24 (rotated 2026-12-11, #701; the token expires 2027-03-10, three months after its last use) |
 
 Owner is a **role**, not a person — the role survives whoever currently holds it. At the time of
 writing that is Simon Polichinel von der Maase, who is also the only holder.

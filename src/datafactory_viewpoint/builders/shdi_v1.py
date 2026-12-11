@@ -166,6 +166,17 @@ def build_shdi_v1(
     create 12 monthly rows (step function), write Parquet with
     (pgid, month_id, shdi, healthindex, edindex, incindex).
 
+    National rows (``Level == "National"``, #726) take the same path:
+    the crosswalk maps cells to a national code only where GDL does not
+    divide the country, so a national row fills those cells and no
+    other. A national code with no cells in the crosswalk is a country
+    GDL divides; it is expected and counted, not warned about.
+
+    Raises:
+        ValueError: A GDL code appears at two levels, so its cells would
+            take one level's value silently; a missing variable; or no
+            output rows.
+
     Returns:
         ViewpointResult with row counts and output digest.
     """
@@ -190,6 +201,7 @@ def build_shdi_v1(
 
     gdl_col = source_table.column("GDLCODE").to_pylist()
     year_col = source_table.column("Year").to_pylist()
+    level_col = source_table.column("Level").to_pylist()
     var_arrays = {
         var: source_table.column(var).to_numpy(
             zero_copy_only=False
@@ -210,8 +222,22 @@ def build_shdi_v1(
         logger.error(msg)
         raise ValueError(msg)
 
+    levels_of: dict[str, set[str]] = {}
+    for code, level in zip(gdl_col, level_col, strict=True):
+        levels_of.setdefault(str(code), set()).add(str(level))
+    at_two_levels = sorted(c for c, lv in levels_of.items() if len(lv) > 1)
+    if at_two_levels:
+        msg = (
+            f"{len(at_two_levels)} GDL code(s) appear at more than one "
+            f"level (first: {at_two_levels[:5]}); their cells would take "
+            "one level's value silently"
+        )
+        logger.error(msg)
+        raise ValueError(msg)
+
     # Phase 1: group source rows by region, building epoch dicts
     unmapped_regions: set[str] = set()
+    national_unused: set[str] = set()
     n_filtered = 0
 
     region_epochs: dict[
@@ -227,7 +253,10 @@ def build_shdi_v1(
             continue
 
         if gdl_to_pgids.get(gdl_code) is None:
-            unmapped_regions.add(gdl_code)
+            if level_col[i] == "National":
+                national_unused.add(gdl_code)
+            else:
+                unmapped_regions.add(gdl_code)
             continue
 
         if gdl_code not in region_epochs:
@@ -354,6 +383,7 @@ def build_shdi_v1(
         "n_output_rows": n_output,
         "n_variables": len(config.variables),
         "unmapped_regions": len(unmapped_regions),
+        "national_codes_unused": len(national_unused),
         "n_filtered_years": n_filtered,
         "year_range": [config.start_year, config.end_year],
         "output_path": str(config.output_path),

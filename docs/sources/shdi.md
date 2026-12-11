@@ -54,11 +54,19 @@ GDL terms of use (https://globaldatalab.org/termsofuse/) permit free download an
 
 VIEWS is a publicly funded academic project at PRIO and Uppsala University. Our use of SHDI as an input covariate in conflict forecasting models is noncommercial — we do not redistribute GDL data, and our forecasts are freely available. However, because VIEWS also serves as an operational early warning system used by international organizations and governments, we sent a proactive permission request to GDL (Professor Jeroen Smits) on 2026-05-29 to confirm our use is within terms. Response pending as of 2026-05-29.
 
-**API token:** Free account registered at globaldatalab.org → "My GDL" → "API Access". Token stored as `GDL_API_TOKEN` environment variable per ADR-026. The token is shown once at creation and cannot be retrieved later — keep a record. GDL limits each token to 1000 requests (our harvester uses 5 requests per run — one per indicator plus shapefile — so this is not a constraint). Note: GDL built the API for their R package (`gdldata`) and describes it as intended "for both classroom settings and research alike." We discovered it works as a plain REST endpoint by reading the R package source code.
+**API token:** Free account registered at globaldatalab.org → "My GDL" → "API Access". Token stored as `GDL_API_TOKEN` environment variable per ADR-026. The token is shown once at creation and cannot be retrieved later — keep a record. GDL limits each token to 1000 requests (our harvester uses 5 requests per run — one per indicator plus shapefile — so this is not a constraint). **A token expires three months after its last use.** The monthly run normally uses its cached harvest and makes no request, so the token expires unseen and the failure shows at the next real download; this happened on 2026-12-11 (#701; a monthly keep-alive is proposed on #743). Note: GDL built the API for their R package (`gdldata`) and describes it as intended "for both classroom settings and research alike." We discovered it works as a plain REST endpoint by reading the R package source code.
+
+## Which rows are kept
+
+GDL's table has two levels of row: subnational regions (`Subnat`) and whole countries (`National`, codes ending in `t`). Since #726 the harvest keeps both, and refuses a table missing either.
+
+A national row reaches the grid only through the crosswalk. The crosswalk maps a cell to a national code only where GDL's shapefile does not divide the country, so a national value fills those cells and replaces no subnational value. A harvest written before #726 holds subnational rows only; the harvester sees that in the cached file and downloads again.
+
+Measured on GDL's live table on 2026-12-11: 56,738 subnational and 5,793 national rows; 188 national codes, years 1990–2023. Of the 19 whole-country codes in the crosswalk, 14 have a national row. They give 268 cells SHDI for the first time: 12 undivided countries (among them Oman, Iceland, Sri Lanka, the UAE, Israel and Qatar) and one cell each in Kiribati and Samoa. Greenland, Jersey, North Korea, French Polynesia and Svalbard have no national row and stay without SHDI. Rebuilt from the same table with and without national rows, none of the 23.1 million cell-months that already had a value changed.
 
 ## Coverage and missing data
 
-SHDI coverage is incomplete. The data factory preserves NaN — no interpolation or imputation is applied (ADR-042).
+SHDI coverage is incomplete. The data factory preserves NaN — no interpolation or imputation is applied (ADR-042). The counts below predate #726, which fills 268 more cells from national rows (see above).
 
 | Category | Cells | % of land | Missingness mechanism |
 |----------|-------|-----------|----------------------|
