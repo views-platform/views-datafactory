@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-CONTRACT_VERSION: str = "1.0.0"
+CONTRACT_VERSION: str = "1.1.0"
 
 
 class OutputFormat(StrEnum):

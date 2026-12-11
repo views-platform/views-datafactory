@@ -43,3 +43,7 @@ Residential population estimates on a global grid, produced by dasymetric disagg
 - **Census dependency.** Accuracy depends on underlying census quality, which varies by country. Sub-Saharan Africa and conflict-affected regions often have the weakest census coverage — precisely where VIEWS needs the most accuracy.
 - **No sub-annual variation.** Population is treated as constant within each 5-year epoch. Seasonal migration, displacement, and conflict-driven population movements are not captured.
 - **2025 and 2030 are projections.** The last two epochs are UN WPP-based projections, not census-derived estimates.
+
+## Units (#728)
+
+`ghspop_pop_count`: **persons**, the sum of the GHS-POP pixel counts in the cell.

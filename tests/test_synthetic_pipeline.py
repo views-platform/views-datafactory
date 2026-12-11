@@ -757,6 +757,11 @@ class TestZarrExport:
         # other grid. It is left out, never published against this one.
         bare = self._bare_assembled(pipeline, tmp_path / "bare")
         (bare / "feature_agg_types.json").write_text(json.dumps(["extensive"]))
+        # Assembly writes the units with the types (#728); only the types
+        # are stale here.
+        (bare / "feature_units.json").write_bytes(
+            (pipeline["assembled"] / "feature_units.json").read_bytes(),
+        )
         result = self._run_export(bare)
         assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
         written = json.loads(

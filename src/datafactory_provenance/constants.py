@@ -21,4 +21,10 @@ VIEWPOINT_DECLARATION_KEY: bytes = b"views_datafactory.viewpoint"
 #: package keeps its own copy (``datafactory_query.output_format``), which
 #: it may not import from here; a test keeps the two equal until that
 #: package is deleted.
-CONTRACT_VERSION: str = "1.0.0"
+#:
+#: 1.1.0 (#728): adds ``feature_units``, each feature's unit. Re-means one
+#: field: ``feature_agg_types`` declares ``ghsbuilts_built_area``
+#: extensive, no longer intensive (ADR-048, amendment of 2026-12-07), so
+#: the installed reader's ``country_month`` output sums it instead of
+#: refusing it.
+CONTRACT_VERSION: str = "1.1.0"

@@ -91,6 +91,8 @@ CONDITIONAL_ATTRS: frozenset[str] = frozenset({
     "last_valid_month_ids",
     "source_features",
     "feature_agg_types",
+    # Each feature's unit (ADR-054 §2, #728), from the assembly sidecar.
+    "feature_units",
     "last_valid_month_id",
     "last_valid_date",
     # What shaped the numbers (ADR-054 §2): each viewpoint's declared
@@ -227,7 +229,44 @@ def attrs_known_before_the_grid(
                 f"{len(agg_list)} entries, grid has {n_features} "
                 f"features — not embedding (stale sidecar)"
             )
+    units_path = input_dir / "feature_units.json"
+    if units_path.exists():
+        attrs["feature_units"] = _feature_units(
+            json.loads(units_path.read_text()), n_features,
+        )
+    elif agg_path.exists():
+        # An assembly output writes both sidecars (#728). One with the
+        # aggregation types and no units was assembled before units existed;
+        # publishing it would label the store 1.1.0 without the field.
+        msg = (
+            f"{input_dir} has feature_agg_types.json but no "
+            f"feature_units.json: assembled before #728. Re-run assembly."
+        )
+        raise ValueError(msg)
     return attrs
+
+
+def _feature_units(units: object, n_features: int) -> list[str]:
+    """The assembly's unit sidecar, refused unless it names every feature.
+
+    Unlike a stale aggregation-type sidecar, which is left out with a
+    warning, a unit list that does not match the grid is an error: assembly
+    writes it beside ``feature_names.json`` in the same run, so a mismatch
+    means the inputs are not one build's (#728). A missing or empty unit is
+    refused, never published as null (ADR-054 §2).
+    """
+    if not isinstance(units, list) or len(units) != n_features:
+        n = len(units) if isinstance(units, list) else type(units).__name__
+        msg = (
+            f"feature_units.json has {n} entries, the grid has "
+            f"{n_features} features: not one build's sidecar"
+        )
+        raise ValueError(msg)
+    bad = [i for i, u in enumerate(units) if not isinstance(u, str) or not u.strip()]
+    if bad:
+        msg = f"feature_units.json has no unit for feature positions {bad}"
+        raise ValueError(msg)
+    return units
 
 
 def coords_known_before_the_grid(input_dir: Path) -> dict:

@@ -508,11 +508,18 @@ def main() -> int:
     acled_viewpoint_digest = _declaration_digest(acled_viewpoint)
     vdem_viewpoint_digest = _declaration_digest(vdem_viewpoint)
     # What the registry declares about the features (their aggregation
-    # types) is an input too: a re-declaration over byte-identical grids
-    # must rebuild, or the assembled sidecar keeps the old declaration (#724).
-    from datafactory_provenance.source_registry import get_feature_agg_type_map
+    # types and units) is an input too: a re-declaration over byte-identical
+    # grids must rebuild, or the assembled sidecars keep the old declaration
+    # (#724, #728).
+    from datafactory_provenance.source_registry import (
+        get_feature_agg_type_map,
+        get_feature_unit_map,
+    )
 
-    feature_declarations_digest = _declaration_digest(get_feature_agg_type_map())
+    feature_declarations_digest = _declaration_digest({
+        "agg_types": get_feature_agg_type_map(),
+        "units": get_feature_unit_map(),
+    })
 
     # Content-addressed skip (ADR-041): compare input digests against
     # previous run, verify output integrity, record outcome in ledger.
@@ -782,6 +789,8 @@ def main() -> int:
         )
         agg_type_map = get_feature_agg_type_map()
         feature_agg_types = [agg_type_map[f] for f in all_features]
+        unit_map = get_feature_unit_map()
+        feature_units = [unit_map[f] for f in all_features]
 
         print(
             f"Assembling [T={n_t}, H={n_h}, "
@@ -929,6 +938,9 @@ def main() -> int:
         )
         (config.output_dir / "feature_agg_types.json").write_text(
             json.dumps(feature_agg_types)
+        )
+        (config.output_dir / "feature_units.json").write_text(
+            json.dumps(feature_units)
         )
 
         # Provenance
@@ -1204,6 +1216,7 @@ def main() -> int:
             "n_features": len(all_features),
             "feature_names": all_features,
             "feature_agg_types": feature_agg_types,
+            "feature_units": feature_units,
             "output_digest": output_digest,
         }
         if last_valid_month_id is not None:
