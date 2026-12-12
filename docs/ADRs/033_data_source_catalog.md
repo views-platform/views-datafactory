@@ -380,3 +380,25 @@ A future CI check could verify that every source in `PIPELINE_SOURCES` with `fea
 - ACLED: https://acleddata.com/
 - PRIO-GRID: https://grid.prio.org/
 - FAO GAUL: https://data.apps.fao.org/
+
+---
+
+## Amendment 2026-12-12: every card records how its source is delivered
+
+Recorded by #750, prompted by #748.
+
+**Why.** A check on a source, such as which month of UCDP data is complete, rests on facts about how the source is delivered: how its releases are named, when they arrive, what the provider has promised, and how our harvest finds them. Those facts were nowhere. Without them a check cannot be judged sound or unsound before it is written, and a check built on an unstated belief fails silently when the belief stops holding.
+
+**What changes.** Every card gains a section, `## Delivery facts`, placed before `## Units`. It is a table with one fact per row and three columns:
+
+| Column | Content |
+|---|---|
+| Fact | One statement about delivery, such as how a release is named or when it arrives. |
+| Kind | **agreement** (the provider promised it), **observed** (seen in the data, our code or our configuration), or **assumption** (believed, not yet shown). |
+| Evidence | What was checked, on what, and the date; or, for an agreement, where it is written down. |
+
+The section states facts. It does not say which checks to build; that is decided in the issue or ADR that builds the check, using these facts. A card whose facts are not yet gathered lists the questions its section should answer.
+
+**How this fits the card's rule that dynamic state lives in the ledger.** Delivery facts are stable properties of the source, like its licence: they change when the provider changes how it publishes, not when we harvest. The date on each row says when the fact was last confirmed, not when the source was last harvested.
+
+**Maintenance.** A row changes when the provider changes how it delivers, when a check finds a fact no longer holds, or when an assumption is confirmed or refuted. A refuted assumption is kept, its kind changed to **refuted**, with the date, so the record shows what we used to believe.

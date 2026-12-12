@@ -64,6 +64,14 @@ The 4 exclusion indices (v2xpe_exlsocgr, v2xpe_exlgeo, v2xpe_exlpol, v2xpe_exlge
 - **ISO3 crosswalk gaps.** Some V-Dem countries may not map to GAUL ISO3 codes (e.g., historical states, disputed territories). These are logged as warnings.
 - **Version coupling.** Tied to V-Dem v16. When v17 is released, the harvester URL and potentially variable names may need updating.
 
+## Delivery facts (#750)
+
+Not yet recorded. ADR-033 (amendment of 2026-12-12) asks for one row per fact, with its kind (agreement, observed or assumption) and its evidence with a date. Questions this section should answer:
+
+- How are releases named, and does a name say which period is complete?
+- When does the provider publish, and has it promised a date?
+- How does our harvest learn that a new release exists?
+
 ## Units (#728)
 
 Published in the store's `feature_units` attribute; declared in `PIPELINE_SOURCES`.

@@ -46,6 +46,14 @@ Built-up surface area estimates (m² per grid cell) on a global grid, derived fr
 - **2025 and 2030 are modelled.** The last two epochs are projections based on historical trends, not direct satellite observation.
 - **Reference validation.** Global built-up totals validated against raw pixel sums from GHS_BUILT_S R2023A GeoTIFFs (consistent with JRC BUTOT values in GHSL Data Package 2023, Table 13). Grid epoch totals match to within 1–2%, confirming sum aggregation of absolute m² pixel values is correct.
 
+## Delivery facts (#750)
+
+Not yet recorded. ADR-033 (amendment of 2026-12-12) asks for one row per fact, with its kind (agreement, observed or assumption) and its evidence with a date. Questions this section should answer:
+
+- How are releases named, and does a name say which period is complete?
+- When does the provider publish, and has it promised a date?
+- How does our harvest learn that a new release exists?
+
 ## Units (#728)
 
 `ghsbuilts_built_area`: **m2 of built-up surface**, the built-up square metres of the cell's pixels, summed (ADR-034; ADR-048, amendment of 2026-12-07).
