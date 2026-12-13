@@ -14,13 +14,32 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from datafactory_provenance.digests_and_ledgers import compute_file_digest
+from datafactory_provenance.digests_and_ledgers import (
+    compute_content_digest,
+    compute_file_digest,
+)
 
 __all__ = [
     "SkipVerdict",
     "check_assembly_skip",
     "check_export_skip",
+    "ucdp_bound_digest",
 ]
+
+
+def ucdp_bound_digest(month_id: int) -> str:
+    """The digest assembly records for UCDP's last complete month.
+
+    Assembly reads the month from the update names (ADR-052, amendment of
+    2026-12-13) and records this digest as a skip input, so an output
+    assembled under another bound, or under the old search for the last
+    non-zero month, is rebuilt. The export recomputes it from the
+    ``last_valid_month_id`` beside it and refuses provenance where the two
+    disagree. One function, so the two cannot drift apart.
+    """
+    return compute_content_digest(
+        f"last_complete_month_from_update_names:{month_id}".encode(),
+    )
 
 
 @dataclass(frozen=True)

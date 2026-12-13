@@ -330,19 +330,21 @@ class TestExportSkipSeesStaleMetadata:
     def test_an_assembly_without_a_ucdp_declaration_is_not_published(
         self, tmp_path: Path,
     ) -> None:
-        # #671. Compiled without a declaration, assembled, then exported:
-        # the export stops before reading the grid and leaves no store.
+        # #671. Compiled without a declaration: assembly stops before any
+        # work, because UCDP's last complete month is read from the update
+        # names the declaration records (ADR-052, amendment of 2026-12-13).
+        # Nothing is assembled, so nothing can be exported. The export's own
+        # refusal of an assembly without the declaration is tested on
+        # ``_attrs_from_provenance`` in test_export_zarr_logic.py.
         root = tmp_path
         generate(root)
         # The generator puts UCDP's compiled grid at compiled/ itself.
         (root / "compiled" / "provenance.json").unlink()
         (root / "assembled").mkdir()
-        assert _run_assembly(root).returncode == 0
-
-        r = _run_export(root)
+        r = _run_assembly(root)
         assert r.returncode == 1, f"{r.stdout}\n{r.stderr}"
-        assert "ABORT:" in r.stdout and "ucdp_viewpoint" in r.stdout
-        assert not (root / "assembled" / "grid.zarr").exists()
+        assert "FAIL:" in r.stdout and "no contributing update" in r.stdout
+        assert not (root / "assembled" / "grid.npy").exists()
 
     def test_an_unchanged_store_is_still_skipped(self, tmp_path: Path) -> None:
         # The new check must not defeat the skip it is part of.

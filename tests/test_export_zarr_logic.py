@@ -19,6 +19,8 @@ import pytest
 import xarray as xr
 import zarr
 
+from datafactory_provenance import ucdp_bound_digest as _bound
+
 
 class TestCoordinateComputation:
     """Lat/lon cell center calculations."""
@@ -607,7 +609,9 @@ class TestPublishedAttributesAreDeclared:
 
     def test_a_source_that_was_not_assembled_needs_no_declaration(self) -> None:
         prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
-                            "acled_digest": None, "acled_viewpoint": None}}
+                            "ucdp_bound_digest": _bound(487),
+                            "acled_digest": None, "acled_viewpoint": None},
+                "last_valid_month_id": 487}
         attrs = self._export()._attrs_from_provenance(prov)
         assert attrs["ucdp_viewpoint"] == {"seed": 1}
         assert "acled_viewpoint" not in attrs
@@ -617,17 +621,56 @@ class TestPublishedAttributesAreDeclared:
         # holding, reach the store's attributes unchanged.
         hold = {"max_months": 12, "backtest": {"errors": {}}}
         prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
+                            "ucdp_bound_digest": _bound(487),
                             "vdem_digest": "def",
-                            "vdem_viewpoint": {"hold": hold}}}
+                            "vdem_viewpoint": {"hold": hold}},
+                "last_valid_month_id": 487}
         attrs = self._export()._attrs_from_provenance(prov)
         assert attrs["vdem_viewpoint"] == {"hold": hold}
         self._export().check_published_attrs(self._required() | attrs)
 
     def test_the_profile_name_is_not_published(self) -> None:
         prov = {"sources": {"ucdp_digest": "abc",
-                            "ucdp_viewpoint": {"profile": "p", "seed": 1}}}
+                            "ucdp_viewpoint": {"profile": "p", "seed": 1},
+                            "ucdp_bound_digest": _bound(487)},
+                "last_valid_month_id": 487}
         attrs = self._export()._attrs_from_provenance(prov)
         assert attrs["ucdp_viewpoint"] == {"seed": 1}
+
+    def test_ucdps_last_complete_month_is_published_as_assembly_declared(
+        self,
+    ) -> None:
+        # ADR-052, amendment of 2026-12-13 (#748): the export publishes the
+        # bound assembly read from the update names; it does not search.
+        prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
+                            "ucdp_bound_digest": _bound(562)},
+                "last_valid_month_id": 562}
+        attrs = self._export()._attrs_from_provenance(prov)
+        assert attrs["last_valid_month_id"] == 562
+        assert attrs["last_valid_date"] == "2026-10"
+
+    def test_an_assembly_from_before_the_declared_bound_is_refused(self) -> None:
+        # An older assembly wrote last_valid_month_id from its search for the
+        # last non-zero month, which counts a month of stray events (#748).
+        # Without ucdp_bound_digest the value cannot be told apart from that.
+        prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1}},
+                "last_valid_month_id": 563}
+        with pytest.raises(ValueError, match="update names"):
+            self._export()._attrs_from_provenance(prov)
+        prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
+                            "ucdp_bound_digest": _bound(487)}}
+        with pytest.raises(ValueError, match="update names"):
+            self._export()._attrs_from_provenance(prov)
+
+    @pytest.mark.parametrize("bound", [488, True, "487", 487.0])
+    def test_a_bound_its_digest_does_not_vouch_for_is_refused(self, bound) -> None:
+        # The digest is recorded for 487; any other value beside it was not
+        # read from the update names by the assembly that wrote the digest.
+        prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
+                            "ucdp_bound_digest": _bound(487)},
+                "last_valid_month_id": bound}
+        with pytest.raises(ValueError, match="update names"):
+            self._export()._attrs_from_provenance(prov)
 
     def test_a_required_attribute_may_be_null(self) -> None:
         # build_tag is null on any checkout that is not exactly a tag.

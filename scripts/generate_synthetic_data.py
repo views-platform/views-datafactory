@@ -345,7 +345,9 @@ UCDP_VIEWPOINT = {
     "distribution_strategy": "activity_weighted",
     "spatial_distribution_strategy": "proportional",
     "filter_stale_versions": True,
-    "ucdp_versions": {"annual": ["26.1"], "dot9": ["26.9.2"]},
+    # Named so the last complete month is July 2020, the last planted
+    # month: annual 20.1 completes December 2019, .9 20.9.7 July 2020.
+    "ucdp_versions": {"annual": ["20.1"], "dot9": ["20.9.7"]},
 }
 ACLED_VIEWPOINT = {
     "profile": "synthetic",
