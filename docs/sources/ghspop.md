@@ -44,6 +44,14 @@ Residential population estimates on a global grid, produced by dasymetric disagg
 - **No sub-annual variation.** Population is treated as constant within each 5-year epoch. Seasonal migration, displacement, and conflict-driven population movements are not captured.
 - **2025 and 2030 are projections.** The last two epochs are UN WPP-based projections, not census-derived estimates.
 
+## Delivery facts (#750)
+
+Not yet recorded. ADR-033 (amendment of 2026-12-12) asks for one row per fact, with its kind (agreement, observed or assumption) and its evidence with a date. Questions this section should answer:
+
+- How are releases named, and does a name say which period is complete?
+- When does the provider publish, and has it promised a date?
+- How does our harvest learn that a new release exists?
+
 ## Units (#728)
 
 `ghspop_pop_count`: **persons**, the sum of the GHS-POP pixel counts in the cell.

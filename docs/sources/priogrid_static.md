@@ -43,6 +43,13 @@ Because the data is already at native PRIO-GRID resolution, it bypasses consolid
 - **Land cells only.** Only 64,818 of the 259,200 global cells contain data. Ocean cells have no static features.
 - **Variable vintage variation.** Different variables may come from different base years. The codebook documents this per variable.
 
+## Delivery facts (#750)
+
+Not yet recorded. ADR-033 (amendment of 2026-12-12) asks for one row per fact, with its kind (agreement, observed or assumption) and its evidence with a date. Questions this section should answer:
+
+- Is the pinned version still downloadable from the address the harvest uses?
+- Would a change upstream be detected, or only a failed download?
+
 ## Units (#728)
 
 Published in the store's `feature_units` attribute; declared in `PIPELINE_SOURCES`. PRIO-GRID's public variable list (`https://grid.prio.org/api/variables`, read 2026-12-11) states a unit for each feature. Where its statement is ambiguous or contradicted by the values, the published unit differs, as stated below. Ranges are from the local harvest (checked 2026-12-11).

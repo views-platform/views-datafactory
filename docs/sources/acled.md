@@ -76,6 +76,14 @@ the comparison cannot be repeated: see `reports/investigation_acled_cursor/findi
 - **Taxonomy differences.** ACLED's event taxonomy does not map 1:1 to UCDP's. The 8 features in the compiled grid are ACLED-native categories, not harmonised with UCDP.
 - **Historical revisions.** ACLED may revise historical events in weekly updates. The consolidation layer handles this via append-only storage with version tracking.
 
+## Delivery facts (#750)
+
+Not yet recorded. ADR-033 (amendment of 2026-12-12) asks for one row per fact, with its kind (agreement, observed or assumption) and its evidence with a date. Questions this section should answer:
+
+- How soon after an event does ACLED publish it, and how long does ACLED keep revising it?
+- Has ACLED promised a publication schedule (the card says weekly)?
+- Which month can be treated as complete on the day our run starts?
+
 ## Units (#728)
 
 Published in the store's `feature_units` attribute; declared in `PIPELINE_SOURCES`.

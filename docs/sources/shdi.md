@@ -86,6 +86,14 @@ The primary missingness (never-covered cells) is MNAR: cells are missing because
 - **10.1% of land cells never covered.** See coverage table above.
 - **Version coupling.** Tied to current SHDI data version and GDL shapefiles. Updates may require updating column names.
 
+## Delivery facts (#750)
+
+Not yet recorded. ADR-033 (amendment of 2026-12-12) asks for one row per fact, with its kind (agreement, observed or assumption) and its evidence with a date. Questions this section should answer:
+
+- How are releases named, and does a name say which period is complete?
+- When does the provider publish, and has it promised a date?
+- How does our harvest learn that a new release exists?
+
 ## Units (#728)
 
 All four features: **index, 0-1**, the SHDI and its three dimension indices as GDL publishes them. On the local v10.2 viewpoint every value lies in [0, 1] (checked 2026-12-11).

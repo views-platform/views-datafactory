@@ -46,6 +46,13 @@ This enables country-month and sub-national aggregation of grid-level forecasts 
 - **76 uncovered land cells.** Small islands whose GAUL polygon coverage does not intersect any 0.5° grid cell. These cells have gaul0_code = -1 and are excluded from the `land_gaul` region.
 - **Static snapshot.** We pin to the GAUL 2024 release. Administrative boundary changes after 2024 are not reflected.
 
+## Delivery facts (#750)
+
+Not yet recorded. ADR-033 (amendment of 2026-12-12) asks for one row per fact, with its kind (agreement, observed or assumption) and its evidence with a date. Questions this section should answer:
+
+- Is the pinned 2024 release still downloadable from the address the harvest uses?
+- Would a new GAUL release, or a change to the 2024 files, be detected?
+
 ## Units (#728)
 
 All three are **codes, not quantities**: `code: GAUL 2024 country code, not a quantity (-1 = none)` and the admin-1 and admin-2 equivalents. -1 is assembly's fill for a cell no GAUL unit wins. The admin-1 and admin-2 codes also have synthetic negative codes for the Azores (ADR-043). A unit starting with `code:` tells a reader not to add or average the values.
