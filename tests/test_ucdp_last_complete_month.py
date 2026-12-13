@@ -68,6 +68,9 @@ class TestTheNamingRule:
         {"candidate": ["26.0.13"]},
         {"candidate": ["26.0.0"]},
         {"candidate": ["v26.0.1"]},
+        {"annual": ["25.1\n"]},         # $ alone would accept this
+        {"dot9": ["26.9.2\n"]},
+        {"candidate": [" 26.0.1"]},
     ])
     def test_a_name_the_rule_cannot_read_stops_the_run(self, versions) -> None:
         with pytest.raises(ValueError):

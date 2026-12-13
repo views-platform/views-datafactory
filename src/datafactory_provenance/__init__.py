@@ -38,6 +38,7 @@ from datafactory_provenance.skip import (
     SkipVerdict,
     check_assembly_skip,
     check_export_skip,
+    ucdp_bound_digest,
 )
 from datafactory_provenance.source_registry import (
     PIPELINE_SOURCES,
@@ -78,6 +79,7 @@ __all__ = [
     "last_digest_for_version",
     "read_last_entries",
     "report_ledger",
+    "ucdp_bound_digest",
     "validate_preflight",
     "verify_source_digest",
 ]

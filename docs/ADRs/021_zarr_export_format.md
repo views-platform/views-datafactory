@@ -165,6 +165,10 @@ practice for gridded spatiotemporal datasets (cf. ERA5, CMIP6).
 
 The store gains a fifth coordinate, `month_id`: the VIEWS month id of each time step, an int32 along `time`, written by the export from the same function as the `last_valid_month_id` attribute (#677, epoch #673). It is a coordinate, not a feature: the data variables and `n_features` are unchanged. The Dataset structure under Decision is otherwise as stated. Readers select on it without applying the 1980 epoch, which the store also publishes as `month_id_epoch`.
 
+## Amendment — 2026-12-13: `last_valid_month_id` comes from assembly
+
+The export no longer computes `last_valid_month_id` from the grid. Assembly reads UCDP's last complete month from the update names (ADR-052, amendment of 2026-12-13, #748) and records it in its provenance; the export publishes that value and its `last_valid_date`, and refuses a store with UCDP features and no such value. The month id is on the same scale as the `month_id` coordinate (`to_views_month_id`), and the export refuses a value that is not on the store's time axis. The 2026-12-01 amendment's "from the same function as the `last_valid_month_id` attribute" now means the same scale, not the same computation.
+
 ## References
 
 - ADR-012: Four-layer data architecture (compilation output format)

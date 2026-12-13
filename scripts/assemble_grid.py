@@ -270,9 +270,9 @@ def _carried_viewpoint(grid_dir: Path, grid_digest: str) -> dict | None:
 #: pattern is tied to the kind, so a name in the wrong place stops the run
 #: rather than being read under another kind's rule.
 _UCDP_UPDATE_NAME = {
-    "annual": re.compile(r"^(\d{2})\.1$"),
-    "candidate": re.compile(r"^(\d{2})\.0\.(\d{1,2})$"),
-    "dot9": re.compile(r"^(\d{2})\.9\.(\d{1,2})$"),
+    "annual": re.compile(r"(\d{2})\.1"),
+    "candidate": re.compile(r"(\d{2})\.0\.(\d{1,2})"),
+    "dot9": re.compile(r"(\d{2})\.9\.(\d{1,2})"),
 }
 
 
@@ -303,7 +303,7 @@ def ucdp_last_complete_month_id(ucdp_versions: dict[str, list[str]]) -> int:
                 f"function before building with it."
             )
         for name in names:
-            match = pattern.match(name)
+            match = pattern.fullmatch(name)
             if match is None:
                 raise ValueError(
                     f"UCDP {kind} update {name!r} does not follow the naming "
@@ -579,10 +579,9 @@ def main() -> int:
         )
 
     ucdp_viewpoint_digest = _declaration_digest(ucdp_viewpoint)
-    ucdp_bound_digest = compute_content_digest(
-        f"last_complete_month_from_update_names:{ucdp_last_complete_month}"
-        .encode(),
-    )
+    from datafactory_provenance import ucdp_bound_digest as _bound_digest
+
+    ucdp_bound_digest = _bound_digest(ucdp_last_complete_month)
     acled_viewpoint_digest = _declaration_digest(acled_viewpoint)
     vdem_viewpoint_digest = _declaration_digest(vdem_viewpoint)
     # What the registry declares about the features (their aggregation
@@ -937,19 +936,18 @@ def main() -> int:
                 shape=(n_t, n_h, n_w, n_total),
             )
 
-            # Copy UCDP channels
-            assembled[:, :, :, :n_ucdp] = ucdp_grid
+            # Copy UCDP channels through UCDP's last complete month only.
+            # After it the grid holds only events that end later than the
+            # update that delivered them; they come back with the next .9
+            # update (ADR-052, amendment of 2026-12-13). Those months stay
+            # zero, as the new file starts, like every source's months
+            # outside its coverage (ADR-047).
+            keep = ucdp_bound_idx + 1
+            assembled[:keep, :, :, :n_ucdp] = ucdp_grid[:keep]
+            n_dropped = int(np.count_nonzero(ucdp_grid[keep:]))
             del ucdp_grid  # free memory
-            # After UCDP's last complete month the grid holds only events
-            # that end later than the update that delivered them; they come
-            # back with the next .9 update (ADR-052, amendment of
-            # 2026-12-13). Zero, as every source's months outside its
-            # coverage are (ADR-047).
-            after = assembled[ucdp_bound_idx + 1:, :, :, :n_ucdp]
-            n_zeroed = int(np.count_nonzero(after))
-            after[...] = 0
             print(
-                f"Zeroed {n_zeroed} UCDP values after the last complete "
+                f"Left out {n_dropped} UCDP values after the last complete "
                 f"month"
             )
 
