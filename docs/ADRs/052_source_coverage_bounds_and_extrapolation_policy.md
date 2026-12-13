@@ -235,3 +235,71 @@ erred by at most 0.041.
 **What this leaves unproven.** One year's back-test is one sample of the hold's error. A year of
 abrupt change (a coup, a war) errs by more than the published percentile suggests, and the hold
 cannot know when one has happened.
+
+## Amendment 2026-12-13: UCDP's bound is declared from the update names, not inferred (#748)
+
+**Decision.** `last_valid_month_id` is UCDP's **last complete month**: the newest month that a UCDP
+update used in the build says it completes. It is no longer the last month holding any UCDP value.
+This is the fix §3 deferred, for UCDP. It changes the value §2 left untouched; the name stays.
+
+**Why.** The store exported on 2026-12-02 published 563 (November 2026). November held 3 cells and
+240 deaths of `ged_sb_best`, against October's 543 cells and 11,076 (checked against the served store,
+#748). They were October events that end in November: the viewpoint places a precisely dated event
+in its end month. views-postprocessing cuts its history at this field, so the CRAF'd delivery took
+near-empty November as recorded deaths and its forecast started a month late (views-crafdapi#383).
+§3 predicted exactly this ("a partially-reported month reads as complete").
+
+**The rule.** Each UCDP update names the month it completes:
+
+| Update | Completes |
+|---|---|
+| candidate `YY.0.M` | month M of 20YY |
+| .9 `YY.9.M` | month M of 20YY |
+| annual `YY.1` | December of 20(YY-1) |
+
+The bound is the newest month named by any update that contributed events to the build. For the
+2026-12-02 store, whose updates were annual `26.1`, candidate `26.0.1` to `26.0.9` and .9 `26.9.10`,
+that is October 2026, month 562. The evidence is in `docs/sources/ucdp.md` (Delivery facts): on all
+162 local candidate and .9 updates, no event starts after the named month and the newest start month
+is the named month. The rule does not use the calendar or the date UCDP publishes, so it holds when
+UCDP is late.
+
+**How.** One rule, computed in one place, by the step that already computes the bound today.
+
+1. The UCDP viewpoint already records which updates contributed (`ucdp_versions` in its
+   declaration, #676), and assembly already carries that declaration (`_carried_viewpoint`).
+   Nothing changes in the viewpoint.
+2. Assembly works out the bound from that list with the rule above, in place of its search for the
+   last non-zero month. It sets every UCDP value after the bound to zero, and writes the bound to
+   its `provenance.json` as `last_valid_month_id`, as today.
+3. The export publishes the bound assembly wrote, in place of its own search for the last non-zero
+   month. Two searches become one rule.
+4. An update name that does not parse, or a build with no UCDP update recorded, stops the run.
+   The rule must never guess.
+
+**Months after the bound hold zero**, as every source's months outside its coverage do (ADR-047).
+Whether the store should write missing values instead is a separate question for all sources
+(#754), not part of this amendment.
+
+**Nothing is lost.** The events zeroed after the bound come back with the next .9 update. On all 92
+local pairs of consecutive .9 updates, 830 of the 867 such events reappear by event id in the next
+one (checked 2026-12-13). The viewpoint keeps only the newest .9 update, so the next build places
+them.
+
+**What consumers see.** views-postprocessing needs no change. It already drops months after this
+field, so its deliveries stop at the last complete month once a store with this rule is served.
+views-models chooses its months from the calendar, not from this field, so this does not change
+what it loads. That is its own question, to be raised with views-models.
+
+**Contract.** The field's name and type are unchanged; its meaning narrows from "last month with
+any UCDP value" to "last month UCDP delivered in full". This is recorded in the change note of
+`contract_version` 1.1.0, which is not yet released.
+
+**Not changed.** The bounds of the other sources (§1), and this ADR's position on extrapolation
+(§4, §5).
+
+**What this leaves unproven.** The naming rule is checked on updates up to candidate `26.0.3` and
+.9 `26.9.2`, the newest in the local copy. If UCDP changes how it names updates, the run stops
+(point 4 above) rather than publishing a wrong bound. The rule also takes the newest update *that
+contributed events*. If UCDP published an update whose events were all superseded, the bound would
+be one month too early: an understatement, never an overstatement.
