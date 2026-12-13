@@ -196,8 +196,9 @@ def attrs_known_before_the_grid(
 
     Not included, because they are not known before the grid is read or
     describe the run rather than the data: ``source_digest`` (compared by
-    the digest skip itself), ``export_timestamp``, the build identity, and
-    the last month holding UCDP data.
+    the digest skip itself), ``export_timestamp`` and the build identity.
+    UCDP's last complete month is included: assembly declares it from the
+    update names (ADR-052, amendment of 2026-12-13), so it is known here.
 
     Raises:
         ValueError: Assembly provenance is refused by
@@ -307,8 +308,7 @@ def coords_known_before_the_grid(input_dir: Path) -> dict:
 
 
 #: Published attributes the staleness check does not compare by value:
-#: they describe the run that wrote the store, or come from scanning the
-#: grid, whose digest the skip has already found unchanged.
+#: they describe the run that wrote the store.
 NOT_COMPARED_BY_VALUE: frozenset[str] = frozenset({
     "source_digest",
     "export_timestamp",
@@ -319,8 +319,6 @@ NOT_COMPARED_BY_VALUE: frozenset[str] = frozenset({
     "build_identity_source",
     "build_identity_resolved_at",
     "build_identity_detail",
-    "last_valid_month_id",
-    "last_valid_date",
 })
 
 
@@ -474,6 +472,25 @@ def _attrs_from_provenance(prov: dict) -> dict:
         )
 
     attrs: dict = {}
+    # UCDP's last complete month, declared by assembly from the update
+    # names (ADR-052, amendment of 2026-12-13, #748). Published as written;
+    # the export does not search the grid for it. Assembly records
+    # ``ucdp_bound_digest`` beside it only since then: without it the value
+    # is the old search's, which counts a month holding only stray events.
+    if sources.get("ucdp_digest"):
+        bound = prov.get("last_valid_month_id")
+        if not sources.get("ucdp_bound_digest") or not isinstance(bound, int):
+            raise ValueError(
+                "assembly provenance has UCDP data but no last complete "
+                "month declared from the update names, so its "
+                "last_valid_month_id (if any) is the old search's. "
+                "Reassemble with this release (ADR-052, amendment of "
+                "2026-12-13)."
+            )
+        from datafactory_priogrid import from_views_month_id
+
+        attrs["last_valid_month_id"] = bound
+        attrs["last_valid_date"] = str(from_views_month_id(bound))
     if first_valid:
         attrs["first_valid_month_ids"] = first_valid
     if last_valid:
@@ -717,29 +734,23 @@ def main() -> int:
             datetime.now(tz=UTC).isoformat()
         )
 
-        # Data boundary: last month with real UCDP observations.
-        # The grid is pre-allocated through --end-year (ADR-003) but
-        # only months through this boundary have observed data; later
-        # months are zero-filled padding.
-        ucdp_indices = [
-            i for i, name in enumerate(feature_names)
-            if name.startswith("ged_")
-        ]
-        if ucdp_indices:
-            ucdp_slice = grid[:, :, :, ucdp_indices]
-            has_data = ucdp_slice.sum(axis=(1, 2, 3)) > 0
-            valid_steps = np.where(has_data)[0]
-            if len(valid_steps) > 0:
-                last_idx = int(valid_steps[-1])
-                last_dt = time_steps[last_idx]
-                # Read off the month_id coordinate: same scale by construction.
-                last_mid = int(coords["month_id"][1][last_idx])
-                attrs["last_valid_month_id"] = last_mid
-                attrs["last_valid_date"] = str(last_dt)
+        # UCDP's last complete month comes from assembly provenance, with
+        # the other attributes above (ADR-052, amendment of 2026-12-13). It
+        # must name a month on this store's time axis, or a consumer cutting
+        # history at it would cut at a month the store does not have.
+        bound = attrs.get("last_valid_month_id")
+        if bound is not None:
+            if bound not in coords["month_id"][1]:
                 print(
-                    f"Last valid UCDP month: {last_mid} "
-                    f"({last_dt})"
+                    f"ABORT: assembly declares UCDP's last complete month "
+                    f"{bound}, which is not on the store's time axis "
+                    f"({time_steps[0]} to {time_steps[-1]})."
                 )
+                return 1
+            print(
+                f"UCDP last complete month: {bound} "
+                f"({attrs['last_valid_date']}), from assembly provenance"
+            )
 
         # The declared set is the interface; a key outside it does not
         # get published by accident. Printed and returned like this
