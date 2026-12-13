@@ -10,14 +10,21 @@ These are *reference data* in Helland's sense: created and managed by one
 service and published for others to use. This repository is their custodian,
 so it publishes versions rather than shipping a reader (ADR-054, #655).
 
-Format is CSV deliberately, not parquet. These tables are small and their job
-is to be readable by anything — a shell script, R, Stata, a spreadsheet — not
-to be efficient. The largest, the country-month table, is about 7 MB.
+Every file is CSV deliberately, except one. These tables are small and their
+job is to be readable by anything — a shell script, R, Stata, a spreadsheet —
+not to be efficient. The country-month table is about 7 MB. The exception is
+the admin-1-month table: as CSV it would be about 85 MB, so it is Parquet
+(zstd), about 11 MB, which pandas, R's arrow and DuckDB read directly (#725).
 
-It also writes the country-month table (#679): the store's extensive features
-summed per country and month over the cells of ``land_gaul`` (ADR-055), with
-the same function the installed reader uses, so a consumer reading the file
-gets the numbers a ``land`` or ``land_gaul`` request returns today.
+It also writes those two unit tables: the store's extensive features summed
+per month and per country (#679) or per GAUL admin-1 unit (#725), over the
+cells of the region each table declares in ``region_definitions/regions.toml``
+— today ``gaul_coded``, every cell GAUL gives a country (ADR-057). Which cells
+each served region and table holds is read from that file, never written
+here. Both tables add up the same cells, and the admin-1 totals are checked to
+sum to the country totals before anything is published (ADR-040, Invariant
+2). The sums are the producer's own (``sum_by_unit``), not the installed
+reader's, which ADR-054 §5 deletes (#722).
 
 It reads the region definitions from ``region_definitions/``, not from the
 Python package, so nothing served depends on anything a consumer installs
@@ -39,16 +46,27 @@ import os
 import shutil
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
 
 import pandas as pd
 
+if TYPE_CHECKING:
+    import numpy as np
+
+# NO_UNIT_CODE, -1: the code the grid gives a cell with no administrative
+# unit (ocean, or land GAUL does not cover; ADR-025; written by assemble_grid's
+# admin_fill_value). A consumer meeting it in the data needs to find it in the
+# key rather than guess, so it is exported, not filtered. The unit sums use the
+# same constant (#722).
+from datafactory_compilation.unit_aggregation import NO_UNIT_CODE
 from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
 
 # Where the harvested GAUL per-cell attribute tables live. Each is one row
 # per PRIO-GRID cell: (gid, value). Written by scripts/harvest_gaul.py.
 DEFAULT_GAUL_DIR = Path("data/raw/gaul_admin")
 
-# The tracked inputs: four cell lists and the macro-region country lists.
+# The tracked inputs: regions.toml (which cells each region and table holds,
+# ADR-057), the cell lists it names, and the macro-region country lists.
 DEFAULT_DEFINITIONS_DIR = Path("region_definitions")
 
 # Every PRIO-GRID cell; "global" is the range 1..N_CELLS.
@@ -58,29 +76,48 @@ N_CELLS = DEFAULT_GRID_CONFIG.n_cells
 # combined metadata, the copy readers open, never recomputed here.
 FROM_THE_STORE = ("contract_version", "build_commit")
 
-# Regions whose cell membership cannot be derived from anything else we
-# serve, so they have to be published. "global" is omitted on purpose: it
-# is every cell, 1..259200, and the index says so. Country membership is
-# omitted too — a consumer derives it from the gaul0_code feature in the
-# grid plus gaul0_countries.csv.
-SERVED_REGIONS = (
-    "land",
-    "land_gaul",
-    "africa_me_legacy",
-    "africa_me_gaul",
-)
+# The served regions are declared in region_definitions/regions.toml
+# (ADR-057). "global" is not served: it is every cell, 1..259200, and the
+# index says so.
 
-# The country-month table (#679), over the land_gaul cells (ADR-055): the feature
-# that names each cell's country, and how many months are read at once — the
-# store's time chunk, about 200 MB of the 15 extensive features.
+# The country-month table (#679), over the cells of its declared region
+# (ADR-057): the feature that names each cell's country, and how many months
+# are read at once — the store's time chunk of every extensive feature.
 COUNTRY_MONTH_FILE = "country_month.csv"
 COUNTRY_FEATURE = "gaul0_code"
+# The key column of the country table. It holds GAUL codes; the name is kept
+# for consumers (#585, views-models#798).
+COUNTRY_KEY = "country_id"
 MONTHS_PER_READ = 12
 
-# -1 is emitted by the grid for cells with no administrative unit — ocean,
-# and land GAUL does not cover. A consumer meeting it in the data needs to
-# find it in the key rather than guess, so it is exported, not filtered.
-NO_UNIT_CODE = -1
+# The admin-1-month table (#725): the same sums per GAUL admin-1 unit, keyed
+# by gaul1_code with each unit's gaul0_code beside it. Its declared region
+# must be the country table's, so that it nests into it (ADR-040, Invariant 2).
+ADMIN1_MONTH_FILE = "admin1_month.parquet"
+ADMIN1_FEATURE = "gaul1_code"
+# How far an admin-1 sum added up to its country may differ from the country
+# table's own sum. Both are float32, and adding in a different order rounds
+# differently: by about one float32 step, 1.1e-7 relative (measured on 200,000
+# random values, 2026-12-11). Any real discrepancy is far larger.
+NESTING_RTOL = 1e-6
+# Country values that are not sums (#727). V-Dem is broadcast per country
+# on the grid (build_vdem_v1, matched through GAUL's ISO3), so a country's
+# cells share one value, which is taken and checked. SHDI is GDL's own
+# national value, read from the harvest, because the grid holds subnational
+# values. Each is added only when the store declares the source, under these
+# keys of its source_features.
+VDEM_SOURCE = "vdem_features"
+SHDI_SOURCE = "shdi_features"
+SHDI_PREFIX = "shdi_"
+
+# GAUL's own list of admin-1 units: the attribute table of the L1 shapefile
+# the monthly run's harvest unpacks under shapefiles/ (harvest_gaul.py). It
+# is found as the harvester finds its files, by name anywhere under that
+# directory, because the layout is whatever FAO's zip holds. The per-cell
+# tables name only units that win a cell, so the units that win none are
+# counted from this one.
+GAUL_SHAPEFILES = "shapefiles"
+GAUL_L1_ATTRIBUTES = "GAUL_2024_L1.dbf"
 
 
 def build_country_table(gaul_dir: Path) -> pd.DataFrame:
@@ -119,18 +156,224 @@ def build_admin_table(gaul_dir: Path, level: int) -> pd.DataFrame:
     return table.sort_values(f"gaul{level}_code").reset_index(drop=True)
 
 
-def read_region(definitions_dir: Path, region: str) -> list[int]:
-    """The sorted cell ids of one served region, from its tracked file."""
-    return sorted(json.loads((definitions_dir / f"{region}_pgids.json").read_text()))
+# The declared cell sets (ADR-057): base sets, regions and tables.
+REGIONS_FILE = "regions.toml"
+# The tables the file must declare a region for, and the only ones it may,
+# with the file each is served as.
+TABLE_FILES = {
+    "country_month": COUNTRY_MONTH_FILE,
+    "admin1_month": ADMIN1_MONTH_FILE,
+}
+DECLARED_TABLES = tuple(TABLE_FILES)
+# Regions the index's prose describes by name, so the file must declare them.
+REQUIRED_REGIONS = (
+    "land", "land_gaul", "gaul_coded", "africa_me_legacy", "africa_me_gaul",
+)
+# Of those, the ones the index tells consumers to filter on gaul0_code, so
+# they must be written from base sets and carry that column.
+REGIONS_WITH_CODES = ("land", "land_gaul", "gaul_coded")
+# The store features a base set may be read from. Only the country code is
+# needed today; another coding is added here and in ADR-057 together.
+BASE_SET_FEATURES = ("gaul0_code",)
+_OPERATORS = ("and", "or")
 
 
-#: Served regions whose file carries each cell's country code (#669), so one
-#: country's cells, or one macro-region's, are a filter on a small file.
-REGIONS_WITH_COUNTRY = ("land", "land_gaul")
+class Definitions(NamedTuple):
+    """``regions.toml``, checked: what each served region and table contains."""
+
+    base_sets: dict[str, dict[str, str]]
+    #: In file order. A str is an expression over base sets; a dict names a
+    #: tracked cell list.
+    regions: dict[str, str | dict[str, str]]
+    tables: dict[str, str]
 
 
-def country_codes_from_store(store: Path) -> dict[int, int]:
-    """Each cell's gaul0_code, as the store publishes it.
+def read_definitions(definitions_dir: Path) -> Definitions:
+    """Read and check ``regions.toml`` (ADR-057).
+
+    Raises:
+        ValueError: The file is missing or unreadable, or declares something
+            other than base sets, regions and tables; a base set names no
+            source, two sources, or an unsupported feature; a region's
+            expression is malformed, mixes ``and`` with ``or``, or names
+            something that is not a base set; or a table is missing or names
+            something that is not a region.
+    """
+    import tomllib
+
+    path = definitions_dir / REGIONS_FILE
+    try:
+        raw = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        msg = f"cannot read the declared cell sets at {path}: {exc}"
+        raise ValueError(msg) from exc
+    if set(raw) != {"base_sets", "regions", "tables"} or not all(
+        isinstance(raw[k], dict) for k in raw
+    ):
+        raise ValueError(
+            f"{path} must declare exactly the tables base_sets, regions and "
+            f"tables; it declares {sorted(raw)}"
+        )
+    base_sets, regions, tables = raw["base_sets"], raw["regions"], raw["tables"]
+
+    for name, base in base_sets.items():
+        if not isinstance(base, dict):
+            raise ValueError(f"base set {name!r} must be a table, not {base!r}")
+        sources = {"cells", "store_feature"} & set(base)
+        if (
+            len(sources) != 1
+            or "describes" not in base
+            or set(base) - {"cells", "store_feature", "describes"}
+            or not all(isinstance(v, str) for v in base.values())
+        ):
+            raise ValueError(
+                f"base set {name!r} must name exactly one of cells or "
+                f"store_feature, plus describes, each a string; it has {base!r}"
+            )
+        if base.get("store_feature", BASE_SET_FEATURES[0]) not in BASE_SET_FEATURES:
+            raise ValueError(
+                f"base set {name!r} reads {base['store_feature']!r}; only "
+                f"{list(BASE_SET_FEATURES)} are supported (ADR-057)"
+            )
+
+    for name, definition in regions.items():
+        if not isinstance(definition, (str, dict)):
+            raise ValueError(
+                f"region {name!r} must be an expression or {{ cells = ... }}, "
+                f"not {definition!r}"
+            )
+        if name in base_sets and definition != name:
+            raise ValueError(
+                f"region {name!r} shares a base set's name, so it must be "
+                f"exactly that base set, not {definition!r} (ADR-057)"
+            )
+        if isinstance(definition, dict):
+            if set(definition) != {"cells"} or not isinstance(
+                definition["cells"], str,
+            ):
+                raise ValueError(
+                    f"region {name!r} must be an expression or {{ cells = ... }}; "
+                    f"it has {sorted(definition)}"
+                )
+            continue
+        tokens = str(definition).split()
+        names, operators = tokens[0::2], tokens[1::2]
+        if (
+            not tokens
+            or len(tokens) % 2 == 0
+            or set(operators) - set(_OPERATORS)
+            or len(set(operators)) > 1
+        ):
+            raise ValueError(
+                f"region {name!r} = {definition!r}: write base sets joined by "
+                f"one operator, 'and' or 'or', never both"
+            )
+        unknown = [n for n in names if n not in base_sets]
+        if unknown:
+            raise ValueError(
+                f"region {name!r} names {unknown}, which are not base sets "
+                f"({sorted(base_sets)})"
+            )
+
+    missing = [t for t in DECLARED_TABLES if t not in tables]
+    if missing:
+        raise ValueError(f"{path} declares no region for the table(s) {missing}")
+    unknown_tables = sorted(set(tables) - set(DECLARED_TABLES))
+    if unknown_tables:
+        raise ValueError(
+            f"{path} declares {unknown_tables}, which this exporter does not "
+            f"write; the tables it writes are {list(DECLARED_TABLES)}"
+        )
+    absent = [r for r in REQUIRED_REGIONS if r not in regions]
+    if absent:
+        raise ValueError(
+            f"{path} does not declare the region(s) {absent}, which the "
+            "served index describes by name"
+        )
+    listed = [r for r in REGIONS_WITH_CODES if not isinstance(regions[r], str)]
+    if listed:
+        raise ValueError(
+            f"region(s) {listed} must be written from base sets, so their "
+            "served files carry gaul0_code; the index tells consumers to "
+            "filter them on it"
+        )
+    for table, region in tables.items():
+        if not isinstance(region, str) or region not in regions:
+            raise ValueError(
+                f"table {table!r} names {region!r}, which is not a declared "
+                f"region ({sorted(regions)}); a table names a region, never a "
+                "base set"
+            )
+    if tables["admin1_month"] != tables["country_month"]:
+        raise ValueError(
+            f"admin1_month adds up region {tables['admin1_month']!r} and "
+            f"country_month region {tables['country_month']!r}; they must "
+            "name the same region, or admin-1 totals cannot sum to country "
+            "totals (ADR-040, Invariant 2)"
+        )
+    return Definitions(base_sets, regions, tables)
+
+
+def carries_country(definitions: Definitions, region: str) -> bool:
+    """A region written from base sets carries each cell's gaul0_code (#669)."""
+    return isinstance(definitions.regions[region], str)
+
+
+def describe_region(definitions: Definitions, region: str) -> str:
+    """The region's definition, as written in ``regions.toml``."""
+    definition = definitions.regions[region]
+    if isinstance(definition, dict):
+        return f"the tracked cell list {definition['cells']}"
+    return definition
+
+
+def resolve_regions(
+    definitions: Definitions,
+    definitions_dir: Path,
+    codes_by_feature: dict[str, dict[int, int]],
+) -> dict[str, list[int]]:
+    """Each declared region's sorted cell ids.
+
+    Base sets are read once: a tracked list from ``definitions_dir``, or the
+    cells whose code, in the store feature the base set names, is not the
+    no-unit code. ``codes_by_feature`` holds each such feature's codes.
+    """
+    def read_cells(filename: str) -> set[int]:
+        return set(json.loads((definitions_dir / filename).read_text()))
+
+    bases = {
+        name: (
+            read_cells(base["cells"]) if "cells" in base
+            else {
+                g for g, c in codes_by_feature[base["store_feature"]].items()
+                if c != NO_UNIT_CODE
+            }
+        )
+        for name, base in definitions.base_sets.items()
+    }
+    resolved: dict[str, list[int]] = {}
+    for region, definition in definitions.regions.items():
+        if isinstance(definition, dict):
+            resolved[region] = sorted(read_cells(definition["cells"]))
+            continue
+        tokens = definition.split()
+        cells = set(bases[tokens[0]])
+        for operator, name in zip(tokens[1::2], tokens[2::2], strict=True):
+            # Both operators named explicitly: an unknown one must never fall
+            # through to a union (read_definitions refuses it first).
+            if operator == "and":
+                cells = cells & bases[name]
+            elif operator == "or":
+                cells = cells | bases[name]
+            else:
+                raise ValueError(f"region {region!r}: unknown operator {operator!r}")
+        resolved[region] = sorted(cells)
+    return resolved
+
+
+def codes_from_store(store: Path, feature: str = COUNTRY_FEATURE) -> dict[int, int]:
+    """Each cell's code in ``feature`` (gaul0_code by default), as the store
+    publishes it.
 
     Read from the exported store, not from GAUL, so the code a region file
     gives a cell, and every count in the index, is by construction the code
@@ -138,7 +381,7 @@ def country_codes_from_store(store: Path) -> dict[int, int]:
 
     Raises:
         ValueError: The store lacks either array, lays them out other than
-            as ``gaul0_code (time, lat, lon)`` and ``pgid (lat, lon)``, or
+            as ``feature (time, lat, lon)`` and ``pgid (lat, lon)``, or
             holds a code that is not a whole number.
     """
     import numpy as np
@@ -146,76 +389,82 @@ def country_codes_from_store(store: Path) -> dict[int, int]:
 
     try:
         group = zarr.open_consolidated(str(store), mode="r")
-        pgid, code = group["pgid"], group["gaul0_code"]
+        pgid, code = group["pgid"], group[feature]
         dims = (
             pgid.attrs.get("_ARRAY_DIMENSIONS"),
             code.attrs.get("_ARRAY_DIMENSIONS"),
         )
     except (KeyError, OSError, ValueError) as exc:
-        msg = f"cannot read pgid and gaul0_code from {store}: {exc}"
+        msg = f"cannot read pgid and {feature} from {store}: {exc}"
         raise ValueError(msg) from exc
     if dims != (["lat", "lon"], ["time", "lat", "lon"]) or code.shape[1:] != pgid.shape:
         raise ValueError(
             f"the store at {store} lays out pgid {dims[0]} {pgid.shape} and "
-            f"gaul0_code {dims[1]} {code.shape}; expected (lat, lon) and "
+            f"{feature} {dims[1]} {code.shape}; expected (lat, lon) and "
             "(time, lat, lon) over the same cells"
         )
     codes = code[0].ravel()
     if not np.isfinite(codes).all() or (codes != np.round(codes)).any():
         raise ValueError(
-            f"the store at {store} has gaul0_code values that are not whole "
+            f"the store at {store} has {feature} values that are not whole "
             "numbers"
         )
     return dict(zip(pgid[:].ravel().tolist(), codes.astype(int).tolist(), strict=True))
 
 
-def write_region_files(
-    output_dir: Path,
-    definitions_dir: Path,
-    code_of: dict[int, int],
-) -> dict[str, int]:
-    """Write one cell-id list per served region, from its tracked file.
+def check_tracked_land_gaul(
+    definitions: Definitions,
+    cells_of_region: dict[str, list[int]],
+    tracked_land_gaul: set[int],
+) -> None:
+    """The tracked ``land_gaul_pgids.json`` must equal the declared land_gaul.
 
-    ``land`` and ``land_gaul`` also carry each cell's ``gaul0_code`` (#669).
+    The frozen package mirrors the tracked list, so installed readers get it;
+    the served file is computed from ``regions.toml``. The two must not drift.
 
     Raises:
-        ValueError: The definitions and the store disagree: a land_gaul cell
-            with no country in the store, or a land cell outside land_gaul
-            with one. The definitions are then stale against the grid, and
-            the file would describe cells the grid does not.
+        ValueError: They differ.
     """
-    land = set(read_region(definitions_dir, "land"))
-    land_gaul = set(read_region(definitions_dir, "land_gaul"))
-    served = set().union(*(read_region(definitions_dir, r) for r in SERVED_REGIONS))
+    differ = sorted(tracked_land_gaul ^ set(cells_of_region["land_gaul"]))
+    if differ:
+        raise ValueError(
+            f"{len(differ)} cell(s) differ between the tracked "
+            f"land_gaul_pgids.json and the declared land_gaul "
+            f"({describe_region(definitions, 'land_gaul')}; first: "
+            f"{differ[:5]}). If the grid's country codes changed, regenerate "
+            "the tracked list with scripts/generate_land_gaul_region.py; if "
+            "regions.toml's land_gaul changed, that is a contract change "
+            "(ADR-057)."
+        )
+
+
+def write_region_files(
+    output_dir: Path,
+    definitions: Definitions,
+    cells_of_region: dict[str, list[int]],
+    code_of: dict[int, int],
+) -> dict[str, int]:
+    """Write one cell-id list per declared region.
+
+    A region written from base sets also carries each cell's ``gaul0_code``
+    (#669).
+
+    Raises:
+        ValueError: A served cell is not in the store's grid.
+    """
+    served = set().union(*cells_of_region.values())
     absent = sorted(served - set(code_of))
     if absent:
         raise ValueError(
             f"{len(absent)} served cell(s) are not in the store's pgid "
             f"(first: {absent[:5]}); the definitions describe another grid"
         )
-    if not land_gaul <= land:
-        raise ValueError(
-            f"{len(land_gaul - land)} land_gaul cell(s) are not in land; "
-            "land_gaul must be a subset of land"
-        )
-    disagree = sorted(
-        g for g in land if (code_of[g] == NO_UNIT_CODE) == (g in land_gaul)
-    )
-    if disagree:
-        raise ValueError(
-            f"{len(disagree)} land cell(s) disagree between region_definitions "
-            f"and the store's gaul0_code (first: {disagree[:5]}): land_gaul "
-            "must be exactly the land cells with a country. Regenerate the "
-            "definitions with scripts/generate_land_gaul_region.py."
-        )
-
     written: dict[str, int] = {}
-    for region in SERVED_REGIONS:
-        pgids = read_region(definitions_dir, region)
+    for region, pgids in cells_of_region.items():
         filename = f"region_{region}.csv"
         path = output_dir / filename
         with path.open("w") as handle:
-            if region in REGIONS_WITH_COUNTRY:
+            if carries_country(definitions, region):
                 handle.write("priogrid_id,gaul0_code\n")
                 for pgid in pgids:
                     handle.write(f"{pgid},{code_of[pgid]}\n")
@@ -276,11 +525,7 @@ def read_from_store(store: Path) -> dict:
             lacks either field — the index would then describe a store it
             cannot be matched against.
     """
-    path = store / ".zmetadata"
-    try:
-        attrs = json.loads(path.read_text())["metadata"][".zattrs"]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise ValueError(f"cannot read the store's metadata at {path}: {exc}") from exc
+    attrs = store_attrs(store)
     # A null is refused like an absence: the store may publish a null build
     # identity when git could not answer, and an index naming a null commit
     # cannot be matched against anything.
@@ -290,72 +535,613 @@ def read_from_store(store: Path) -> dict:
     return {k: attrs[k] for k in FROM_THE_STORE}
 
 
-def write_country_month(
-    output_dir: Path, store: Path, cells: set[int],
-) -> tuple[int, list[str]]:
-    """Write the country-month table over ``cells``; return rows and columns.
+def store_attrs(store: Path) -> dict:
+    """The store's root attributes, from its combined metadata.
 
-    Every extensive feature, summed per (month_id, country_id) by
-    ``grid_to_country_month`` — the function the installed reader calls —
-    on the VIEWS month scale. Intensive features are not summable and static
-    ones are not per-month (ADR-048), so neither is in the table. Read a
-    year at a time: each month's sums depend only on that month.
+    Raises:
+        ValueError: The combined metadata is missing or unreadable.
+    """
+    path = store / ".zmetadata"
+    try:
+        return dict(json.loads(path.read_text())["metadata"][".zattrs"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"cannot read the store's metadata at {path}: {exc}") from exc
+
+
+def harvest_path(given: Path | None, source: str) -> Path:
+    """``given``, or the harvester's own output path for ``source``.
+
+    The harvesters own their paths. They are imported only when a path is
+    needed, because they bring their download dependencies with them.
+
+    Raises:
+        ValueError: The harvester cannot be imported.
+    """
+    if given is not None:
+        return given
+    try:
+        if source == SHDI_SOURCE:
+            from datafactory_harvester.sources.shdi import ShdiConfig
+
+            return ShdiConfig().output_path
+        from datafactory_harvester.sources.vdem import VdemConfig
+
+        return VdemConfig().output_path
+    except ImportError as exc:
+        msg = f"cannot find the {source} harvest: {exc}; pass its path"
+        raise ValueError(msg) from exc
+
+
+def add_country_values(
+    country_table: pd.DataFrame, vdem: pd.DataFrame, attrs: dict,
+    countries: pd.DataFrame, shdi_source: Path | None,
+) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """The country table with V-Dem and SHDI beside the sums (#727).
+
+    V-Dem is the value the country's cells share on the grid; SHDI is GDL's
+    national value. Both are added only when the store declares the source;
+    the table keeps one row per (month_id, country_id).
+
+    Returns:
+        The table, and the V-Dem and SHDI columns added.
+
+    Raises:
+        ValueError: A join would add or drop a row, or the SHDI harvest
+            cannot give the national values (``shdi_national_values``).
+    """
+    keys = ["month_id", COUNTRY_KEY]
+    vdem_features = [c for c in vdem.columns if c not in keys]
+    shdi_features = list(
+        (attrs.get("source_features") or {}).get(SHDI_SOURCE) or [])
+    table = country_table.merge(vdem, on=keys, how="left", validate="one_to_one")
+    if shdi_features:
+        shdi = shdi_national_values(
+            harvest_path(shdi_source, SHDI_SOURCE), countries, shdi_features,
+            sorted(table["month_id"].unique().tolist()), attrs,
+        )
+        table = table.merge(shdi, on=keys, how="left", validate="one_to_one")
+    if len(table) != len(country_table):
+        raise ValueError(
+            f"adding country values changed the country table from "
+            f"{len(country_table)} to {len(table)} rows"
+        )
+    return table, vdem_features, shdi_features
+
+
+def describe_country_values(
+    table: pd.DataFrame, countries: pd.DataFrame, vdem_features: list[str],
+    shdi_features: list[str], attrs: dict, vdem_source: Path | None,
+) -> dict:
+    """What the country values cannot hold, computed for index.json.
+
+    Raises:
+        ValueError: The V-Dem harvest is unreadable while the store declares
+            V-Dem.
+    """
+    from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
+
+    name_of = dict(zip(countries["gaul0_code"].astype(int),
+                       countries["gaul0_name"], strict=True))
+    served = sorted(set(table[COUNTRY_KEY].astype(int)))
+    out: dict = {}
+    if vdem_features:
+        last = (attrs.get("last_valid_month_ids") or {}).get(
+            "last_valid_vdem_month_id")
+        if last is None:
+            raise ValueError(
+                "the store declares V-Dem but no last_valid_vdem_month_id, so "
+                "its gaps cannot be told from its end"
+            )
+        hold = (attrs.get("vdem_viewpoint") or {}).get("hold")
+        if not hold:
+            raise ValueError(
+                "the store declares V-Dem but not how it was held past its "
+                "last year (vdem_viewpoint.hold), so the held months and "
+                "their error could not be disclosed (ADR-052 §5, #740)"
+            )
+        observed = table[table["month_id"] <= last]
+        # The age is 0 on every observed row, values or not: it says nothing
+        # about whether the country has a V-Dem value.
+        indices = [f for f in vdem_features if f != hold["age_feature"]]
+        has_value = observed[indices].notna().any(axis=1)
+        months_with = has_value.groupby(observed[COUNTRY_KEY]).sum()
+        n_months = observed["month_id"].nunique()
+        try:
+            units = pd.read_parquet(
+                harvest_path(vdem_source, VDEM_SOURCE),
+                columns=["country_text_id", "year"])
+        except (OSError, KeyError, ValueError) as exc:
+            msg = f"cannot read V-Dem's units from {vdem_source}: {exc}"
+            raise ValueError(msg) from exc
+        first_year = (int(table["month_id"].min()) - 1) // 12 + VIEWS_EPOCH_YEAR
+        recent = units[units["year"] >= first_year]["country_text_id"]
+        served_iso3 = set(countries.loc[
+            countries["gaul0_code"].isin(served), "iso3"].dropna())
+        out["vdem"] = {
+            "source": "the grid: the one value every cell of the country holds",
+            "units_without_cells": {
+                "units": sorted(set(recent) - served_iso3),
+                "meaning": (
+                    f"V-Dem country codes with a year from {first_year} on "
+                    "that no served country carries as ISO3: no country row "
+                    "holds them. Most are states that ceased to exist (DDR, "
+                    "YMD) or small states without cells (LUX, SGP, GMB)."
+                ),
+            },
+            # With no V-Dem month in the table, no country lacks a value it
+            # could have had.
+            "countries_without_values": sorted(
+                name_of.get(c, str(c)) for c in served
+                if n_months and months_with.get(c, 0) == 0),
+            "countries_with_gaps": {
+                name_of.get(c, str(c)): int(n_months - months_with.get(c, 0))
+                for c in served
+                if 0 < months_with.get(c, 0) < n_months
+            },
+            "gaps_meaning": (
+                f"months up to {last} (V-Dem's last valid month) in which "
+                "the country has no V-Dem value, such as successor states "
+                "before they existed"
+            ),
+            "held": {
+                **hold,
+                "meaning": (
+                    f"after month {last}, V-Dem's last observed month, each "
+                    f"country observed in {hold['last_observed_year']} keeps "
+                    f"that year's values for at most {hold['max_months']} "
+                    f"months. {hold['age_feature']} says how many months a "
+                    f"value has been held (0 when observed); keep rows where "
+                    f"it is 0 to refuse held values. backtest.errors is the "
+                    f"error a one-year hold made the last time it could be "
+                    f"checked."
+                ),
+            },
+        }
+    if shdi_features:
+        has_shdi = table[shdi_features].notna().any(axis=1).groupby(
+            table[COUNTRY_KEY]).any()
+        out["shdi"] = {
+            "source": (
+                "GDL's own national rows, joined through ISO3; not the grid, "
+                "which holds subnational values"
+            ),
+            "countries_without_values": sorted(
+                name_of.get(c, str(c)) for c in served
+                if not has_shdi.get(c, False)),
+            "last_year": int(
+                table.loc[table[shdi_features].notna().any(axis=1), "month_id"]
+                .max() - 1) // 12 + VIEWS_EPOCH_YEAR
+            if table[shdi_features].notna().any().any() else None,
+            "after_last_year": "empty: SHDI is not carried forward",
+        }
+    return out
+
+
+def check_month_ids_on_views_scale(times, month_ids) -> None:
+    """Refuse a store whose ``month_id`` is not its time axis on the VIEWS scale.
+
+    The served tables number months by the store's own ``month_id``. If that
+    coordinate were on another scale, every row would be too (#680).
+
+    Raises:
+        ValueError: Any month's id differs from ``(year - 1980) * 12 + month``.
+    """
+    import numpy as np
+
+    from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
+
+    months = np.asarray(times).astype("datetime64[M]")
+    on_scale = months.astype(np.int64) - (VIEWS_EPOCH_YEAR - 1970) * 12 + 1
+    stored = np.asarray(month_ids)
+    wrong = np.flatnonzero(on_scale != stored)
+    if wrong.size:
+        first = [
+            f"{months[i]}: stored {int(stored[i])}, expected {int(on_scale[i])}"
+            for i in wrong[:3]
+        ]
+        raise ValueError(
+            f"the store's month_id values are not its time axis on the VIEWS "
+            f"scale at {wrong.size} of the {len(stored)} month(s) checked; "
+            f"first: {'; '.join(first)}"
+        )
+
+
+class UnitTables(NamedTuple):
+    """What one read of the store gives the reference set."""
+
+    #: Extensive features summed per (month_id, country_id).
+    country: pd.DataFrame
+    #: The same per (month_id, gaul1_code), with each unit's gaul0_code.
+    admin1: pd.DataFrame
+    #: V-Dem per (month_id, country_id): the one value the country's cells
+    #: share. Keys only when the store declares no V-Dem.
+    vdem: pd.DataFrame
+
+
+def sum_unit_tables(store: Path, cells: set[int]) -> UnitTables:
+    """The country-month and admin-1-month tables over ``cells``, and the
+    country's V-Dem values.
+
+    Every extensive feature, summed per month and unit by ``sum_by_unit``,
+    on the store's own ``month_id`` values: per ``(month_id, country_id)``,
+    and per ``(month_id, gaul1_code)`` with each admin-1 unit's
+    ``gaul0_code`` beside it. Intensive features are not summable and static
+    ones are not per-month (ADR-048), so neither is in the tables. Both come
+    from one read of the store, a year at a time: each month's sums depend
+    only on that month, and the store is read once rather than twice.
 
     Raises:
         ValueError: The store does not declare its features or their
-            aggregation types, or lacks the country feature or the month_id
-            coordinate; or the months summed are not the store's month_id
-            values. A table without the declaration could not tell a count
-            from an index.
-        RuntimeError: The sums do not conserve the grid (ADR-040).
+            aggregation types, or lacks a unit code feature or the month_id
+            coordinate, or its month_id values are not its time axis on the
+            VIEWS scale, or it declares no extensive feature. A table without
+            the declaration could not tell a count from an index. An admin-1
+            unit has cells in more than one country, so its total belongs to
+            no single country row. Also every refusal of ``sum_by_unit``: a
+            declared cell coded -1 or not in the grid, a missing count, or a
+            code that is not a whole number. A country whose cells disagree
+            on a V-Dem value (``country_constant_values``).
     """
     import numpy as np
     import xarray as xr
 
-    from datafactory_adapters.grid_to_country_month import grid_to_country_month
-    from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
+    from datafactory_compilation.unit_aggregation import sum_by_unit
 
     with xr.open_zarr(str(store), consolidated=True) as ds:
         names = list(ds.attrs.get("feature_order") or [])
         declared = ds.attrs.get("feature_agg_types")
-        needed = COUNTRY_FEATURE in names and "month_id" in ds.variables
+        needed = (
+            COUNTRY_FEATURE in names and ADMIN1_FEATURE in names
+            and "month_id" in ds.variables
+        )
         if declared is None or not needed:
             raise ValueError(
                 f"the store at {store} does not declare feature_order and "
-                f"feature_agg_types, or lacks {COUNTRY_FEATURE} or month_id; "
-                "the country-month table needs all four"
+                f"feature_agg_types, or lacks {COUNTRY_FEATURE}, "
+                f"{ADMIN1_FEATURE} or month_id; the unit tables need all five"
             )
         agg_types = dict(zip(names, declared, strict=True))
         features = [f for f in names if agg_types[f] == "extensive"]
-        features.append(COUNTRY_FEATURE)
+        if not features:
+            raise ValueError(
+                f"the store at {store} declares no extensive feature, so the "
+                "unit tables would have no values"
+            )
+        vdem = list((ds.attrs.get("source_features") or {}).get(VDEM_SOURCE) or [])
         pgids = ds["pgid"].values
-        parts = []
+        in_cells = np.isin(pgids, np.fromiter(cells, dtype=np.int64))
+        country_parts, admin1_parts, vdem_parts = [], [], []
+        parents = None
         for start in range(0, ds.sizes["time"], MONTHS_PER_READ):
             part = ds.isel(time=slice(start, start + MONTHS_PER_READ))
-            # Read as the installed reader reads it: float32, one feature
-            # at a time, fill values decoded to NaN.
-            grid = np.stack([part[f].values for f in features], axis=-1)
-            sums = grid_to_country_month(
-                grid.astype(np.float32, copy=False),
-                pgids,
-                part["time"].values.astype("datetime64[M]"),
-                features,
-                land_pgids=cells,
-                month_id_epoch=VIEWS_EPOCH_YEAR,
-                feature_agg_types=agg_types,
+            check_month_ids_on_views_scale(
+                part["time"].values, part["month_id"].values,
             )
-            # The month numbers are computed from the dates; they must be the
-            # store's own, or the table is on another scale (#680).
-            summed = set(sums.index.get_level_values("month_id").tolist())
-            if summed != set(part["month_id"].values.tolist()):
-                raise ValueError(
-                    f"the country-month table numbers months "
-                    f"{sorted(summed)[:3]}..., not the store's month_id values"
-                )
-            parts.append(sums)
-    table = pd.concat(parts).reset_index()
-    table.to_csv(output_dir / COUNTRY_MONTH_FILE, index=False)
-    return len(table), list(table.columns)
+            # float32, one feature at a time, fill values decoded to NaN.
+            values = np.stack(
+                [part[f].values for f in features], axis=-1,
+            ).astype(np.float32, copy=False)
+            month_ids = part["month_id"].values
+            country = part[COUNTRY_FEATURE].values
+            admin1 = part[ADMIN1_FEATURE].values
+            for parts, codes, key, feature in (
+                (country_parts, country, COUNTRY_KEY, COUNTRY_FEATURE),
+                (admin1_parts, admin1, ADMIN1_FEATURE, ADMIN1_FEATURE),
+            ):
+                parts.append(sum_by_unit(
+                    values, codes, pgids, month_ids, features, agg_types,
+                    cells, key=key, unit_feature=feature,
+                ))
+            vdem_parts.append(country_constant_values(
+                np.stack([part[f].values[:, in_cells] for f in vdem], axis=-1)
+                if vdem else np.empty((len(month_ids), int(in_cells.sum()), 0)),
+                country[:, in_cells], month_ids, vdem,
+            ))
+            if parents is None:
+                # Each admin-1 unit's country, from the first month: the
+                # codes are static, one array written into every month
+                # (assemble_grid). If a later month differed, its units
+                # would lack a country and check_admin1_nests refuses the
+                # table. Both codes are whole numbers here: sum_by_unit
+                # refused otherwise.
+                parents = _parents(admin1[0][in_cells], country[0][in_cells])
+
+    country_table = pd.concat(country_parts).reset_index()
+    admin1_table = pd.concat(admin1_parts).reset_index()
+    admin1_table = admin1_table.merge(
+        parents, on=ADMIN1_FEATURE, how="left", validate="many_to_one",
+    )
+    keys = ["month_id", ADMIN1_FEATURE, COUNTRY_FEATURE]
+    admin1_table = admin1_table[keys + features]
+    return UnitTables(
+        country_table, admin1_table, pd.concat(vdem_parts).reset_index(),
+    )
+
+
+def country_constant_values(
+    values: np.ndarray, country: np.ndarray, month_ids: np.ndarray,
+    features: list[str],
+) -> pd.DataFrame:
+    """The one value per (month_id, country_id) that a country's cells share.
+
+    ``values`` is ``[T, N, F]`` over the declared cells, ``country`` their
+    ``[T, N]`` gaul0_code. A country-month is either missing in every cell
+    or has one value in every cell.
+
+    Raises:
+        ValueError: A country's cells hold different values, or some hold a
+            value and others none, in any month and feature: a stale or
+            mismatched viewpoint, which a country value would hide (#727).
+    """
+    import numpy as np
+
+    n_t, n_cells, n_f = values.shape
+    frame = pd.DataFrame(values.reshape(n_t * n_cells, n_f), columns=features)
+    frame["month_id"] = np.repeat(np.asarray(month_ids, dtype=np.int64), n_cells)
+    frame[COUNTRY_KEY] = country.reshape(-1).astype(np.int64)
+    grouped = frame.groupby(["month_id", COUNTRY_KEY], sort=True)
+    low = grouped[features].min()
+    if not features:
+        return low
+    high = grouped[features].max()
+    n_values = grouped[features].count()
+    n_cells_of = grouped.size()
+    different = (low != high) & low.notna()
+    partial = (n_values > 0) & n_values.lt(n_cells_of, axis=0)
+    bad = different | partial
+    if bad.to_numpy().any():
+        rows, cols = np.nonzero(bad.to_numpy())
+        month, code = bad.index[rows[0]]
+        raise ValueError(
+            f"{len(rows)} (month, country, feature) value(s) differ between "
+            f"a country's cells (first: month {month}, country {code}, "
+            f"{features[cols[0]]}: {low.iat[rows[0], cols[0]]} to "
+            f"{high.iat[rows[0], cols[0]]}, {n_values.iat[rows[0], cols[0]]} "
+            f"of {n_cells_of.iat[rows[0]]} cells with a value); the grid "
+            "broadcasts these per country, so the viewpoint is stale or "
+            "mismatched"
+        )
+    return low
+
+
+def shdi_national_values(
+    path: Path, countries: pd.DataFrame, features: list[str],
+    month_ids: list[int], attrs: dict,
+) -> pd.DataFrame:
+    """GDL's national SHDI per (month_id, country_id), from the harvest.
+
+    A national row's GDL code starts with the country's ISO3 ("OMNt"); it
+    is joined to every gaul0_code GAUL gives that ISO3, and its yearly
+    value repeated over the year's months, as on the grid. ``features`` are
+    the store's SHDI names, ``shdi_`` plus GDL's column.
+
+    Raises:
+        ValueError: The harvest is missing or unreadable, has no National
+            rows (written before #726), lacks a feature's column, gives one
+            country and year two values, or ends in another year than the
+            store's SHDI (``last_valid_shdi_month_id``): it was harvested
+            after, or before, the grid it would sit beside.
+    """
+    from datafactory_provenance.constants import VIEWS_EPOCH_YEAR
+
+    columns = [f.removeprefix(SHDI_PREFIX) for f in features]
+    try:
+        table = pd.read_parquet(path, columns=["GDLCODE", "Level", "Year", *columns])
+    except (OSError, KeyError, ValueError) as exc:
+        msg = (
+            f"cannot read SHDI's national rows {columns} from {path}: {exc}; "
+            "run scripts/harvest_shdi.py"
+        )
+        raise ValueError(msg) from exc
+    national = table[table["Level"] == "National"]
+    if national.empty:
+        raise ValueError(
+            f"{path} has no National rows (harvested before #726); run "
+            "scripts/harvest_shdi.py"
+        )
+    last = (attrs.get("last_valid_month_ids") or {}).get("last_valid_shdi_month_id")
+    harvest_last = int(national["Year"].max())
+    if last is None or (int(last) - 1) // 12 + VIEWS_EPOCH_YEAR != harvest_last:
+        raise ValueError(
+            f"the SHDI harvest at {path} ends in {harvest_last}, and the "
+            f"store's SHDI at month {last}; the harvest is not the one the "
+            "grid was built from"
+        )
+    national = national.assign(iso3=national["GDLCODE"].str[:3]).merge(
+        countries[["gaul0_code", "iso3"]], on="iso3",
+    )
+    doubled = national.duplicated(["gaul0_code", "Year"])
+    if doubled.any():
+        first = national.loc[doubled, ["gaul0_code", "Year"]].iloc[0].tolist()
+        raise ValueError(
+            f"SHDI's national rows give {int(doubled.sum())} country-year(s) "
+            f"two values (first: gaul0_code and year {first})"
+        )
+    months = pd.DataFrame({"month_id": month_ids})
+    months["Year"] = (months["month_id"] - 1) // 12 + VIEWS_EPOCH_YEAR
+    out = national.merge(months, on="Year")
+    out = out.rename(columns={"gaul0_code": COUNTRY_KEY,
+                              **dict(zip(columns, features, strict=True))})
+    return out[["month_id", COUNTRY_KEY, *features]]
+
+
+def _parents(admin1: np.ndarray, country: np.ndarray) -> pd.DataFrame:
+    """Each admin-1 unit's one country, from paired cell codes.
+
+    Raises:
+        ValueError: A unit has cells in more than one country, so its total
+            would belong to no single country row.
+    """
+    import numpy as np
+
+    pairs = np.unique(np.stack([admin1, country], axis=1).astype(np.int64), axis=0)
+    parents = pd.DataFrame(pairs, columns=[ADMIN1_FEATURE, COUNTRY_FEATURE])
+    split = parents[parents[ADMIN1_FEATURE].duplicated(keep=False)]
+    if not split.empty:
+        units = sorted(split[ADMIN1_FEATURE].unique().tolist())
+        raise ValueError(
+            f"{len(units)} admin-1 unit(s) have cells in more than one "
+            f"country (first: {units[:5]}); their totals would belong to no "
+            "single country row (ADR-039: gaul1_code is the parent of the "
+            "winning admin-2 polygon)"
+        )
+    return parents
+
+
+def check_admin1_nests(
+    admin1: pd.DataFrame, country: pd.DataFrame, units: set[int],
+) -> None:
+    """Refuse an admin-1 table that is incomplete or does not sum to the
+    country table.
+
+    ADR-040, Invariant 2: an aggregate at a coarser level equals the sum of
+    the finer one. The admin-1 table must have one row per month of the
+    country table and per unit in ``units``, the units of the declared cells
+    read from the store; a dropped row whose values are near zero would
+    otherwise pass the sums. Summing its rows per month and ``gaul0_code``
+    must give exactly the country table's rows, and each value to within
+    float32 rounding (``NESTING_RTOL``). The values are non-negative counts,
+    so a relative tolerance is enough.
+
+    Raises:
+        ValueError: A (month, unit) row is missing, repeated or unexpected;
+            the two tables have different (month, country) rows or features;
+            or any value differs beyond rounding.
+    """
+    import numpy as np
+
+    keys = ["month_id", COUNTRY_KEY]
+    features = [c for c in country.columns if c not in keys]
+    admin1_features = [
+        c for c in admin1.columns
+        if c not in ("month_id", ADMIN1_FEATURE, COUNTRY_FEATURE)
+    ]
+    if admin1_features != features:
+        raise ValueError(
+            f"the admin-1 table has features {admin1_features} and the "
+            f"country table {features}"
+        )
+    expected_rows = pd.MultiIndex.from_product(
+        [sorted(country["month_id"].unique().tolist()), sorted(units)],
+        names=["month_id", ADMIN1_FEATURE],
+    )
+    rows = pd.MultiIndex.from_frame(admin1[["month_id", ADMIN1_FEATURE]]).sort_values()
+    if len(rows) != len(expected_rows) or not rows.equals(expected_rows):
+        differ = rows.symmetric_difference(expected_rows)
+        raise ValueError(
+            f"the admin-1 table has {len(rows)} rows where every month times "
+            f"every admin-1 unit with a cell gives {len(expected_rows)} (first "
+            f"missing or unexpected: {list(differ[:3])}); a dropped unit would "
+            "be lost from its country's breakdown"
+        )
+    summed = admin1.groupby(["month_id", COUNTRY_FEATURE], sort=True)[features].sum()
+    summed.index.names = keys
+    expected = country.set_index(keys).sort_index()[features]
+    if not summed.index.equals(expected.index):
+        differ = summed.index.symmetric_difference(expected.index)
+        raise ValueError(
+            f"{len(differ)} (month_id, country) row(s) are in only one of the "
+            f"admin-1 and country tables (first: {list(differ[:3])}); admin-1 "
+            "totals must sum to country totals (ADR-040, Invariant 2)"
+        )
+    got = summed.to_numpy(np.float64)
+    want = expected.to_numpy(np.float64)
+    off = ~np.isclose(got, want, rtol=NESTING_RTOL, atol=0.0)
+    if off.any():
+        row, col = np.argwhere(off)[0]
+        month, code = expected.index[row]
+        raise ValueError(
+            f"{int(off.sum())} admin-1 total(s) summed to a country differ "
+            f"from the country table beyond float32 rounding (first: month "
+            f"{month}, country {code}, {features[col]}: {got[row, col]} "
+            f"against {want[row, col]}); admin-1 totals must sum to country "
+            "totals (ADR-040, Invariant 2)"
+        )
+
+
+def check_admin1_codes_are_named(
+    admin1: pd.DataFrame, admin1_units: pd.DataFrame,
+) -> None:
+    """Refuse an admin-1 code in the table that ``gaul1_admin1.csv`` lacks.
+
+    The index tells consumers that file names the table's codes; a code it
+    lacks means the store and the GAUL tables come from different GAUL data.
+
+    Raises:
+        ValueError: A code in the admin-1 table is not in ``admin1_units``.
+    """
+    named = set(admin1_units[ADMIN1_FEATURE].astype(int))
+    unnamed = sorted(set(admin1[ADMIN1_FEATURE].astype(int)) - named)
+    if unnamed:
+        raise ValueError(
+            f"the admin-1 table has gaul1_code(s) {unnamed[:5]} that "
+            "gaul1_admin1.csv does not name; the store and the GAUL tables "
+            "come from different GAUL data"
+        )
+
+
+def write_parquet(table: pd.DataFrame, path: Path, from_store: dict) -> None:
+    """Write ``table`` as zstd Parquet, stamped with the store's identity.
+
+    The file metadata carries ``from_store`` (contract_version and
+    build_commit), as index.json does, so a copy left behind by an older
+    exporter can be told from a current one.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    arrow = pa.Table.from_pandas(table, preserve_index=False)
+    stamp = {k.encode(): str(v).encode() for k, v in from_store.items()}
+    arrow = arrow.replace_schema_metadata({**(arrow.schema.metadata or {}), **stamp})
+    pq.write_table(arrow, path, compression="zstd")
+
+
+def count_admin1_units_without_cells(gaul_dir: Path, with_cells: set[int]) -> int:
+    """How many of GAUL's admin-1 units win no cell anywhere in the grid.
+
+    Each cell goes to the single admin-2 polygon with the largest share of
+    it (ADR-039). A unit whose districts hold the largest share of no cell
+    wins none, even one that covers most of a cell split over several of its
+    districts; its events are in a neighbouring unit's rows. ``with_cells``
+    are the units that win a cell, those ``gaul1_admin1.csv`` names. Counted against
+    GAUL's own list of units, the L1 attribute table, because the per-cell
+    tables name only the units that win a cell.
+
+    Raises:
+        ValueError: The attribute table is missing, found more than once,
+            unreadable, or has no ``gaul1_code`` field.
+    """
+    import struct
+
+    import shapefile
+
+    found = sorted((gaul_dir / GAUL_SHAPEFILES).glob(f"**/{GAUL_L1_ATTRIBUTES}"))
+    if len(found) != 1:
+        raise ValueError(
+            f"expected one {GAUL_L1_ATTRIBUTES} under "
+            f"{gaul_dir / GAUL_SHAPEFILES}, found {len(found)}: GAUL's list of "
+            "admin-1 units; run scripts/harvest_gaul.py --force (without "
+            "--force it downloads nothing while its per-cell tables are cached)"
+        )
+    path = found[0]
+    try:
+        with path.open("rb") as dbf, shapefile.Reader(dbf=dbf) as reader:
+            units = {int(r[0]) for r in reader.records(fields=[ADMIN1_FEATURE])}
+    # A truncated or damaged table raises struct.error from pyshp's header
+    # parsing, not a ShapefileException; an empty or non-numeric code gives
+    # None (TypeError) and "inf" an OverflowError.
+    except (
+        OSError, shapefile.ShapefileException, ValueError, struct.error,
+        TypeError, OverflowError,
+    ) as exc:
+        msg = (
+            f"cannot read GAUL's admin-1 units from {path}: {exc}; run "
+            "scripts/harvest_gaul.py --force"
+        )
+        raise ValueError(msg) from exc
+    if not units:
+        raise ValueError(f"{path} lists no admin-1 unit")
+    return len(units - with_cells)
 
 
 def cells_per_country(code_of: dict[int, int], cells: set[int]) -> dict[int, int]:
@@ -376,20 +1162,21 @@ def cells_per_country(code_of: dict[int, int], cells: set[int]) -> dict[int, int
 
 
 def check_codes_are_named(cells_of: dict[int, int], countries: pd.DataFrame) -> None:
-    """Refuse a code the store gives land cells that the country table lacks.
+    """Refuse a code the store gives a served cell that the country table lacks.
 
     The region files take codes from the store and the country table takes
     names from GAUL. A code in one and not the other means the store was
     exported from a different GAUL than the one read here.
 
     Raises:
-        ValueError: The store gives a land_gaul cell an unnamed code.
+        ValueError: The store gives a cell of a served region file an unnamed
+            code.
     """
     named = set(countries["gaul0_code"].astype(int))
     unnamed = sorted(c for c in cells_of if c != NO_UNIT_CODE and c not in named)
     if unnamed:
         raise ValueError(
-            f"the store gives land cells gaul0_code(s) {unnamed[:5]} that "
+            f"the store gives served cells gaul0_code(s) {unnamed[:5]} that "
             "gaul0_countries.csv does not name; the store and the GAUL "
             "tables come from different GAUL data"
         )
@@ -435,9 +1222,14 @@ DISPUTED_UNITS: tuple[tuple[str, int, str], ...] = (
 def build_index(
     written: dict[str, int],
     from_store: dict,
-    cells_of: dict[int, int],
+    n_cells_of_country: dict[int, int],
     n_units: int,
-    country_month_columns: list[str],
+    columns: dict[str, list[str]],
+    definitions: Definitions,
+    no_country: int,
+    admin1_without_cells: int,
+    country_values: dict,
+    agg_types: dict[str, str],
 ) -> dict:
     """Describe what was published, so a consumer can discover it.
 
@@ -452,24 +1244,48 @@ def build_index(
     """
     land = written["region_land.csv"]
     land_gaul = written["region_land_gaul.csv"]
-    no_country = land - land_gaul
     legacy = written["region_africa_me_legacy.csv"]
     legacy_gaul = written["region_africa_me_gaul.csv"]
-    n_units_served = len([c for c in cells_of if c != NO_UNIT_CODE])
+    table_region = definitions.tables["country_month"]
+    admin1_region = definitions.tables["admin1_month"]
+    table_cells = written[f"region_{table_region}.csv"]
+    n_units_served = len([c for c in n_cells_of_country if c != NO_UNIT_CODE])
     return {
         # The store this set was generated with (#678). A consumer checks
         # these against the store's own attributes before using both.
         **from_store,
         "description": (
             "Reference tables for interpreting the VIEWS data factory grid. "
-            "Every file here is CSV with a header row. Nothing needs to be "
-            "installed to read them."
+            f"Every file here is CSV with a header row, except "
+            f"{ADMIN1_MONTH_FILE}, which is Parquet. Nothing from this "
+            "repository needs to be installed to read them."
         ),
         "no_unit_code": NO_UNIT_CODE,
         "no_unit_meaning": (
-            "A code of -1 means the cell has no administrative unit — "
-            "ocean, or outside GAUL coverage."
+            f"A code of {NO_UNIT_CODE} means the cell has no administrative "
+            "unit — ocean, or outside GAUL coverage."
         ),
+        # ADR-057: every served region and table's cell set is declared in
+        # one file; its definitions are published so the rule travels with
+        # the data.
+        "declared_cell_sets": {
+            "rule": (
+                "Each region is a base set; base sets joined by one "
+                "operator, 'and' or 'or', never both; or a tracked cell list. "
+                "Each table names the region whose cells it adds up. Declared "
+                "in region_definitions/regions.toml of the views-datafactory "
+                "repository (ADR-057)."
+            ),
+            "base_sets": {
+                name: base["describes"]
+                for name, base in definitions.base_sets.items()
+            },
+            "regions": {
+                region: describe_region(definitions, region)
+                for region in definitions.regions
+            },
+            "tables": dict(definitions.tables),
+        },
         "choosing_a_region": {
             "land": (
                 f"all {land:,} land cells. {no_country} of them have no "
@@ -482,21 +1298,33 @@ def build_index(
                 f"strict subset of land: the same cells minus those {no_country}."
             ),
             "which_to_use": (
-                "land_gaul if every cell must carry a country, which is "
-                "what country-level aggregation needs. land if you want all "
-                f"land and can tolerate {no_country} cells with no country."
+                f"region_{table_region}.csv if your totals must match "
+                "country_month.csv, which adds up its cells. land_gaul if "
+                "every cell must carry a country and only PRIO-GRID land "
+                "should count. land if you want all PRIO-GRID land and can "
+                f"tolerate {no_country} cells with no country."
             ),
             "one_country": (
-                "the land cells of one country: filter region_land_gaul.csv "
-                "on gaul0_code, with the code from gaul0_countries.csv. The "
-                "code in that file is the grid's own gaul0_code for the cell. "
-                "Only land cells are listed; cells of a country's code at "
-                "sea are in the grid's gaul0_code feature only."
+                f"the cells of one country: filter region_{table_region}.csv "
+                "on gaul0_code, with the code from gaul0_countries.csv; "
+                "these are the cells its country-month rows add up. Filter "
+                "region_land_gaul.csv instead for its PRIO-GRID land cells "
+                "only. The code in either file is the grid's own gaul0_code "
+                "for the cell."
             ),
             "one_macro_region": (
-                "filter region_land_gaul.csv on the gaul0_codes that "
-                "macro_regions.csv lists for that region. A country it lists "
-                "with an empty code has no cells."
+                f"filter region_{table_region}.csv on the gaul0_codes that "
+                "macro_regions.csv lists for that region; its total is then "
+                "the sum of those countries' country_month.csv rows, in the "
+                "columns agg_types marks extensive. V-Dem and SHDI are not "
+                "sums and cannot be added up. A "
+                "country it lists with an empty code has no cells."
+            ),
+            "gaul_coded": (
+                f"the {written['region_gaul_coded.csv']:,} cells GAUL gives "
+                "a country, land or not. It adds to land_gaul the cells "
+                "PRIO-GRID's land leaves out: Antarctica, Greenland, "
+                "territories that are not states, and island cells."
             ),
             "africa_me_legacy_and_africa_me_gaul": (
                 f"Africa and the Middle East, {legacy:,} and {legacy_gaul:,} "
@@ -556,9 +1384,9 @@ def build_index(
                 ),
                 "known_cases": [
                     *(
-                        f"{name} (code {code}, {cells_of[code]} cells in "
-                        f"land_gaul){' ' + where if where else ''}"
-                        if cells_of.get(code)
+                        f"{name} (code {code}, {n_cells_of_country[code]} cells "
+                        f"in {table_region}){' ' + where if where else ''}"
+                        if n_cells_of_country.get(code)
                         else f"{name} (code {code}){' ' + where if where else ''}"
                         "; no cells in any served region"
                         for name, code, where in DISPUTED_UNITS
@@ -566,21 +1394,27 @@ def build_index(
                 ],
             },
         },
+        # What the country table's V-Dem and SHDI columns cannot hold (#727).
+        "country_values": country_values,
         "files": {
             "gaul0_countries.csv": {
                 "columns": ["gaul0_code", "gaul0_name", "iso3"],
                 "rows": written["gaul0_countries.csv"],
                 "describes": (
                     "the gaul0_code feature in the grid. Of its "
-                    f"{n_units} units, {n_units_served} have cells in land "
-                    "or land_gaul; filtering those regions for any of the "
-                    "others returns nothing, with no error."
+                    f"{n_units} units, {n_units_served} have cells in "
+                    f"region_{table_region}.csv and so rows in the "
+                    "country-month table; filtering that region for any of "
+                    "the others returns nothing, with no error."
                 ),
             },
             "gaul1_admin1.csv": {
                 "columns": ["gaul1_code", "gaul1_name"],
                 "rows": written["gaul1_admin1.csv"],
-                "describes": "the gaul1_code feature in the grid",
+                "describes": (
+                    f"the gaul1_code feature in the grid and in "
+                    f"{ADMIN1_MONTH_FILE}"
+                ),
             },
             "gaul2_admin2.csv": {
                 "columns": ["gaul2_code", "gaul2_name"],
@@ -597,38 +1431,92 @@ def build_index(
                 ),
             },
             COUNTRY_MONTH_FILE: {
-                "columns": country_month_columns,
+                "columns": columns[COUNTRY_MONTH_FILE],
+                "agg_types": agg_types,
                 "rows": written[COUNTRY_MONTH_FILE],
+                "region": table_region,
                 "describes": (
                     "each extensive feature summed per country and month over "
-                    f"the {land_gaul:,} cells of region_land_gaul.csv: the "
-                    "number a land or land_gaul request returns. month_id is "
-                    "on the grid's month_id scale; country_id is the grid's "
-                    "gaul0_code. Cells outside land_gaul are not counted, "
-                    "including sea cells that carry a country's code "
-                    "(ADR-055). Country codes with no land_gaul cell, mostly "
-                    "overseas territories and small islands, have no rows. "
-                    "For some countries most of a feature lies outside "
-                    "land_gaul, so a row can be far below the country's full "
-                    "total; for UCDP features the gap was at most about 3% "
-                    "when measured. Which cells to count is an open question "
-                    "(issue #699). Intensive features (indices) cannot be "
-                    "summed and static ones do not vary by month, so neither "
-                    "is in this table; read them from the grid. Months after "
-                    "the grid's last_valid_month_id, and before a source's "
-                    "first_valid_month_ids, hold zeros that were not observed."
+                    f"the {table_cells:,} cells of region_{table_region}.csv "
+                    f"({describe_region(definitions, table_region)}; ADR-057), "
+                    "and beside the sums each country's V-Dem and SHDI values, "
+                    "which are not sums (see country_values). agg_types gives "
+                    "each column's declared aggregation type. month_id is on "
+                    "the grid's month_id scale; country_id is the grid's "
+                    "gaul0_code. "
+                    + "Other intensive features cannot be summed and static "
+                    "ones do not vary by month, so neither is in this table; "
+                    "read them from the grid. Counts of events and "
+                    "deaths (ged_*, acled_*) hold zeros that were not observed "
+                    "after a source's last_valid_month_ids and before its "
+                    "first_valid_month_ids. Population and built-up area are "
+                    "stocks: they add up over cells, never over months, and "
+                    "their recent months are interpolated toward the "
+                    "provider's projected 2025 and 2030 epochs (ADR-052 §6)."
                 ),
+            },
+            ADMIN1_MONTH_FILE: {
+                "columns": columns[ADMIN1_MONTH_FILE],
+                "rows": written[ADMIN1_MONTH_FILE],
+                "format": (
+                    "Parquet, zstd-compressed. It needs a Parquet reader: "
+                    "pandas with pyarrow installed, R's arrow package, or "
+                    "DuckDB. Its file metadata carries the contract_version "
+                    "and build_commit of the store it was built from; check "
+                    "them against this index."
+                ),
+                "region": admin1_region,
+                "describes": (
+                    "each extensive feature summed per GAUL admin-1 unit and "
+                    f"month over the same cells as {COUNTRY_MONTH_FILE}. "
+                    "gaul1_code is the grid's gaul1_code, named in "
+                    "gaul1_admin1.csv; gaul0_code is the unit's country. "
+                    "Adding up the rows of one month_id and gaul0_code gives "
+                    f"that country's sums in {COUNTRY_MONTH_FILE}, to within "
+                    f"float32 rounding (relative tolerance {NESTING_RTOL:g}); "
+                    "the export checks this, and that every unit has a row "
+                    "for every month, before publishing (ADR-040, Invariant "
+                    "2). The negative gaul1_code values -3727 to -3730 are "
+                    "not missing values: they are synthetic codes for parts "
+                    "of the Azores that GAUL 2024 leaves out, with polygons "
+                    "from Natural Earth, not FAO (ADR-043). FAO's own Azores "
+                    "units have positive codes. What "
+                    f"{COUNTRY_MONTH_FILE} says about unobserved zeros and "
+                    "about stocks holds here too."
+                ),
+                "units_without_cells": {
+                    "count": admin1_without_cells,
+                    "meaning": (
+                        f"{admin1_without_cells} of GAUL 2024's admin-1 units "
+                        "win no cell. Each cell goes to the single admin-2 "
+                        "polygon with the largest share of it, and no "
+                        "district of these units has the largest share of "
+                        "any cell: most are small, and some cover most of a "
+                        "cell but split it over several districts, each "
+                        "smaller than a neighbour's. They have no rows here "
+                        "and no entry in gaul1_admin1.csv; their events are "
+                        "in the rows of a neighbouring unit, possibly in "
+                        "another country."
+                    ),
+                },
             },
             **{
                 f"region_{region}.csv": {
                     "columns": (
                         ["priogrid_id", "gaul0_code"]
-                        if region in REGIONS_WITH_COUNTRY else ["priogrid_id"]
+                        if carries_country(definitions, region)
+                        else ["priogrid_id"]
                     ),
                     "rows": written[f"region_{region}.csv"],
                     "describes": f"the cells of region '{region}'",
+                    "definition": describe_region(definitions, region),
+                    "added_up_by": sorted(
+                        TABLE_FILES[table]
+                        for table, named in definitions.tables.items()
+                        if named == region
+                    ),
                 }
-                for region in SERVED_REGIONS
+                for region in definitions.regions
             },
         },
     }
@@ -659,7 +1547,21 @@ def main() -> int:
         "--output-dir",
         type=Path,
         default=Path("data/reference"),
-        help="where to write the CSVs (default: data/reference)",
+        help="where to write the reference set (default: data/reference)",
+    )
+    parser.add_argument(
+        "--shdi-source",
+        type=Path,
+        default=None,
+        help="the SHDI harvest, for GDL's national values (default: the "
+             "harvester's output path)",
+    )
+    parser.add_argument(
+        "--vdem-source",
+        type=Path,
+        default=None,
+        help="the V-Dem harvest, for the units with no cells (default: the "
+             "harvester's output path)",
     )
     args = parser.parse_args()
 
@@ -709,29 +1611,101 @@ def main() -> int:
             print(f"  {filename:<24} {len(table):>6} rows  "
                   f"{path.stat().st_size:>8} bytes")
 
-        code_of = country_codes_from_store(args.store)
-        written.update(write_region_files(staging, args.definitions_dir, code_of))
+        definitions = read_definitions(args.definitions_dir)
+        code_of = codes_from_store(args.store)
+        cells_of_region = resolve_regions(
+            definitions, args.definitions_dir, {"gaul0_code": code_of},
+        )
+        tracked_land_gaul = set(json.loads(
+            (args.definitions_dir / "land_gaul_pgids.json").read_text()))
+        tracked_africa_gaul = set(cells_of_region["africa_me_gaul"])
+        expected_africa_gaul = (
+            set(cells_of_region["africa_me_legacy"])
+            & set(cells_of_region["gaul_coded"])
+        )
+        # A store of another grid is named as that before any comparison.
+        written.update(write_region_files(
+            staging, definitions, cells_of_region, code_of,
+        ))
+        check_tracked_land_gaul(definitions, cells_of_region, tracked_land_gaul)
+        if tracked_africa_gaul != expected_africa_gaul:
+            differ = sorted(tracked_africa_gaul ^ expected_africa_gaul)
+            raise ValueError(
+                f"{len(differ)} cell(s) differ between the tracked "
+                "africa_me_gaul_pgids.json and africa_me_legacy cells with a "
+                f"country in this store (first: {differ[:5]}); regenerate it "
+                "with scripts/generate_africa_me_gaul_region.py"
+            )
         written["macro_regions.csv"] = write_macro_regions(
             staging, tables["gaul0_countries.csv"], args.definitions_dir,
         )
 
         countries = tables["gaul0_countries.csv"]
-        land_gaul = set(read_region(args.definitions_dir, "land_gaul"))
-        cells_of = cells_per_country(code_of, land_gaul)
-        check_codes_are_named(cells_of, countries)
+        table_region = definitions.tables["country_month"]
+        table_cells = set(cells_of_region[table_region])
+        # Cells per country over the table's region: the counts the index
+        # states are then the cells the country table adds up.
+        n_cells_of_country = cells_per_country(code_of, table_cells)
+        # Every code a served file publishes must be named, not only the
+        # table's: a region file carries codes too.
+        served_with_codes = set().union(*(
+            cells_of_region[r] for r in definitions.regions
+            if carries_country(definitions, r)
+        ))
+        check_codes_are_named(cells_per_country(code_of, served_with_codes), countries)
         # Units in the country table, not counting the -1 "no unit" row.
         n_units = int((countries["gaul0_code"] != NO_UNIT_CODE).sum())
-        # ADR-055: the table adds up exactly the land_gaul cells.
-        written[COUNTRY_MONTH_FILE], country_month_columns = write_country_month(
-            staging, args.store, land_gaul,
+        # ADR-057: each table adds up the cells of its declared region, the
+        # same region for both (read_definitions refuses otherwise).
+        # Read before the unit sums, which take minutes on the full store,
+        # so a missing GAUL unit list fails at once.
+        admin1_without_cells = count_admin1_units_without_cells(
+            args.gaul_dir,
+            set(tables["gaul1_admin1.csv"][ADMIN1_FEATURE].astype(int)),
         )
+        unit_of = codes_from_store(args.store, ADMIN1_FEATURE)
+        admin1_units = {unit_of[g] for g in table_cells} - {NO_UNIT_CODE}
+        unit_tables = sum_unit_tables(args.store, table_cells)
+        country_table, admin1_table = unit_tables.country, unit_tables.admin1
+        check_admin1_nests(admin1_table, country_table, admin1_units)
+        attrs = store_attrs(args.store)
+        country_table, vdem_features, shdi_features = add_country_values(
+            country_table, unit_tables.vdem, attrs, countries, args.shdi_source,
+        )
+        country_values = describe_country_values(
+            country_table, countries, vdem_features, shdi_features, attrs,
+            args.vdem_source,
+        )
+        declared_types = dict(zip(attrs.get("feature_order") or [],
+                                  attrs.get("feature_agg_types") or [],
+                                  strict=False))
+        check_admin1_codes_are_named(admin1_table, tables["gaul1_admin1.csv"])
+        country_table.to_csv(staging / COUNTRY_MONTH_FILE, index=False)
+        write_parquet(admin1_table, staging / ADMIN1_MONTH_FILE, from_store)
+        for filename, table in ((COUNTRY_MONTH_FILE, country_table),
+                                (ADMIN1_MONTH_FILE, admin1_table)):
+            written[filename] = len(table)
+            print(f"  {filename:<24} {len(table):>6} rows  "
+                  f"{(staging / filename).stat().st_size:>8} bytes")
         index = build_index(
-            written, from_store, cells_of, n_units, country_month_columns,
+            written, from_store, n_cells_of_country, n_units,
+            {COUNTRY_MONTH_FILE: list(country_table.columns),
+             ADMIN1_MONTH_FILE: list(admin1_table.columns)},
+            definitions,
+            no_country=sum(
+                code_of[g] == NO_UNIT_CODE for g in cells_of_region["land"]
+            ),
+            admin1_without_cells=admin1_without_cells,
+            country_values=country_values,
+            agg_types={c: declared_types[c] for c in country_table.columns
+                       if c in declared_types},
         )
         (staging / "index.json").write_text(json.dumps(index, indent=2) + "\n")
-    except (ValueError, KeyError, OSError, RuntimeError) as exc:
-        # Nothing was published; the staging directory goes too. RuntimeError
-        # is the country-month table's conservation check (ADR-040).
+    except (ValueError, KeyError, OSError, RuntimeError, TypeError) as exc:
+        # Nothing was published; the staging directory goes too. ValueError
+        # includes every refusal of the unit sums (sum_by_unit), which is how
+        # the table conserves the grid (ADR-040): a cell it cannot place in
+        # exactly one row stops the run instead of being dropped.
         shutil.rmtree(staging, ignore_errors=True)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -739,6 +1713,12 @@ def main() -> int:
     for filename in [*sorted(written), "index.json"]:
         os.replace(staging / filename, args.output_dir / filename)
     staging.rmdir()
+    # A region removed from regions.toml must not stay served, stale and
+    # absent from the index.
+    for stale in sorted(args.output_dir.glob("region_*.csv")):
+        if stale.name not in written:
+            stale.unlink()
+            print(f"  removed {stale.name}: no longer a declared region")
 
     print(f"\nPublished {len(written) + 1} files to {args.output_dir}")
     return 0

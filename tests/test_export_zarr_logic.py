@@ -7,6 +7,7 @@ without requiring real assembled data or a running server.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -17,6 +18,8 @@ import numpy as np
 import pytest
 import xarray as xr
 import zarr
+
+from datafactory_provenance import ucdp_bound_digest as _bound
 
 
 class TestCoordinateComputation:
@@ -530,6 +533,51 @@ class TestPublishedAttributesAreDeclared:
         spec.loader.exec_module(mod)  # type: ignore[union-attr]
         assert mod.COORDINATES == self._export().PUBLISHED_COORDS
 
+    def test_the_units_sidecar_is_published(self, tmp_path: Path) -> None:
+        # #728: one unit per feature, in feature order.
+        (tmp_path / "feature_units.json").write_text(json.dumps(["events", "km2"]))
+        attrs = self._export().attrs_known_before_the_grid(
+            tmp_path, ["ged_sb_count", "landarea"], 2,
+        )
+        assert attrs["feature_units"] == ["events", "km2"]
+        self._export().check_published_attrs(
+            dict.fromkeys(self._export().REQUIRED_ATTRS, "x")
+            | {"feature_units": attrs["feature_units"]},
+        )
+
+    def test_without_a_units_sidecar_nothing_is_published(
+        self, tmp_path: Path,
+    ) -> None:
+        attrs = self._export().attrs_known_before_the_grid(tmp_path, ["a"], 1)
+        assert "feature_units" not in attrs
+
+    def test_an_assembly_output_from_before_units_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # Review of PR #749: it would be published as 1.1.0 without units.
+        (tmp_path / "feature_agg_types.json").write_text(json.dumps(["static"]))
+        with pytest.raises(ValueError, match="assembled before #728"):
+            self._export().attrs_known_before_the_grid(tmp_path, ["a"], 1)
+
+    @pytest.mark.parametrize(
+        ("units", "match"),
+        [
+            (["events"], "1 entries, the grid has 2"),
+            (["events", "km2", "km2"], "3 entries, the grid has 2"),
+            ({"a": "events"}, "dict entries"),
+            (["events", None], r"positions \[1\]"),
+            (["", "km2"], r"positions \[0\]"),
+        ],
+    )
+    def test_a_units_sidecar_that_is_not_one_per_feature_is_refused(
+        self, tmp_path: Path, units: object, match: str,
+    ) -> None:
+        # Unlike the aggregation types, not left out with a warning: assembly
+        # writes it with feature_names.json, so a mismatch is not one build.
+        (tmp_path / "feature_units.json").write_text(json.dumps(units))
+        with pytest.raises(ValueError, match=match):
+            self._export().attrs_known_before_the_grid(tmp_path, ["a", "b"], 2)
+
     @pytest.mark.parametrize("key", ["ucdp_viewpoint", "acled_viewpoint"])
     def test_a_null_inside_a_viewpoint_declaration_is_a_value(
         self, key: str,
@@ -544,7 +592,7 @@ class TestPublishedAttributesAreDeclared:
         with pytest.raises(ValueError, match="ucdp_viewpoint"):
             self._export().check_published_attrs(attrs)
 
-    @pytest.mark.parametrize("source", ["ucdp", "acled"])
+    @pytest.mark.parametrize("source", ["ucdp", "acled", "vdem"])
     def test_a_viewpoint_source_without_a_declaration_is_refused(
         self, source: str,
     ) -> None:
@@ -561,16 +609,68 @@ class TestPublishedAttributesAreDeclared:
 
     def test_a_source_that_was_not_assembled_needs_no_declaration(self) -> None:
         prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
-                            "acled_digest": None, "acled_viewpoint": None}}
+                            "ucdp_bound_digest": _bound(487),
+                            "acled_digest": None, "acled_viewpoint": None},
+                "last_valid_month_id": 487}
         attrs = self._export()._attrs_from_provenance(prov)
         assert attrs["ucdp_viewpoint"] == {"seed": 1}
         assert "acled_viewpoint" not in attrs
 
+    def test_the_vdem_hold_is_published(self) -> None:
+        # #740: how V-Dem was held past its last year, and the error of
+        # holding, reach the store's attributes unchanged.
+        hold = {"max_months": 12, "backtest": {"errors": {}}}
+        prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
+                            "ucdp_bound_digest": _bound(487),
+                            "vdem_digest": "def",
+                            "vdem_viewpoint": {"hold": hold}},
+                "last_valid_month_id": 487}
+        attrs = self._export()._attrs_from_provenance(prov)
+        assert attrs["vdem_viewpoint"] == {"hold": hold}
+        self._export().check_published_attrs(self._required() | attrs)
+
     def test_the_profile_name_is_not_published(self) -> None:
         prov = {"sources": {"ucdp_digest": "abc",
-                            "ucdp_viewpoint": {"profile": "p", "seed": 1}}}
+                            "ucdp_viewpoint": {"profile": "p", "seed": 1},
+                            "ucdp_bound_digest": _bound(487)},
+                "last_valid_month_id": 487}
         attrs = self._export()._attrs_from_provenance(prov)
         assert attrs["ucdp_viewpoint"] == {"seed": 1}
+
+    def test_ucdps_last_complete_month_is_published_as_assembly_declared(
+        self,
+    ) -> None:
+        # ADR-052, amendment of 2026-12-13 (#748): the export publishes the
+        # bound assembly read from the update names; it does not search.
+        prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
+                            "ucdp_bound_digest": _bound(562)},
+                "last_valid_month_id": 562}
+        attrs = self._export()._attrs_from_provenance(prov)
+        assert attrs["last_valid_month_id"] == 562
+        assert attrs["last_valid_date"] == "2026-10"
+
+    def test_an_assembly_from_before_the_declared_bound_is_refused(self) -> None:
+        # An older assembly wrote last_valid_month_id from its search for the
+        # last non-zero month, which counts a month of stray events (#748).
+        # Without ucdp_bound_digest the value cannot be told apart from that.
+        prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1}},
+                "last_valid_month_id": 563}
+        with pytest.raises(ValueError, match="update names"):
+            self._export()._attrs_from_provenance(prov)
+        prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
+                            "ucdp_bound_digest": _bound(487)}}
+        with pytest.raises(ValueError, match="update names"):
+            self._export()._attrs_from_provenance(prov)
+
+    @pytest.mark.parametrize("bound", [488, True, "487", 487.0])
+    def test_a_bound_its_digest_does_not_vouch_for_is_refused(self, bound) -> None:
+        # The digest is recorded for 487; any other value beside it was not
+        # read from the update names by the assembly that wrote the digest.
+        prov = {"sources": {"ucdp_digest": "abc", "ucdp_viewpoint": {"seed": 1},
+                            "ucdp_bound_digest": _bound(487)},
+                "last_valid_month_id": bound}
+        with pytest.raises(ValueError, match="update names"):
+            self._export()._attrs_from_provenance(prov)
 
     def test_a_required_attribute_may_be_null(self) -> None:
         # build_tag is null on any checkout that is not exactly a tag.

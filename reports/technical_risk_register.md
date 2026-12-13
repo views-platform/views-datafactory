@@ -1,9 +1,9 @@
 # Technical Risk Register
 
 **Date:** 2026-03-17 (updated 2026-07-27)
-**Last update:** 2026-12-01 — **C-379** registered (Tier 3): the served country-month table falls far below some countries' full totals and leaves 53 country codes out (#699, #698); C-301's trigger occurred and was met by a refusal. Earlier: **C-377** resolved by #671 (PR #690): the export's skip also compares the store's combined metadata with what the release would write. Earlier the same day: **C-378** registered (Tier 2), UCDP activity weights count an event once per surviving row (#688).
+**Last update:** 2026-12-11 — **C-380** and **C-381** registered from the reviews of the admin-1 table (#725, PR #742). Earlier changes: `reports/register_changelog.md`, newest first.
 **Source:** 74 audits, reviews, and incidents — multi-expert engineering review, repo assimilation, falsification audits, test reviews, security sweeps, and production incidents. Full list in [`register_changelog.md`](register_changelog.md#where-the-findings-came-from). Add new sources there, not here (#404).
-**Status:** 379 concern IDs assigned (C-28 merged into C-31, C-107 merged into C-60, C-183 merged into C-44, C-44 merged into C-164, C-03 merged into C-176, C-70 merged into C-360, C-352 merged into C-355, C-349 merged into C-336): 321 resolved-or-demoted, 55 open concerns (**0 Tier 1**, 10 Tier 2, 21 Tier 3, 20 Tier 4, 4 deferred by design; 7 with fired trigger); 10 demoted to tech-debt backlog (5 on 2026-08-04, 5 on 2026-11-21), 8 open disagreements. 168 resolved concerns as full entries + 19 early-archive reference rows + 137 struck-through in active register (315 unique after dedup — 8 appear in both archive and active), plus 5 struck as detail sections with no summary row = 320 + 26 resolved disagreements in archive. 42 disagreement IDs total: 34 resolved, 8 open.
+**Status:** 381 concern IDs assigned (C-28 merged into C-31, C-107 merged into C-60, C-183 merged into C-44, C-44 merged into C-164, C-03 merged into C-176, C-70 merged into C-360, C-352 merged into C-355, C-349 merged into C-336): 321 resolved-or-demoted, 57 open concerns (**0 Tier 1**, 10 Tier 2, 22 Tier 3, 21 Tier 4, 4 deferred by design; 7 with fired trigger); 10 demoted to tech-debt backlog (5 on 2026-08-04, 5 on 2026-11-21), 8 open disagreements. 168 resolved concerns as full entries + 19 early-archive reference rows + 137 struck-through in active register (315 unique after dedup — 8 appear in both archive and active), plus 5 struck as detail sections with no summary row = 320 + 26 resolved disagreements in archive. 42 disagreement IDs total: 34 resolved, 8 open.
 **Archive:** Resolved concerns and disagreements are in `archive/technical_risk_register_resolved.md`.
 
 **Ranking criteria:** Impact if wrong x likelihood x detectability. Items marked **[DEFER]** are accepted risks or wait for a specific trigger condition. See ADR-020 for governance rationale.
@@ -137,7 +137,7 @@
 | ~~C-263~~ | ~~3~~ | ~~Assembly finally block `mkdir` outside `contextlib.suppress` — can mask original exception~~ | Resolved 2026-06-10 (removed redundant mkdir — append_ledger_entry handles directory creation internally) | Ledger reliability |
 | ~~C-299~~ | ~~4~~ | ~~ADR-048 §5 claims `_SOURCE_DISPLAY_NAMES` deleted but it still exists~~ | Resolved 2026-06-28 (commit c45b919: ADR-048 §5 corrected to say `_SOURCE_DISPLAY_NAMES` retained) | ADR-003 compliance |
 | ~~C-300~~ | ~~4~~ | ~~Zarr path returns empty `source_features` — pre-coverage warnings silently skipped~~ | Resolved 2026-07-15 (#325, PR #331: zarr attrs mirror npy sidecars; live after next export) | Query layer resilience |
-| C-301 | 3 | Conservation no-op for direct callers without `feature_agg_types` — ADR-040 regression. 2026-12-01: the trigger occurred once, in `write_country_month` (#679), which passes the store's declared types and refuses a store without them; still open for any other direct caller | New consumer calls `grid_to_country_month()` directly without `feature_agg_types` | Aggregation correctness |
+| C-301 | 3 | Conservation no-op for direct callers without `feature_agg_types` — ADR-040 regression. 2026-12-01: the trigger occurred once, in `write_country_month` (now `sum_unit_tables`, #725) (#679), which passes the store's declared types and refuses a store without them; still open for any other direct caller | New consumer calls `grid_to_country_month()` directly without `feature_agg_types` | Aggregation correctness |
 | ~~C-302~~ | ~~4~~ | ~~Inline prefix check in excluded-cell warning — 4th ADR-003 pattern survived epic~~ | Resolved 2026-07-15 (#325, PR #331: declared-extensive membership; xfail stub now passes) | ADR-003 compliance |
 | ~~C-309~~ | ~~4~~ | ~~Main/development divergence blocks ff-only merge~~ | Resolved 2026-06-29 (merged main into development, topology restored) | Deploy procedure |
 | ~~C-310~~ | ~~4~~ | ~~Deployment guide omits merge-main-into-development step~~ | Resolved 2026-06-29 (added step 1 to deployment procedure) | Deploy procedure |
@@ -209,7 +209,9 @@
 | C-376 | 2 | **A consumer cannot tell which store build it read, and the fingerprint consumers chose instead cannot see a change.** Eighteen model runs underlying a paper were produced across two different store builds: the runs of 2026-11-13 and 2026-11-17 read a store predating the annual-release supersession fix, which was tagged v1.19.0 on 2026-11-20, and the run of 2026-11-24 read the 2026-11-22 build that contains it. 321 events and 4,939 deaths across 24 years separate the two. Neither of the consumer's two safeguards could see it: their manifests record our **library version**, and the three consumer-facing packages are byte-identical between v1.18.1 and v1.20.0, so that string cannot move; and their one-cell fingerprint (cell 148759, month 504) passed identically across the rebuild, because one cell out of ~24.9M cell-months cannot see 4,939 deaths over 45 country-years. `source_digest` in the served attributes would have caught it and is already there; what is missing is the pipeline version that wrote a build | **Fired** — it fires again on every consumer run until the store carries a build identity (#620) and a consumer asserts it (#753) | Consumer contract |
 | ~~C-377~~ | ~~3~~ | ~~The export's skip path looks at the grid and not at what the store says about itself.~~ | Resolved 2026-12-01 (#671, PR #690): the export's skip also compares the store's combined metadata with what the release would write; assembly's half closed by #676 | Artifact consistency |
 | C-378 | 2 | **UCDP activity weights count each event once per surviving row, not once.** `build_temporal_weight_map` and `build_spatial_weight_map` are given the table after stale-version filtering and before survivorship, so an event still present in two releases lends its deaths to its neighbours twice. Totals are conserved; where imprecisely dated or located deaths land is not. Measured on the local store copy only: pool fatalities ×2.04, uneven by year, 12,119 deaths placed in a different month. | Fires on every monthly build that uses `activity_weighted` or `proportional` — the production profile does. Becomes acute if production's store is shown to hold a release twice, as the local copy does (#688) | Viewpoint allocation |
-| C-379 | 3 | **The served country-month table is far below some countries' full totals, and has no rows for 53 country codes.** `write_country_month` sums only the `land_gaul` cells (ADR-055). Measured on 2025 data: 53 of 255 codes have no such cell (about 7.0 M people, 745 ACLED events, 0 UCDP); ACLED outside `land_gaul` is 93–100% for Greenland, Martinique, Viet Nam and French Guiana; 8 countries lose over 20% of population; UCDP at most 3%. Stated in the served `index.json`, but nothing stops a reader taking a row as the country's total | A consumer or outside reader uses `country_month.csv` as a country's total — compares it with ucdp.uu.se or acleddata.com, or reports an ACLED or population figure per country from it (#699) | Aggregation correctness |
+| C-379 | 3 | **The served country-month table is far below some countries' full totals, and has no rows for 53 country codes.** `write_country_month` (now `sum_unit_tables`, #725) sums only the `land_gaul` cells (ADR-055). Measured on 2025 data: 53 of 255 codes have no such cell (about 7.0 M people, 745 ACLED events, 0 UCDP); ACLED outside `land_gaul` is 93–100% for Greenland, Martinique, Viet Nam and French Guiana; 8 countries lose over 20% of population; UCDP at most 3%. Stated in the served `index.json`, but nothing stops a reader taking a row as the country's total | A consumer or outside reader uses `country_month.csv` as a country's total — compares it with ucdp.uu.se or acleddata.com, or reports an ACLED or population figure per country from it (#699) | Aggregation correctness |
+| C-380 | 3 | **A rollback leaves reference files that only the newer exporter writes served, stale and unlisted.** The reference export removes stale `region_*.csv` files only; any other file a newer exporter added stays. After a rollback past #725, `admin1_month.parquet` would stay served, absent from `index.json`, and after the next store its totals would disagree with `country_month.csv` (16181 against 32362 in the code review's probe). It now carries `contract_version` and `build_commit` in its Parquet metadata (#725), so a careful reader can detect it; nothing removes it | A deploy rolls back to a tag older than the release that adds `admin1_month.parquet` (server_quickref's rollback procedure), or any later release adds a served file and is then rolled back | Reference set |
+| C-381 | 4 | **The reference step needs GAUL's L1 attribute table, and the harvest does not restore it once its per-cell tables are cached.** `count_admin1_units_without_cells` reads `GAUL_2024_L1.dbf` under `data/raw/gaul_admin/shapefiles`; no other step reads L1. `harvest_gaul.py` returns before any download while the per-cell tables exist, so a deleted L1 folder (433 MB) fails every monthly run at the reference step until someone runs it with `--force`. It fails red, with that remedy in the message; the reference set then stays at the previous store while the grid is already new | Someone deletes the GAUL shapefiles to free disk on the server (the development machine ran out of disk during epic #720) | Pipeline operations |
 | ~~C-303~~ | ~~4~~ | ~~ADR-049 §Validation mandates 3 provenance counters; builder logs only 1~~ | Resolved 2026-06-28 (added `n_excluded_where_prec` and `n_passthrough_where_prec` to builder ledger entry) | ADR-049 provenance |
 | ~~C-304~~ | ~~4~~ | ~~ADR-049 §2 table says `adm_1` field lookup for where_prec 4/5; code uses pgid→gaul1 crosswalk~~ | Resolved 2026-06-28 (ADR-049 §2 table updated to document crosswalk approach) | ADR-049 documentation |
 | ~~C-305~~ | ~~4~~ | ~~ViewpointConfig default crosswalk paths point to `gaul_admin_area_majority/`; pipeline writes to `gaul_admin/`~~ | Resolved 2026-06-28 (config defaults changed to `gaul_admin/`) | ADR-049 pipeline alignment |
@@ -1734,6 +1736,12 @@ The cause is that the stamp writes `.zattrs` and never updates `.zmetadata`. A r
 
 A guard now exists for the export: `test_consolidated_metadata_agrees_with_the_store` compares every metadata file on disk with its copy in `.zmetadata` (#675). **It does not cover the stamp script**, which no test runs and which can still make the two copies disagree. The script is deleted by #682 after the first export under the new release; until then it should not be run.
 
+### Update 2026-12-04 — the export writes the identity, and the stamp is gone
+
+Checked over HTTP on 2026-12-02, after the first export under v1.22.0: `.zmetadata` carries all seven `build_*` fields, with `build_tag` v1.22.0 and `build_identity_source` "export". So a consumer using xarray can now name the build. The stamp script and `stamped_build_identity` were deleted on 2026-12-04 (#682, PR #710), so the two copies can no longer be made to disagree by it.
+
+Our half of "What would close this" is done. The entry stays open because the other half, a consumer recording `build_commit` or `source_digest` with its results, is theirs (#753). Two weaknesses remain in the identity itself: `build_tree_dirty` is null on a clean tree (#709), and an export that follows a skipped assembly labels older numbers with the newer release (#711). The published identity values are untested (#712).
+
 ### What would close this
 
 The pipeline version and deploy tag added to the served attributes (#620, epic #632), and at least one consumer asserting `source_digest` in place of a single-cell fingerprint. The second half is theirs, and is recorded in #753.
@@ -1784,13 +1792,20 @@ Cross-ref: C-376 and story 3 of epic #673 (#676), whose declared UCDP versions a
 
 **Trigger:** A consumer or outside reader takes a row of `reference/country_month.csv` as a country's total: compares it with ucdp.uu.se or acleddata.com, or reports a per-country ACLED or population figure from it.
 
-**Location:** `write_country_month` in `scripts/export_reference_data.py`, called with the `land_gaul` cells; the served `region_land_gaul.csv`. GitHub: #699 (which cells to count — held open), #698 (why `land` leaves the 53 codes out).
+**Location:** `write_country_month` (now `sum_unit_tables`, #725) in `scripts/export_reference_data.py`, called with the `land_gaul` cells; the served `region_land_gaul.csv`. GitHub: #699 (which cells to count — held open), #698 (why `land` leaves the 53 codes out).
 
 **Tier 3, not 2.** The table equals what `land` and `land_gaul` requests already return, so no model's input changes; the gap is stated in the served `index.json` and in ADR-055's amendment; for UCDP, the forecast target, it is at most 3%. It is above Tier 4 because the number is wrong for its natural reading with no error signal, and some countries lose almost all of a feature.
 
 **Measured on 2026-12-01 (2025 data):** 53 of 255 codes have no `land_gaul` cell, among them Puerto Rico (about 3.3 M people, 276 ACLED events), Réunion, Guadeloupe, Mayotte, French Polynesia and New Caledonia. Share of ACLED events outside `land_gaul`: Greenland 100%, Martinique 94%, Viet Nam 93%, French Guiana 93%. Population: 14 countries lose over 5%, 8 over 20%.
 
 **What would close this:** #698 explains or fixes the `land` region, and #699 is decided after use: keep, switch definition, or add a second file. A switch after consumers adopt the file should add a file, not change this one.
+
+
+### Update 2026-12-07: the cause is removed in code, effective on the next run
+
+Story 3 of epic #720 (#723, PR #737) and ADR-057 make the table's cell set a declared setting, `region_definitions/regions.toml`, with value `gaul_coded`: every cell GAUL gives a country. The 53 codes with no `land_gaul` cell gain rows, and partly cut countries gain their coded cells outside PRIO-GRID land (measured on the served store on 2026-12-07: 30,836 such cells, 9.6 M people, mostly Antarctica 25,444 and Greenland 3,036). The cause was PRIO-GRID's CShapes-based land, not GAUL (#668).
+
+The entry stays open until a release carrying #723 is deployed and a run publishes the new table (#730), then closes with that run's evidence. Remaining divergence from the sources' own country totals is a different question: our country comes from coordinates, not from the source's country field (#592).
 
 Cross-ref: C-301 (the same function's conservation check). GitHub: #699, #698, #679.
 
@@ -5113,6 +5128,31 @@ exists for small candidate versions and is loose for annual by inheritance, not 
 **Source:** `/code-review` on #596, 2026-11-18. Confirmed by reading the supersession condition
 and the harvest tolerances; the shortfall scenario itself is reasoned, not reproduced.
 
+
+
+### C-380: A rollback leaves reference files that only the newer exporter writes served, stale and unlisted
+
+**Source:** `/code-review` on PR #742 (story 5 of epic #720, #725), 2026-12-11, checked by running the new exporter and then the pre-PR exporter into one directory.
+
+**Trigger:** A deploy rolls back to a tag older than the release that adds `admin1_month.parquet`, or a later release adds a served file and is then rolled back.
+
+**Location:** the stale-file removal at the end of `main` in `scripts/export_reference_data.py`, which covers `region_*.csv` only.
+
+**Tier 3, not 4.** A consumer reading the stale file gets totals from an older store, with no error, after the next run (16181 against 32362 in the review's probe). Not Tier 2: it needs a rollback past this release, and none is recorded. Since #725 the file carries the store's `contract_version` and `build_commit` in its Parquet metadata, so it can be detected, but nothing removes it.
+
+**What would close this:** the exporter removes every served file it does not write, not only region files, or rollbacks clear the reference directory.
+
+### C-381: The reference step needs GAUL's L1 attribute table, and the harvest does not restore it once its per-cell tables are cached
+
+**Source:** `/code-review` on PR #742 (#725), 2026-12-11, checked by deleting the L1 folder with the per-cell tables cached and running `harvest_gaul.py`.
+
+**Trigger:** Someone deletes the GAUL shapefiles under `data/raw/gaul_admin/shapefiles` to free disk on the server.
+
+**Location:** `count_admin1_units_without_cells` in `scripts/export_reference_data.py`; the cache check in `src/datafactory_harvester/sources/gaul_admin.py`.
+
+**Tier 4.** It fails red at once, with `harvest_gaul.py --force` named in the message. The cost is a failed monthly run and a reference set left at the previous store while the grid is new, until someone acts.
+
+**What would close this:** the harvest re-downloads L1 when its attribute table is missing, or the unit list is kept as a small tracked file.
 
 ## Deferred by Design
 

@@ -486,7 +486,12 @@ See ADR-018 for the rationale.
    - **Grace period:** 48 hours (the run takes ~6 hours; 48h still leaves
      room for delays, restarts, and weekend non-response)
    - **Tags:** `views`, `datafactory`, `hetzner`
-3. Copy the ping URL: `https://hc-ping.com/<uuid>`
+3. Under **Integrations**, keep exactly one e-mail integration, to the
+   alerts mailbox `simmaa.alerts@gmail.com`, and none to the work
+   address. Leave periodic reports and reminders **off**: they go to the
+   login address, not to the integration, so they would land outside the
+   alerts mailbox. As configured since 2026-12-07 (#713).
+4. Copy the ping URL: `https://hc-ping.com/<uuid>`
 
 #### Set the environment variable
 
@@ -628,7 +633,7 @@ This runs 10 checks against the remote server:
 | 4. Metadata | `.zmetadata` returns valid JSON |
 | 5. Dataset attributes | CRS, resolution, source, feature count |
 | 6. Dimensions | 456 months, 360 lat, 720 lon |
-| 7. Variables | 6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 22 V-Dem + 4 SHDI + 34 static + 3 admin = 79 |
+| 7. Variables | 6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 23 V-Dem + 4 SHDI + 34 static + 3 admin = 80 |
 | 8. Data access | xarray opens store, loads 1 chunk |
 | 9. Data sanity | ged_sb_best has plausible non-zero values |
 | 10. Status page | `status.html` is served without authentication |
@@ -980,7 +985,10 @@ The script has an error trap. If any step fails:
 1. A file `logs/pipeline_failure.json` is written with the step name,
    exit code, and timestamp
 2. The console/log shows `PIPELINE FAILED at step: <name>`
-3. If `ALERT_EMAIL` is set and `mail` is installed, an email is sent
+3. If `ALERT_EMAIL` is set and `mail` is installed, an email is sent.
+   No `mail` command is installed on views-datafactory-00 (checked
+   2026-12-07), so this step sends nothing there; the healthchecks.io
+   alert in section 4.6 is the one that reaches you.
 
 **Data is never corrupted by a failure.** The old data from the
 previous month stays in place. Consumers continue to see the last

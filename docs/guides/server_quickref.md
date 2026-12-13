@@ -64,6 +64,15 @@ was used (`deploy_tag_override: true`) and which release was newest. A tag that
 is not a release tag, or not found after `git fetch --tags`, is refused even
 with the override.
 
+**After a release that adds a published field, the next run re-exports in full.**
+Since #671 the ADR-041 skip gate also reads the store's combined metadata
+(`.zmetadata`) whenever the digests say "skip". A store that lacks a field
+the running release publishes, or whose published viewpoint declarations
+differ from what assembly carried, is exported again instead of skipped
+(`why_store_metadata_is_stale` in `export_zarr.py`). So the first monthly run
+after a release that adds a published field re-exports in full, which took
+about five hours on 2026-10-16 — expected, once.
+
 ## Run the pipeline
 
 **Start tmux first. Not optional.** The run takes about six hours and SSH will
@@ -271,7 +280,7 @@ A forgotten step fails a check instead of being found by a consumer.
 That last command must print `223,Afghanistan,AFG`. If it prints nothing, the
 symlink or the generation step did not happen.
 
-Ten files are written:
+Twelve files are written:
 
 | File | Rows | What it is |
 |---|---:|---|
@@ -281,9 +290,11 @@ Ten files are written:
 | `macro_regions.csv` | 268 | which countries each macro-region claims |
 | `region_land.csv` | 64,818 | the cells of `land`, each with its `gaul0_code` (-1 where the cell has no country) |
 | `region_land_gaul.csv` | 64,742 | the cells of `land_gaul`, each with its `gaul0_code` |
+| `region_gaul_coded.csv` | 95,578 | every cell GAUL gives a country, land or not, each with its `gaul0_code` (ADR-057) |
 | `region_africa_me_legacy.csv` | 13,110 | |
 | `region_africa_me_gaul.csv` | 13,105 | |
-| `country_month.csv` | 92,112 on the 2026-12-01 store (202 countries × 456 months) | each extensive feature summed per country and month over the `land_gaul` cells (ADR-055) |
+| `country_month.csv` | 92,112 on the 2026-12-01 store (202 countries × 456 months, over `land_gaul`) | each extensive feature summed per country and month over the cells of its declared region, `gaul_coded` since #723 (ADR-057); more countries from the next run |
+| `admin1_month.parquet` | about 1.16 million expected (2,550 admin-1 units × 456 months), from the first run after #725 is deployed | each extensive feature summed per GAUL admin-1 unit and month over the same cells as `country_month.csv`; Parquet (zstd), about 11 MB; keyed by `month_id`, `gaul1_code` and `gaul0_code`, and the build refuses to publish it unless it sums to `country_month.csv` |
 | `index.json` | — | names the others, so a consumer can discover them |
 
 `global` is **not** written: it is every cell, 1 to 259,200. Since #669 one
@@ -293,11 +304,11 @@ from `gaul0_countries.csv`, and one macro-region's are a filter on the codes
 the exported store, so it is the grid's own; the run refuses if the region
 definitions and the store disagree about which land cells have a country.
 
-The region files list **land cells only**. The package's
+`region_land.csv` and `region_land_gaul.csv` list **PRIO-GRID land cells
+only**. `region_gaul_coded.csv` lists every cell GAUL gives a country, land
+or not, and it is what `country_month.csv` adds up (ADR-057). The package's
 `load_region_pgids("<country>")` returns every grid cell with that country's
-code, sea cells included: measured on 2026-12-01, 4,771 more cells across
-97 of the 202 countries (#590). Someone moving from the package to the file gets the land
-cells.
+code, which is the `region_gaul_coded.csv` set for that country (#590).
 
 **`index.json` also states three things about country coding that surprise
 people** — small states with no cells at all, contested places folded into the
@@ -308,70 +319,28 @@ claims and the grid does not have.
 
 Re-run step 2 after any GAUL re-harvest. Step 1 is once only.
 
-## Stamp build identity onto the current store
+## Build identity on the served store
 
-The store records when it was exported but not **which release built it**, so
-a consumer can say when they read the data and not what they read. That gap
-cost real work on 2026-11-25 (#648) and is tracked in #620 and #656.
-
-`export_zarr.py` now writes the identity as it writes the store — but only on
-an export, and the pipeline exports on the 21st. To put it on the store that
-is being served today, without a five-hour re-export:
-
-**You have to say which release built it, and it is not the one deployed
-now.** Check `export_timestamp` on the store, then find the tag that was
-deployed on that date. The store served as of 2026-11-29 was exported
-2026-11-22; v1.19.0 was tagged 2026-11-20 and v1.20.0 on 2026-11-24, so
-v1.19.0 ran that export. Substitute accordingly if the store has changed.
-
-```bash
-# Read the export date off the store
-curl -s -n http://204.168.219.108/grid.zarr/.zattrs | python3 -m json.tool | grep export_timestamp
-```
-
-```bash
-# Look first — this changes nothing
-sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/stamp_build_identity.py --built-by v1.19.0 --dry-run'
-```
-
-```bash
-# Then write
-sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && uv run python scripts/stamp_build_identity.py --built-by v1.19.0'
-```
+Every export writes which release built the store into its metadata:
+`build_tag`, `build_commit` and the other `build_*` fields, with
+`build_identity_source: "export"` (`resolve_build_identity` in
+`datafactory_provenance`). There is nothing to run by hand.
 
 ```bash
 # Verify from your laptop
-curl -s -n http://204.168.219.108/grid.zarr/.zattrs | python3 -m json.tool | grep build_
+curl -fsS -n http://204.168.219.108/grid.zarr/.zmetadata | python3 -c "import json,sys; a=json.load(sys.stdin)['metadata']['.zattrs']; print({k: v for k, v in a.items() if k.startswith('build_')})"
 ```
 
-`.zattrs` gains keys and loses none. Every reader in this repository reads
-named keys, and the ADR-041 export-skip gate reads only `source_digest`,
-which is untouched — verified by running the gate against a stamped store
-and against a deliberately broken one.
+A correct result shows `build_tag` as the deployed release (for example
+`v1.22.0`, not `None`) and `build_identity_source` as `export`. `-f` makes a
+missing credential fail as an HTTP 401 instead of a JSON error that looks like
+a broken store.
 
-Since #671 the skip gate also reads the store's combined metadata
-(`.zmetadata`) whenever the digests say "skip". A store that lacks a field
-the running release publishes, or whose published viewpoint declarations
-differ from what assembly carried, is exported again instead of skipped
-(`why_store_metadata_is_stale` in `export_zarr.py`). A stamped store is one
-of these: its stamp is in `.zattrs` only. So the first monthly run after a
-release that adds a published field re-exports in full, which took about
-five hours on 2026-10-16 — expected, once.
-
-The script will not read the release off the current checkout. That was its
-first design and it was wrong: the box is checked out at whatever is deployed
-today, so stamping the 2026-11-22 store on 1 December would have written the
-December release as its producer. False, and a consumer reading a tag
-believes the tag. It now records only what you state, after confirming such a
-tag exists here — which catches a typo — and `--built-by-unknown` writes
-`build_tag: null` with the reason, for a store whose producer is genuinely
-not known.
-
-A stamp is marked `build_identity_source: "stamped"` rather than `"export"`,
-and leaves `build_tree_dirty` and `build_package_version` null, because a
-past build's working tree and installed wheel cannot be observed now. Values
-written during an export say `"export"` and carry every field, because there
-the running checkout really is the producer. Consumers can tell them apart.
+On 2026-11-30 the identity was stamped onto the store exported on 2026-11-22
+by a one-off script, because that store predated the feature. The stamp
+reached `.zattrs` but not `.zmetadata`, so readers that open the store with
+xarray, which reads `.zmetadata`, never saw it. The export of 2026-12-02 wrote the identity itself, and the
+script was deleted on 2026-12-04 (#682).
 
 ## Check health
 

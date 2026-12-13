@@ -12,6 +12,7 @@ How to get conflict data from the data factory into your training script, experi
 | **Run metric-lab experiments** | `load_dataset(output_format="feature_frame")` | FeatureFrame (numpy arrays with identifiers) |
 | **Explore data interactively** | `load_dataset(output_format="dataframe")` | pandas DataFrame with MultiIndex |
 | **Access from remote server** | Any of the above with `data_dir="http://..."` | Same formats, loaded over HTTP |
+| **Read the served data with nothing installed from this repository** (ADR-054) | `notebooks/reading_without_installing.ipynb` | xarray Dataset and pandas tables, read with standard libraries |
 
 ---
 
@@ -196,7 +197,7 @@ result = load_dataset(
     region="land",                          # geographic filter
     start=None,                             # time range start (inclusive)
     end=None,                               # time range end (inclusive)
-    features=None,                          # feature subset (None = all 79)
+    features=None,                          # feature subset (None = all 80)
     output_format="feature_frame",          # "feature_frame" or "dataframe"
     data_dir=Path("data/assembled"),        # local path or zarr URL
     gaul_dir=Path("data/raw/gaul_admin"),   # GAUL admin data
@@ -326,7 +327,13 @@ This uses the GAUL admin boundary Parquet files to identify which PRIO-GRID cell
 
 ## Server endpoints
 
-The server at `http://204.168.219.108` serves the grid at `/grid.zarr`: **79 features** (6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 22 V-Dem + 4 SHDI + 34 static + 3 GAUL), from `data/assembled/`. Beside it, `/reference/` holds the region files, the code tables and the country-month table; `/reference/index.json` lists them.
+The server at `http://204.168.219.108` serves the grid at `/grid.zarr`: **80 features** (6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S + 23 V-Dem + 4 SHDI + 34 static + 3 GAUL), from `data/assembled/`. Beside it, `/reference/` holds the region files, the code tables, the country-month table and the admin-1-month table; `/reference/index.json` lists them.
+
+`country_month.csv` also carries each country's V-Dem and SHDI values beside the sums (#727). These are not sums. V-Dem is the one value every cell of the country holds on the grid; the export refuses a country whose cells disagree. SHDI is GDL's own national value, joined through ISO3, not the grid's subnational values, and is empty after GDL's last year (2023 in the release harvested on 2026-12-11; `index.json` gives it as `last_year`). `index.json` gives each column's aggregation type under `agg_types`, and under `country_values` lists what these columns cannot hold: the V-Dem units with no cells in the grid's years (nine, among them The Gambia and Luxembourg), the countries with V-Dem gaps, and the countries GDL gives no national SHDI (72 of 255, mostly territories, measured 2026-12-11). Static features have no monthly country value and are not in the table. The V-Dem columns include the held months after V-Dem's last year, with `vdem_age_months` beside them; `index.json` gives the error of holding under `country_values.vdem.held` (#740).
+
+`/reference/admin1_month.parquet` holds each extensive feature summed per GAUL admin-1 unit (province) and month, over the same cells as `country_month.csv`. It is Parquet, not CSV, because as CSV it would be about 85 MB. Reading it needs a Parquet reader: pandas with `pyarrow` installed, R's `arrow` package, or DuckDB. Its file metadata carries the `contract_version` and `build_commit` of the store it was built from. Each row carries `gaul1_code`, named in `gaul1_admin1.csv`, and the unit's country, `gaul0_code`. Adding up one month's rows for a `gaul0_code` gives that country's sums in `country_month.csv`, to within float32 rounding; the export checks this, and that every unit has a row for every month, before publishing. The negative `gaul1_code` values -3727 to -3730 are not missing values: they are synthetic codes for parts of the Azores that GAUL 2024 leaves out, with polygons from Natural Earth, not FAO (ADR-043). Some GAUL provinces win no cell: each cell goes to the single district with the largest share of it, and none of their districts has the largest share of any cell. They have no rows, and their events are in a neighbouring unit's rows. `index.json` gives their number (#725).
+
+`notebooks/reading_without_installing.ipynb` reads all of this with `xarray`, `pandas` and `~/.netrc` only: the build identity, months by `month_id`, one country's cells, and the country-month table checked against the grid.
 
 **Withdrawn 2026-12-01:** `/dataframe.parquet`, a table of the six UCDP features only. Its `month_id` was year × 12 + month (23869–24324) instead of the VIEWS month id (109–564), and nothing in the platform read it (#680). A grid-cell table is one read of `grid.zarr` away: `load_dataset(output_format="dataframe")`, or any zarr reader.
 
@@ -351,7 +358,7 @@ See [ADR-025](../ADRs/025_country_identity_gaul.md) and C-149 in the risk regist
 
 ## Feature inventory
 
-The assembled grid contains 79 features across eight groups:
+The assembled grid contains 80 features across eight groups. The store attribute `feature_units` gives each one's unit, in the order of `feature_order` (since `contract_version` 1.1.0, #728). A unit starting with `code:` is an identifier, not a quantity. The evidence for each unit is in the source's page under `docs/sources/`.
 
 ### UCDP conflict events (6 features)
 
@@ -364,7 +371,7 @@ The assembled grid contains 79 features across eight groups:
 | `ged_os_count` | One-sided violence events (count) |
 | `ged_os_best` | One-sided violence fatalities (best estimate) |
 
-These are monthly counts and fatality estimates from UCDP/GED, filtered by the production parity viewpoint (priogrid_gid >= 1, type_of_violence <= 3, where_prec not in {4, 6}).
+These are monthly counts and fatality estimates from UCDP/GED, filtered by the production parity viewpoint (priogrid_gid >= 1, type_of_violence <= 3, where_prec not in {4, 6}). A `_count` is not a count of distinct events: an event the viewpoint spreads over several months or cells counts once in each cell-month it reaches, while its deaths are divided among them, so the `_best` totals are conserved and the `_count` totals are not.
 
 ### ACLED conflict events (8 features)
 
@@ -385,19 +392,19 @@ These are monthly counts and fatality estimates from UCDP/GED, filtered by the p
 |---------|-------------|
 | `ghspop_pop_count` | Population count per cell (GHS-POP, JRC/Copernicus) |
 
-Population grid from the EU Joint Research Centre Global Human Settlement Layer. 5-year epochs interpolated to monthly. NaN for ocean cells.
+Population grid from the EU Joint Research Centre Global Human Settlement Layer, in persons. 5-year epochs interpolated to monthly. Cells with no population, ocean included, hold 0, not NaN: the grid is zero-filled.
 
 ### GHS-BUILT-S built-up surface (1 feature)
 
 | Feature | Description |
 |---------|-------------|
-| `ghsbuilts_built_area` | Built-up surface area per cell (GHS-BUILT-S, JRC/Copernicus) |
+| `ghsbuilts_built_area` | Built-up surface area per cell, in m² (GHS-BUILT-S, JRC/Copernicus) |
 
-Built-up surface area from the EU Joint Research Centre Global Human Settlement Layer. 5-year epochs interpolated to monthly. NaN for ocean cells.
+Built-up surface area from the EU Joint Research Centre Global Human Settlement Layer: the built-up square metres of the cell's pixels, summed, so it adds up over cells like population (extensive since 2026-12-07, #724). 5-year epochs interpolated to monthly. Cells with no built-up surface, ocean included, hold 0, not NaN (checked on the served store, 2026-12-07).
 
-### V-Dem democracy indicators (22 features)
+### V-Dem democracy indicators (22 features and their age)
 
-**Scale types:** V-Dem features use two distinct scales. 17 features are bounded indices in [0, 1] (higher = more democratic). 5 accountability features use an interval scale centered near 0 with approximate range [-2.3, +2.3] (V-Dem's additive polyarchy measurement model). Do not normalize interval-scale features to [0, 1] — this clips meaningful variation.
+**Scale types:** V-Dem features use two distinct scales. 17 features are bounded indices in [0, 1] (higher = more of what the index names; for the exclusion, corruption and clientelism indices that is less democratic). 5 accountability features use an interval scale centered near 0 with approximate range [-2.3, +2.3] (V-Dem's additive polyarchy measurement model). Do not normalize interval-scale features to [0, 1] — this clips meaningful variation.
 
 | Feature | Description | Scale |
 |---------|-------------|-------|
@@ -428,6 +435,8 @@ Built-up surface area from the EU Joint Research Centre Global Human Settlement 
 
 V-Dem (Varieties of Democracy) v16 indicators. Country-year data mapped to PRIO-GRID cells via GAUL ISO3 crosswalk and expanded to monthly. NaN for countries/years not covered by V-Dem.
 
+**Held months, and `vdem_age_months` (#740).** Past V-Dem's last observed year, each country V-Dem observed in that year keeps that year's values for at most 12 months, so a forecast has a value at its origin. The 23rd V-Dem feature, `vdem_age_months`, says per cell-month how many months the value has been held: 0 when observed, 1–12 when held. To refuse held values, keep rows where it is 0. `last_valid_vdem_month_id` remains the last observed month. The error of holding, measured in every build by holding the year before the last over the last, is in the store attribute `vdem_viewpoint.hold.backtest` and in `reference/index.json`. Features whose error cannot be measured (the † exclusion features in v16) are not held. SHDI is never held: its last year is too far back (ADR-052, amendment of 2026-12-11).
+
 ### SHDI subnational human development (4 features)
 
 | Feature | Description | Scale |
@@ -446,26 +455,26 @@ GDL SHDI v10.2 indicators. Admin-1 data (1,801 GDL regions) mapped to PRIO-GRID 
 | `agri_gc` | Agricultural land cover (%) |
 | `aquaveg_gc` | Aquatic vegetation cover (%) |
 | `barren_gc` | Barren land cover (%) |
-| `cmr_max`, `cmr_mean`, `cmr_min`, `cmr_sd` | Child mortality rate (max/mean/min/stdev) |
-| `diamprim_s`, `diamsec_s` | Diamond deposits (primary/secondary) |
+| `cmr_max`, `cmr_mean`, `cmr_min`, `cmr_sd` | Child malnutrition, % of children (max/mean/min/stdev) |
+| `diamprim_s`, `diamsec_s` | Diamond deposits (primary/secondary; 1 = found, 0 = not) |
 | `forest_gc` | Forest cover (%) |
-| `gem_s` | Gemstone deposits |
-| `goldplacer_s`, `goldsurface_s`, `goldvein_s` | Gold deposits (placer/surface/vein) |
-| `growend`, `growstart` | Growing season (end/start month) |
-| `harvarea` | Harvested area |
+| `gem_s` | Gemstone deposits (1 = found, 0 = not) |
+| `goldplacer_s`, `goldsurface_s`, `goldvein_s` | Gold deposits (placer/surface/vein; 1 = found, 0 = not) |
+| `growend`, `growstart` | Growing season of the main crop (end/start month, 1–12; 0 = none) |
+| `harvarea` | Harvested area of the main crop (hectares) |
 | `herb_gc` | Herbaceous cover (%) |
-| `imr_max`, `imr_mean`, `imr_min`, `imr_sd` | Infant mortality rate (max/mean/min/stdev) |
+| `imr_max`, `imr_mean`, `imr_min`, `imr_sd` | Infant mortality, deaths per 10,000 live births (max/mean/min/stdev) |
 | `landarea` | Land area (km2) |
-| `maincrop` | Main crop type |
-| `mountains_mean` | Mountain terrain (mean elevation) |
-| `petroleum_s` | Petroleum deposits |
-| `rainseas` | Rainfall seasonality |
+| `maincrop` | Main crop: a MIRCA2000 crop class code, 1–52 (0 = none) |
+| `mountains_mean` | Mountainous share of the cell, 0–1 |
+| `petroleum_s` | Onshore petroleum deposits (1 = found, 0 = not) |
+| `rainseas` | Starting month of the rainy season (1–12) |
 | `shrub_gc` | Shrub cover (%) |
-| `ttime_max`, `ttime_mean`, `ttime_min`, `ttime_sd` | Travel time to nearest city (max/mean/min/stdev) |
+| `ttime_max`, `ttime_mean`, `ttime_min`, `ttime_sd` | Travel time to the nearest major city, minutes (max/mean/min/stdev) |
 | `urban_gc` | Urban land cover (%) |
 | `water_gc` | Water cover (%) |
 
-These are time-invariant — the same value for every month in the grid.
+These are time-invariant — the same value for every month in the grid. A cell PRIO-GRID gives no value holds 0, not NaN. For some features 0 is then also a real value (`mountains_mean`) or a value the unit cannot take (`imr_*`, `cmr_*`); this is open as #747.
 
 ### GAUL administrative boundaries (3 features)
 

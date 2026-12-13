@@ -17,6 +17,7 @@ from datafactory_provenance.source_registry import (
     SourceEntry,
     get_all_features,
     get_feature_agg_type_map,
+    get_feature_unit_map,
     get_required_env_vars,
     get_source_slo,
     validate_preflight,
@@ -32,6 +33,7 @@ class TestSourceEntry:
             required_env_vars=("TOKEN",),
             features=("feat_a",),
             feature_agg_types=("extensive",),
+            feature_units=("events",),
             slo_hours=744,
         )
         assert entry.name == "test"
@@ -84,10 +86,10 @@ class TestPipelineSources:
         dupes = [f for f in set(all_feats) if all_feats.count(f) > 1]
         assert not dupes, f"duplicate features: {dupes}"
 
-    def test_feature_count_is_79(self) -> None:
+    def test_feature_count_is_80(self) -> None:
         """6 UCDP + 8 ACLED + 1 GHS-POP + 1 GHS-BUILT-S
-        + 22 V-Dem + 4 SHDI + 34 static + 3 admin = 79."""
-        assert len(get_all_features()) == 79
+        + 23 V-Dem + 4 SHDI + 34 static + 3 admin = 80."""
+        assert len(get_all_features()) == 80
 
     def test_shdi_has_four_features(self) -> None:
         """SHDI contributes 4 features to the grid."""
@@ -155,24 +157,14 @@ class TestFeatureAggTypes:
                     f"{s.name}: invalid agg type {agg_type!r}"
                 )
 
-    def test_map_returns_79_entries(self) -> None:
+    def test_map_returns_80_entries(self) -> None:
         agg_map = get_feature_agg_type_map()
-        assert len(agg_map) == 79
+        assert len(agg_map) == 80
 
     def test_map_covers_all_features(self) -> None:
         agg_map = get_feature_agg_type_map()
         all_feats = get_all_features()
         assert set(agg_map.keys()) == set(all_feats)
-
-    def test_extensive_count_is_15(self) -> None:
-        agg_map = get_feature_agg_type_map()
-        extensive = [f for f, t in agg_map.items() if t == "extensive"]
-        assert len(extensive) == 15
-
-    def test_intensive_count_is_27(self) -> None:
-        agg_map = get_feature_agg_type_map()
-        intensive = [f for f, t in agg_map.items() if t == "intensive"]
-        assert len(intensive) == 27
 
     def test_static_count_is_37(self) -> None:
         agg_map = get_feature_agg_type_map()
@@ -193,9 +185,29 @@ class TestFeatureAggTypes:
         agg_map = get_feature_agg_type_map()
         assert agg_map["ghspop_pop_count"] == "extensive"
 
-    def test_ghsbuilts_is_intensive(self) -> None:
+    def test_ghsbuilts_is_extensive(self) -> None:
+        # It is summed square metres (ghsbuilts_v1, aggregation "sum"), not
+        # a fraction: it adds up over cells (#724).
         agg_map = get_feature_agg_type_map()
-        assert agg_map["ghsbuilts_built_area"] == "intensive"
+        assert agg_map["ghsbuilts_built_area"] == "extensive"
+
+    def test_the_extensive_features_are_exactly_these(self) -> None:
+        # Pinned by name, not by count: a swap that keeps the totals (one
+        # count declared intensive, one index declared extensive) would
+        # otherwise pass. With the 80-feature and static-37 tests, this also
+        # fixes the intensive set. That the built-up area is a sum of m² is
+        # tested in test_ghsbuilts_viewpoint.py, on the aggregation helper
+        # (TestAggregationConservationGreen) and end to end only by
+        # test_large_uint32_full_flow (#724).
+        agg_map = get_feature_agg_type_map()
+        extensive = {f for f, t in agg_map.items() if t == "extensive"}
+        assert extensive == {
+            "ged_sb_best", "ged_ns_best", "ged_os_best",
+            "ged_sb_count", "ged_ns_count", "ged_os_count",
+            "acled_count", "acled_battles", "acled_explosions", "acled_vac",
+            "acled_protests", "acled_riots", "acled_strategic", "acled_fatalities",
+            "ghspop_pop_count", "ghsbuilts_built_area",
+        }
 
     def test_vdem_features_are_intensive(self) -> None:
         agg_map = get_feature_agg_type_map()
@@ -229,6 +241,7 @@ class TestFeatureAggTypes:
                 name="bad",
                 features=("a",),
                 feature_agg_types=("unknown",),
+                feature_units=("events",),
             )
 
     def test_custom_sources(self) -> None:
@@ -237,10 +250,63 @@ class TestFeatureAggTypes:
                 name="a",
                 features=("x", "y"),
                 feature_agg_types=("extensive", "intensive"),
+                feature_units=("events", "index, 0-1"),
             ),
         )
         agg_map = get_feature_agg_type_map(sources)
         assert agg_map == {"x": "extensive", "y": "intensive"}
+
+
+class TestFeatureUnits:
+    """Each feature's unit (ADR-054 §2, #728)."""
+
+    def test_every_feature_has_a_unit(self) -> None:
+        units = get_feature_unit_map()
+        assert list(units) == list(get_all_features())
+        assert all(u.strip() for u in units.values())
+
+    def test_the_counts_and_deaths_say_so(self) -> None:
+        units = get_feature_unit_map()
+        assert units["ged_sb_best"] == "deaths (UCDP best estimate)"
+        assert units["ged_sb_count"].startswith("events")
+        assert units["acled_battles"] == "events"
+        assert units["ghspop_pop_count"] == "persons"
+        assert units["ghsbuilts_built_area"] == "m2 of built-up surface"
+
+    def test_the_judgments_of_issue_689(self) -> None:
+        # Where PRIO-GRID's stated unit is not published as stated, and the
+        # V-Dem scale split; docs/sources/ holds the evidence for each.
+        units = get_feature_unit_map()
+        assert units["mountains_mean"] == "proportion of the cell, 0-1"
+        assert units["imr_mean"] == "infant deaths per 10,000 live births"
+        assert units["vdem_v2x_libdem"] == "index, 0-1"
+        assert units["vdem_v2x_horacc"].startswith("interval scale, unbounded")
+        assert units["vdem_age_months"] == "months since last observed"
+
+    def test_the_codes_say_they_are_not_quantities(self) -> None:
+        units = get_feature_unit_map()
+        codes = {f for f, u in units.items() if u.startswith("code:")}
+        assert codes == {"maincrop", "gaul0_code", "gaul1_code", "gaul2_code"}
+        assert all("not a quantity" in units[f] for f in codes)
+
+    def test_a_missing_unit_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="feature_units length"):
+            SourceEntry(
+                name="bad",
+                features=("a", "b"),
+                feature_agg_types=("extensive", "extensive"),
+                feature_units=("events",),
+            )
+
+    @pytest.mark.parametrize("unit", ["", "   ", None])
+    def test_an_empty_or_null_unit_is_refused(self, unit: object) -> None:
+        with pytest.raises(ValueError, match="has no unit"):
+            SourceEntry(
+                name="bad",
+                features=("a",),
+                feature_agg_types=("extensive",),
+                feature_units=(unit,),  # type: ignore[arg-type]
+            )
 
 
 class TestGetSourceSlo:
@@ -275,11 +341,13 @@ class TestGetAllFeatures:
                 name="a",
                 features=("x", "y"),
                 feature_agg_types=("extensive", "intensive"),
+                feature_units=("events", "index, 0-1"),
             ),
             SourceEntry(
                 name="b",
                 features=("z",),
                 feature_agg_types=("static",),
+                feature_units=("km2",),
             ),
         )
         assert get_all_features(sources) == ("x", "y", "z")

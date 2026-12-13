@@ -14,6 +14,7 @@ Ref: ADR-024 (grid invariants), ADR-029 (GHS-POP source).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tempfile
@@ -33,7 +34,11 @@ from datafactory_priogrid.temporal_generator import (
     DEFAULT_TEMPORAL_CONFIG,
     generate_time_steps,
 )
-from datafactory_provenance import VIEWS_EPOCH_YEAR, compute_file_digest
+from datafactory_provenance import (
+    VIEWPOINT_DECLARATION_KEY,
+    VIEWS_EPOCH_YEAR,
+    compute_file_digest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +151,30 @@ def compile_pregridded(config: PregriddedCompilationConfig) -> Path:
     for feat in config.features:
         needed_cols.add(feat.value_field)
 
-    available_cols = set(pq.read_schema(config.source_path).names)
+    source_schema = pq.read_schema(config.source_path)
+    available_cols = set(source_schema.names)
+
+    # What the viewpoint says shaped it, read from the file whose digest was
+    # just taken, carried on to assembly (ADR-054 §2). V-Dem declares how it
+    # held values past its last year (#740); a source that declares nothing
+    # has no key.
+    viewpoint_declaration = None
+    declared = (source_schema.metadata or {}).get(VIEWPOINT_DECLARATION_KEY)
+    if declared is not None:
+        try:
+            viewpoint_declaration = json.loads(declared)
+            problem = "is not a JSON object"
+        except json.JSONDecodeError as exc:
+            problem = f"is not valid JSON ({exc})"
+        if not isinstance(viewpoint_declaration, dict):
+            err_msg = (
+                f"{config.source_path} carries a viewpoint declaration that "
+                f"{problem}; it cannot be carried towards the published "
+                f"store. Rebuild the viewpoint."
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg)
+
     missing_cols = needed_cols - available_cols
     if missing_cols:
         err_msg = (
@@ -273,6 +301,7 @@ def compile_pregridded(config: PregriddedCompilationConfig) -> Path:
             n_placed=n_placed,
             n_skipped_spatial=n_skipped_spatial,
             n_skipped_temporal=n_skipped_temporal,
+            viewpoint=viewpoint_declaration,
         )
 
         logger.info(

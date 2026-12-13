@@ -246,7 +246,9 @@ pgid = int(ds["pgid"].sel(lat=9.0, lon=38.7, method="nearest"))
 
 ## Data variables (features)
 
-The dataset contains 51 features from four sources:
+The dataset contains 80 features from eight sources; the
+[consumer data guide](consumer_data_guide.md) lists all of them. Some
+of them:
 
 **UCDP conflict (6 features):**
 - `ged_sb_count` / `ged_sb_best` — state-based violence (type 1)
@@ -275,6 +277,17 @@ Terrain, resources, land cover variables. Static across time
 
 These are categorical integers stored as float32. Use them for
 masking (e.g., select all cells in country X), not arithmetic.
+
+**Units:** the attribute `feature_units` gives each feature's unit,
+in the order of `feature_order` (since `contract_version` 1.1.0):
+
+```python
+units = dict(zip(ds.attrs["feature_order"], ds.attrs["feature_units"]))
+units["ged_sb_best"]   # 'deaths (UCDP best estimate)'
+```
+
+A unit that starts with `code:` is an identifier, not a quantity:
+do not add or average it.
 
 **Feature ordering:** Zarr stores have no intrinsic variable order.
 When accessing features via `load_dataset()`, the order depends on

@@ -40,6 +40,7 @@ import zarr
 
 from datafactory_provenance.build_identity import resolve_build_identity
 from datafactory_provenance.constants import CONTRACT_VERSION, VIEWS_EPOCH_YEAR
+from datafactory_provenance.skip import ucdp_bound_digest
 
 # ── What this export publishes ─────────────────────────────────────────
 #
@@ -91,6 +92,8 @@ CONDITIONAL_ATTRS: frozenset[str] = frozenset({
     "last_valid_month_ids",
     "source_features",
     "feature_agg_types",
+    # Each feature's unit (ADR-054 §2, #728), from the assembly sidecar.
+    "feature_units",
     "last_valid_month_id",
     "last_valid_date",
     # What shaped the numbers (ADR-054 §2): each viewpoint's declared
@@ -99,11 +102,14 @@ CONDITIONAL_ATTRS: frozenset[str] = frozenset({
     # carried a declaration — a raw export has none.
     "ucdp_viewpoint",
     "acled_viewpoint",
+    # How V-Dem was held past its last year, and the measured error of
+    # holding (ADR-052 §5, #740).
+    "vdem_viewpoint",
 })
 
 #: Sources built by a viewpoint, whose declaration the store must publish
 #: whenever their data is in it (ADR-054 §2, #676).
-VIEWPOINT_SOURCES: tuple[str, ...] = ("ucdp", "acled")
+VIEWPOINT_SOURCES: tuple[str, ...] = ("ucdp", "acled", "vdem")
 
 #: The per-source coverage dictionaries. In these a null entry would read as
 #: "no coverage", so one is refused rather than published (#476). The
@@ -191,8 +197,9 @@ def attrs_known_before_the_grid(
 
     Not included, because they are not known before the grid is read or
     describe the run rather than the data: ``source_digest`` (compared by
-    the digest skip itself), ``export_timestamp``, the build identity, and
-    the last month holding UCDP data.
+    the digest skip itself), ``export_timestamp`` and the build identity.
+    UCDP's last complete month is included: assembly declares it from the
+    update names (ADR-052, amendment of 2026-12-13), so it is known here.
 
     Raises:
         ValueError: Assembly provenance is refused by
@@ -224,7 +231,44 @@ def attrs_known_before_the_grid(
                 f"{len(agg_list)} entries, grid has {n_features} "
                 f"features — not embedding (stale sidecar)"
             )
+    units_path = input_dir / "feature_units.json"
+    if units_path.exists():
+        attrs["feature_units"] = _feature_units(
+            json.loads(units_path.read_text()), n_features,
+        )
+    elif agg_path.exists():
+        # An assembly output writes both sidecars (#728). One with the
+        # aggregation types and no units was assembled before units existed;
+        # publishing it would label the store 1.1.0 without the field.
+        msg = (
+            f"{input_dir} has feature_agg_types.json but no "
+            f"feature_units.json: assembled before #728. Re-run assembly."
+        )
+        raise ValueError(msg)
     return attrs
+
+
+def _feature_units(units: object, n_features: int) -> list[str]:
+    """The assembly's unit sidecar, refused unless it names every feature.
+
+    Unlike a stale aggregation-type sidecar, which is left out with a
+    warning, a unit list that does not match the grid is an error: assembly
+    writes it beside ``feature_names.json`` in the same run, so a mismatch
+    means the inputs are not one build's (#728). A missing or empty unit is
+    refused, never published as null (ADR-054 §2).
+    """
+    if not isinstance(units, list) or len(units) != n_features:
+        n = len(units) if isinstance(units, list) else type(units).__name__
+        msg = (
+            f"feature_units.json has {n} entries, the grid has "
+            f"{n_features} features: not one build's sidecar"
+        )
+        raise ValueError(msg)
+    bad = [i for i, u in enumerate(units) if not isinstance(u, str) or not u.strip()]
+    if bad:
+        msg = f"feature_units.json has no unit for feature positions {bad}"
+        raise ValueError(msg)
+    return units
 
 
 def coords_known_before_the_grid(input_dir: Path) -> dict:
@@ -265,8 +309,7 @@ def coords_known_before_the_grid(input_dir: Path) -> dict:
 
 
 #: Published attributes the staleness check does not compare by value:
-#: they describe the run that wrote the store, or come from scanning the
-#: grid, whose digest the skip has already found unchanged.
+#: they describe the run that wrote the store.
 NOT_COMPARED_BY_VALUE: frozenset[str] = frozenset({
     "source_digest",
     "export_timestamp",
@@ -277,8 +320,6 @@ NOT_COMPARED_BY_VALUE: frozenset[str] = frozenset({
     "build_identity_source",
     "build_identity_resolved_at",
     "build_identity_detail",
-    "last_valid_month_id",
-    "last_valid_date",
 })
 
 
@@ -432,6 +473,31 @@ def _attrs_from_provenance(prov: dict) -> dict:
         )
 
     attrs: dict = {}
+    # UCDP's last complete month, declared by assembly from the update
+    # names (ADR-052, amendment of 2026-12-13, #748). Published as written;
+    # the export does not search the grid for it. Assembly records
+    # ``ucdp_bound_digest`` beside it only since then: without it the value
+    # is the old search's, which counts a month holding only stray events.
+    if sources.get("ucdp_digest"):
+        bound = prov.get("last_valid_month_id")
+        # The digest is of the value's text, so the type check is what
+        # keeps "487" (a string) from matching the digest of 487.
+        if (
+            not isinstance(bound, int)
+            or sources.get("ucdp_bound_digest") != ucdp_bound_digest(bound)
+        ):
+            raise ValueError(
+                "assembly provenance has UCDP data but no last complete "
+                "month declared from the update names (its "
+                "ucdp_bound_digest is missing or does not match its "
+                "last_valid_month_id), so the value may be the old search's. "
+                "Reassemble with this release (ADR-052, amendment of "
+                "2026-12-13)."
+            )
+        from datafactory_priogrid import from_views_month_id
+
+        attrs["last_valid_month_id"] = bound
+        attrs["last_valid_date"] = str(from_views_month_id(bound))
     if first_valid:
         attrs["first_valid_month_ids"] = first_valid
     if last_valid:
@@ -580,16 +646,43 @@ def main() -> int:
         # attributes is known before any array is read. Refuse it here,
         # not after the scan: on the production grid that is the
         # difference between the first second and the third hour.
+        from_provenance: dict = {}
         if provenance_path.exists():
             try:
-                _attrs_from_provenance(json.loads(provenance_path.read_text()))
+                from_provenance = _attrs_from_provenance(
+                    json.loads(provenance_path.read_text()),
+                )
             except ValueError as exc:
                 print(f"ABORT: {exc}")
                 return 1
 
+        # UCDP's last complete month comes only from assembly provenance
+        # (ADR-052, amendment of 2026-12-13); the export no longer searches
+        # the grid for it. Provenance with UCDP data and no bound is refused
+        # above. An export with no provenance at all publishes no bound, as
+        # it publishes no viewpoint declaration, and the reader warns that
+        # the boundary is unknown. A bound off this store's time axis would
+        # cut history at a month it lacks; refused before the scan.
+        from datafactory_priogrid import to_views_month_id
+
+        bound = from_provenance.get("last_valid_month_id")
+        if bound is not None:
+            axis = to_views_month_id(np.load(time_path))
+            if bound not in axis:
+                print(
+                    f"ABORT: assembly declares UCDP's last complete month "
+                    f"{bound}, which is not on the store's time axis "
+                    f"(months {int(axis[0])} to {int(axis[-1])})."
+                )
+                return 1
+            print(
+                f"UCDP last complete month: {bound} "
+                f"({from_provenance['last_valid_date']}), from assembly "
+                f"provenance"
+            )
+
         # Load grid and metadata
         grid = np.load(grid_path, mmap_mode="r")
-        time_steps = np.load(time_path)
         feature_names = json.loads(features_path.read_text())
 
         from datafactory_priogrid.grid_config import DEFAULT_GRID_CONFIG
@@ -674,30 +767,6 @@ def main() -> int:
         attrs["export_timestamp"] = (
             datetime.now(tz=UTC).isoformat()
         )
-
-        # Data boundary: last month with real UCDP observations.
-        # The grid is pre-allocated through --end-year (ADR-003) but
-        # only months through this boundary have observed data; later
-        # months are zero-filled padding.
-        ucdp_indices = [
-            i for i, name in enumerate(feature_names)
-            if name.startswith("ged_")
-        ]
-        if ucdp_indices:
-            ucdp_slice = grid[:, :, :, ucdp_indices]
-            has_data = ucdp_slice.sum(axis=(1, 2, 3)) > 0
-            valid_steps = np.where(has_data)[0]
-            if len(valid_steps) > 0:
-                last_idx = int(valid_steps[-1])
-                last_dt = time_steps[last_idx]
-                # Read off the month_id coordinate: same scale by construction.
-                last_mid = int(coords["month_id"][1][last_idx])
-                attrs["last_valid_month_id"] = last_mid
-                attrs["last_valid_date"] = str(last_dt)
-                print(
-                    f"Last valid UCDP month: {last_mid} "
-                    f"({last_dt})"
-                )
 
         # The declared set is the interface; a key outside it does not
         # get published by accident. Printed and returned like this

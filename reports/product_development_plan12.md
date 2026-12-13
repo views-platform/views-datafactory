@@ -1,4 +1,4 @@
-# Product Development Plan v12 — current through v1.22, 11 registry sources, 79 Features, on PyPI
+# Product Development Plan v12 — current through v1.23, 11 registry sources, 79 Features, on PyPI
 
 **Date:** 2026-06-29 (v1.10 addendum 2026-07-31)
 **Supersedes:** product_development_plan11.md (2026-05-08)
@@ -6,6 +6,40 @@
 **Goal:** A data factory that training scripts can depend on — robust subsetting, multiple output formats, verified parity, and data across conflict, population, built environment, democracy, and human development. Counted three ways, because one number was never right: **11** harvest entries in the source registry, **8** distinct upstream providers (UCDP is three entries, one provider), **6** sources wired into `assemble_grid.py`. Earlier revisions said "9 data sources", which matched none of these — see C-164's 2026-07-31 addendum.
 
 ---
+
+## v1.23 Addendum (2026-12-13)
+
+**v1.23.0 (what views-models needs us to publish).** Epic #720, stories 1 to 8, plus #757. Released
+ahead of story 9 so that the deploy and a hand-started run happen before the 21 December run, not
+during it.
+
+**What shipped.**
+
+- **Cell sets are a declared setting.** ADR-057: the cells each region and each aggregate table adds
+  up are declared in `regions.toml`; the country table adds up the `gaul_coded` cells (#721, #723).
+- **The producer sums units itself**, not through the frozen package (#722).
+- **`ghsbuilts_built_area` is declared extensive**: it is summed square metres (#724).
+- **An admin-1-month table**, `reference/admin1_month.parquet`, that nests into the country table
+  (#725).
+- **Country V-Dem and SHDI.** GDL's national SHDI rows are kept at harvest (#726); the country table
+  carries V-Dem and SHDI values (#727); V-Dem is held 12 months past its last year, with its age and
+  measured error published beside it (#740).
+- **Each feature's unit is published**, and `contract_version` is 1.1.0 (#728).
+- **UCDP's last month is its last complete month.** `last_valid_month_id` is read from UCDP's update
+  names, not from the last month holding any UCDP value; UCDP values after it are zero (ADR-052
+  amendment of 2026-12-13, #748, #757).
+- **Docs.** Alerts go to one mailbox (ADR-056, #713, #716); a notebook reads the served data with
+  nothing from this repository installed (#707); each source card records how the source is
+  delivered (#750). The build-identity stamp bridge is deleted (#682).
+
+**What this release does not fix.**
+
+- Nothing here is served until the deploy and the next run.
+- `index.json` does not yet state each table's valid months per source (#729, story 9).
+- Months after a source's last observation are written as zero, not missing (#754).
+- Every zarr chunk spans the whole globe (#696); which cells the country table adds up is still open
+  to feedback (#699).
+- The credential rotation of #701 is not complete.
 
 ## v1.22 Addendum (2026-12-01)
 

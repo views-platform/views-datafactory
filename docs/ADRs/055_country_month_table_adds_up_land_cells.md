@@ -8,6 +8,10 @@
 > **Amended 2026-12-01** — see the *Amendment* section at the end. The "under 1%" figures below
 > are shares of the world total, not of each country's total; per country the gap can be large,
 > and 53 country codes have no cell in the table. The decision stands, as an open question (#699).
+>
+> **Amended 2026-12-07 by ADR-057** — see the second *Amendment* at the end. The cell set is now a
+> declared setting, and its value is every cell GAUL gives a country (`gaul_coded`), not `land_gaul`.
+> The extra cells are mostly Antarctica and Greenland, not coastal sea cells as *Context* says.
 
 ---
 
@@ -169,3 +173,54 @@ Part of this may come from how the `land` region is built rather than from this 
   adds a definition. Once consumers read the table, a change of definition should add a file rather
   than change this one, so nobody's numbers change under them.
 
+## Amendment 2026-12-07: the cell set becomes a declared setting, and its value changes
+
+Recorded by ADR-057 (epic #720, story #721). Decided by the operator on 2026-12-07; #699 closes with this.
+
+**What changes.**
+
+- The country table's cell set is no longer fixed in code. It is the key `country_month` in
+  `region_definitions/regions.toml` (ADR-057).
+- Its value is `gaul_coded`, every cell whose `gaul0_code` is not −1, instead of `land_gaul`.
+  The 53 territories with no `land` cell, Puerto Rico and Réunion among them, gain rows. Partly cut
+  countries such as Indonesia gain their island cells.
+
+**A correction to *Context*.** The 30,836 cells outside `land` that carry a country code are not
+"mostly sea cells along coasts". Measured on 2026-12-07: Antarctica holds 25,444 and Greenland 3,036.
+The rest are territories and the island cells of countries otherwise present. They are outside
+`land` because PRIO-GRID takes land from CShapes, which holds independent states only (#668).
+
+**This adopts Alternative 2, and its reason for rejection no longer holds.** Alternative 2,
+every cell with a country code, was rejected because "it changes the numbers of the many to preserve
+the numbers of the one". No consumer reads the served table yet: views-models still reads country
+totals through the package (views-models#792), and its 21 land-only country models will see the
+difference in the parity check it plans (views-models#796). So nobody's served numbers change under
+them. The first amendment said that a change made once consumers read the table should add a file;
+made before that, the one table can change. It is announced through `contract_version` 1.1.0.
+
+The trigger was a views-models country model, `shining_codex`, that reads every coded cell (#719),
+and the finding that the cells `land_gaul` leaves out hold 53 territories and 9.6 million people.
+ADR-057's test, that each served region equals its declared definition, replaces this ADR's test
+that the table's cells equal the `land_gaul` region file.
+
+## Amendment 2026-12-07 (second): the producer sums the table itself
+
+Recorded by story 2 of epic #720 (#722). It changes how the table is computed, not which cells or
+features it contains.
+
+*Implementation Notes* above say the table is written with `grid_to_country_month` and its
+`land_pgids`. That function is in the frozen consumer package, which ADR-054 §5 deletes. The table is
+now written with `sum_by_unit` in `datafactory_compilation`. Its output on the served cell set is
+identical: a test shows identical frames on grids whose cells all carry a positive code, and the
+synthetic pipeline's table still equals what the installed reader returns.
+
+Its rules differ from the consumer function's where that function is unsafe for the tables that
+follow:
+- A negative code other than −1 is a unit (the Azores, ADR-043). The consumer function drops every
+  code ≤ 0.
+- A declared cell whose code is −1, a missing count, or a code that is not a whole number is
+  **refused**. The consumer function drops the first with a warning. Refusing means every value
+  inside the declared cells is in exactly one row, so ADR-040's conservation holds by construction;
+  a test checks it.
+- Months are the store's `month_id`, and `check_month_ids_on_views_scale` refuses a store whose
+  `month_id` is not its time axis on the VIEWS scale.

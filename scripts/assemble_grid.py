@@ -30,6 +30,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -154,6 +155,68 @@ def _load_source_grid(
     return grid, features, offset
 
 
+#: The longest a yearly source may be held past its last observation: one
+#: sampling interval (ADR-052 §5 criterion 3). Deliberately not imported
+#: from the V-Dem builder, because this is the check on that builder.
+MAX_HOLD_MONTHS = 12
+
+#: The V-Dem feature saying how many months each value has been held (#740).
+VDEM_AGE_FEATURE = "vdem_age_months"
+
+
+def _vdem_observed_months(
+    grid: np.ndarray, feature_names: list[str],
+) -> np.ndarray:
+    """Time indices at which V-Dem was observed rather than held.
+
+    A month is observed when some cell has age 0 in the age feature (#740),
+    so ``last_valid_vdem_month_id`` keeps meaning the last observed month
+    and the held months are disclosed by the age column, not hidden inside
+    the coverage bound (ADR-052 §1). Called before anything is written.
+
+    Raises:
+        ValueError: The grid has no age feature, so held months could not
+            be told from observed ones; or a value is held more than
+            ``MAX_HOLD_MONTHS`` months, by its age or by its distance from
+            the last observed month.
+    """
+    if VDEM_AGE_FEATURE not in feature_names:
+        raise ValueError(
+            f"the V-Dem grid has no {VDEM_AGE_FEATURE} feature, so its held "
+            f"months cannot be told from its observed ones (ADR-052 §5). "
+            f"Rebuild the V-Dem viewpoint and recompile it."
+        )
+    age_idx = feature_names.index(VDEM_AGE_FEATURE)
+    has_data = np.zeros(len(grid), dtype=bool)
+    observed = np.zeros(len(grid), dtype=bool)
+    oldest = 0.0
+    for t in range(len(grid)):
+        month = np.asarray(grid[t])
+        has_data[t] = np.nansum(month) > 0
+        age = month[:, :, age_idx]
+        finite = age[np.isfinite(age)]
+        if finite.size:
+            observed[t] = bool((finite == 0).any())
+            oldest = max(oldest, float(finite.max()))
+    if oldest > MAX_HOLD_MONTHS:
+        raise ValueError(
+            f"V-Dem holds a value {oldest:g} months past its last observed "
+            f"year; ADR-052 §5 allows at most {MAX_HOLD_MONTHS}. Fix the "
+            f"V-Dem viewpoint and rebuild it."
+        )
+    observed_at = np.where(observed)[0]
+    if len(observed_at):
+        too_late = np.where(has_data[observed_at[-1] + MAX_HOLD_MONTHS + 1:])[0]
+        if len(too_late):
+            raise ValueError(
+                f"V-Dem has values {MAX_HOLD_MONTHS + 1 + int(too_late[0])} "
+                f"months after its last observed month; ADR-052 §5 allows "
+                f"at most {MAX_HOLD_MONTHS}. Fix the V-Dem viewpoint and "
+                f"rebuild it."
+            )
+    return observed_at
+
+
 def _carried_viewpoint(grid_dir: Path, grid_digest: str) -> dict | None:
     """What the viewpoint behind a compiled grid declared, if anything.
 
@@ -200,6 +263,72 @@ def _carried_viewpoint(grid_dir: Path, grid_digest: str) -> dict | None:
             f"published store. Rebuild the viewpoint and recompile."
         )
     return dict(declared)
+
+
+#: How each kind of UCDP update names the month it completes (ADR-052,
+#: amendment of 2026-12-13; evidence in ``docs/sources/ucdp.md``). The
+#: pattern is tied to the kind, so a name in the wrong place stops the run
+#: rather than being read under another kind's rule.
+_UCDP_UPDATE_NAME = {
+    "annual": re.compile(r"(\d{2})\.1"),
+    "candidate": re.compile(r"(\d{2})\.0\.(\d{1,2})"),
+    "dot9": re.compile(r"(\d{2})\.9\.(\d{1,2})"),
+}
+
+
+def ucdp_last_complete_month_id(ucdp_versions: dict[str, list[str]]) -> int:
+    """UCDP's last complete month, as a VIEWS month id, from the update names.
+
+    Each UCDP update names the month it completes: candidate ``YY.0.M``
+    and .9 ``YY.9.M`` complete month M of 20YY, and annual ``YY.1``
+    completes December of 20(YY-1). The bound is the newest month named
+    by any update that contributed events to the build (ADR-052,
+    amendment of 2026-12-13, #748). It replaces the search for the last
+    month holding any UCDP value, which found months that hold only
+    events ending after the last complete month.
+
+    Raises:
+        ValueError: No update is recorded, a kind is not one of annual,
+            candidate or dot9, or a name does not follow its kind's
+            pattern. The rule must never guess.
+    """
+    months: list[int] = []
+    for kind, names in ucdp_versions.items():
+        pattern = _UCDP_UPDATE_NAME.get(kind)
+        if pattern is None:
+            raise ValueError(
+                f"UCDP update kind {kind!r} has no naming rule (known: "
+                f"{sorted(_UCDP_UPDATE_NAME)}), so its last complete month "
+                f"cannot be read. Add the rule to ADR-052 and to this "
+                f"function before building with it."
+            )
+        for name in names:
+            match = pattern.fullmatch(name)
+            if match is None:
+                raise ValueError(
+                    f"UCDP {kind} update {name!r} does not follow the naming "
+                    f"rule for {kind} updates, so the month it completes "
+                    f"cannot be read. Check docs/sources/ucdp.md (Delivery "
+                    f"facts) and whether UCDP changed its naming."
+                )
+            year = 2000 + int(match.group(1))
+            if kind == "annual":
+                year, month = year - 1, 12
+            else:
+                month = int(match.group(2))
+                if not 1 <= month <= 12:
+                    raise ValueError(
+                        f"UCDP {kind} update {name!r} names month {month}, "
+                        f"which is not a calendar month."
+                    )
+            months.append((year - 1980) * 12 + month)
+    if not months:
+        raise ValueError(
+            "The UCDP viewpoint records no contributing update, so UCDP's "
+            "last complete month cannot be read. Rebuild the UCDP viewpoint "
+            "and recompile."
+        )
+    return max(months)
 
 
 def _composite_parquet_digest(directory: Path) -> str | None:
@@ -422,6 +551,22 @@ def main() -> int:
             )
             if has_acled else None
         )
+        # Hashed once: the same digest serves the skip and the provenance.
+        vdem_grid_digest = (
+            compute_file_digest(config.vdem_grid_dir / "grid.npy")
+            if has_vdem else None
+        )
+        vdem_viewpoint = (
+            _carried_viewpoint(config.vdem_grid_dir, vdem_grid_digest)
+            if vdem_grid_digest is not None else None
+        )
+        # UCDP's last complete month, read from the update names the
+        # viewpoint recorded (ADR-052, amendment of 2026-12-13, #748).
+        # Worked out before any work, so a name the rule cannot read stops
+        # the run before the assembled directory is touched.
+        ucdp_last_complete_month = ucdp_last_complete_month_id(
+            (ucdp_viewpoint or {}).get("ucdp_versions") or {},
+        )
     except ValueError as exc:
         print(f"FAIL: {exc}")
         return 1
@@ -434,7 +579,24 @@ def main() -> int:
         )
 
     ucdp_viewpoint_digest = _declaration_digest(ucdp_viewpoint)
+    from datafactory_provenance import ucdp_bound_digest as _bound_digest
+
+    ucdp_bound_digest = _bound_digest(ucdp_last_complete_month)
     acled_viewpoint_digest = _declaration_digest(acled_viewpoint)
+    vdem_viewpoint_digest = _declaration_digest(vdem_viewpoint)
+    # What the registry declares about the features (their aggregation
+    # types and units) is an input too: a re-declaration over byte-identical
+    # grids must rebuild, or the assembled sidecars keep the old declaration
+    # (#724, #728).
+    from datafactory_provenance.source_registry import (
+        get_feature_agg_type_map,
+        get_feature_unit_map,
+    )
+
+    feature_declarations_digest = _declaration_digest({
+        "agg_types": get_feature_agg_type_map(),
+        "units": get_feature_unit_map(),
+    })
 
     # Content-addressed skip (ADR-041): compare input digests against
     # previous run, verify output integrity, record outcome in ledger.
@@ -467,10 +629,8 @@ def main() -> int:
             current_digests["ghsbuilts_digest"] = compute_file_digest(
                 config.ghsbuilts_grid_dir / "grid.npy"
             )
-        if has_vdem:
-            current_digests["vdem_digest"] = compute_file_digest(
-                config.vdem_grid_dir / "grid.npy"
-            )
+        if vdem_grid_digest is not None:
+            current_digests["vdem_digest"] = vdem_grid_digest
         if has_shdi:
             current_digests["shdi_digest"] = compute_file_digest(
                 config.shdi_grid_dir / "grid.npy"
@@ -483,6 +643,13 @@ def main() -> int:
             current_digests["ucdp_viewpoint_digest"] = ucdp_viewpoint_digest
         if acled_viewpoint_digest is not None:
             current_digests["acled_viewpoint_digest"] = acled_viewpoint_digest
+        if vdem_viewpoint_digest is not None:
+            current_digests["vdem_viewpoint_digest"] = vdem_viewpoint_digest
+        current_digests["feature_declarations_digest"] = feature_declarations_digest
+        # The bound changes the assembled grid (UCDP values after it are
+        # zeroed). An output assembled under another bound, or before the
+        # bound was declared at all, records no matching key and rebuilds.
+        current_digests["ucdp_bound_digest"] = ucdp_bound_digest
 
         static_digest = _composite_parquet_digest(config.static_dir)
         if static_digest is not None:
@@ -545,6 +712,29 @@ def main() -> int:
         )
         print(f"UCDP features: {ucdp_features}")
 
+        # Where UCDP's last complete month sits on the time axis. A bound
+        # off the axis means the grid cannot hold what UCDP delivered, or
+        # the versions belong to another grid: neither is published.
+        from datafactory_priogrid import to_views_month_id
+
+        bound_at = np.where(
+            to_views_month_id(time_steps) == ucdp_last_complete_month
+        )[0]
+        if len(bound_at) != 1:
+            print(
+                f"FAIL: UCDP's last complete month "
+                f"{ucdp_last_complete_month}, read from the update names, "
+                f"is not on the UCDP grid's time axis "
+                f"({time_steps[0]} to {time_steps[-1]}). Recompile UCDP "
+                f"over a time axis that covers it."
+            )
+            return 1
+        ucdp_bound_idx = int(bound_at[0])
+        print(
+            f"UCDP last complete month: {ucdp_last_complete_month} "
+            f"({time_steps[ucdp_bound_idx]}), from the update names"
+        )
+
         if has_acled:
             acled_result = _load_source_grid(
                 "ACLED", config.acled_grid_dir, time_steps, n_t,
@@ -591,6 +781,13 @@ def main() -> int:
             if vdem_result is None:
                 return 1
             vdem_grid, vdem_features, vdem_offset = vdem_result
+            # Checked before anything is written: a refused hold must not
+            # leave a new grid beside an old provenance record (#740).
+            try:
+                vdem_observed = _vdem_observed_months(vdem_grid, vdem_features)
+            except ValueError as exc:
+                print(f"FAIL: {exc}")
+                return 1
         else:
             vdem_grid, vdem_features, vdem_offset = None, [], 0
         n_vdem = len(vdem_features)
@@ -696,6 +893,8 @@ def main() -> int:
         )
         agg_type_map = get_feature_agg_type_map()
         feature_agg_types = [agg_type_map[f] for f in all_features]
+        unit_map = get_feature_unit_map()
+        feature_units = [unit_map[f] for f in all_features]
 
         print(
             f"Assembling [T={n_t}, H={n_h}, "
@@ -737,9 +936,20 @@ def main() -> int:
                 shape=(n_t, n_h, n_w, n_total),
             )
 
-            # Copy UCDP channels
-            assembled[:, :, :, :n_ucdp] = ucdp_grid
+            # Copy UCDP channels through UCDP's last complete month only.
+            # After it the grid holds only events that end later than the
+            # update that delivered them; they come back with the next .9
+            # update (ADR-052, amendment of 2026-12-13). Those months stay
+            # zero, as the new file starts, like every source's months
+            # outside its coverage (ADR-047).
+            keep = ucdp_bound_idx + 1
+            assembled[:keep, :, :, :n_ucdp] = ucdp_grid[:keep]
+            n_dropped = int(np.count_nonzero(ucdp_grid[keep:]))
             del ucdp_grid  # free memory
+            print(
+                f"Left out {n_dropped} UCDP values after the last complete "
+                f"month"
+            )
 
             # Copy ACLED channels (temporal slice, rest stays zero)
             if acled_grid is not None:
@@ -844,6 +1054,9 @@ def main() -> int:
         (config.output_dir / "feature_agg_types.json").write_text(
             json.dumps(feature_agg_types)
         )
+        (config.output_dir / "feature_units.json").write_text(
+            json.dumps(feature_units)
+        )
 
         # Provenance
         output_digest = compute_file_digest(
@@ -862,10 +1075,7 @@ def main() -> int:
             compute_file_digest(config.ghsbuilts_grid_dir / "grid.npy")
             if has_ghsbuilts else None
         )
-        vdem_digest = (
-            compute_file_digest(config.vdem_grid_dir / "grid.npy")
-            if has_vdem else None
-        )
+        vdem_digest = vdem_grid_digest
         shdi_digest = (
             compute_file_digest(config.shdi_grid_dir / "grid.npy")
             if has_shdi else None
@@ -879,20 +1089,6 @@ def main() -> int:
 
         # Data boundaries
         from datafactory_priogrid import to_views_month_id
-
-        ucdp_grid_ro = np.load(grid_path, mmap_mode="r")
-        has_data = ucdp_grid_ro.sum(axis=(1, 2, 3)) > 0
-        valid_steps = np.where(has_data)[0]
-        last_valid_month_id: int | None = None
-        if len(valid_steps) > 0:
-            last_idx = int(valid_steps[-1])
-            last_dt = time_steps[last_idx]
-            last_valid_month_id = int(to_views_month_id(last_dt))
-            print(
-                f"Last valid UCDP month: {last_valid_month_id} "
-                f"({last_dt})"
-            )
-        del ucdp_grid_ro
 
         # ACLED data boundary
         last_valid_acled_month_id: int | None = None
@@ -995,18 +1191,14 @@ def main() -> int:
         last_valid_vdem_month_id: int | None = None
         first_valid_vdem_month_id: int | None = None
         if has_vdem:
-            vdem_grid_ro = np.load(
-                config.vdem_grid_dir / "grid.npy",
-                mmap_mode="r",
-            )
             vdem_ts = np.load(
                 config.vdem_grid_dir / "time_steps.npy",
             )
             first_valid_vdem_month_id = int(
                 to_views_month_id(vdem_ts[0])
             )
-            vdem_has_data = np.nansum(vdem_grid_ro, axis=(1, 2, 3)) > 0
-            vdem_valid = np.where(vdem_has_data)[0]
+            # Observed months, from the age, found before writing.
+            vdem_valid = vdem_observed
             if len(vdem_valid) > 0:
                 vdem_last = int(vdem_valid[-1])
                 vdem_last_dt = vdem_ts[vdem_last]
@@ -1022,7 +1214,6 @@ def main() -> int:
                 f"First valid V-Dem month: "
                 f"{first_valid_vdem_month_id} ({vdem_ts[0]})"
             )
-            del vdem_grid_ro
 
         # SHDI data boundary
         last_valid_shdi_month_id: int | None = None
@@ -1065,6 +1256,8 @@ def main() -> int:
                 "ucdp_digest": ucdp_digest,
                 "ucdp_viewpoint": ucdp_viewpoint,
                 "ucdp_viewpoint_digest": ucdp_viewpoint_digest,
+                "ucdp_bound_digest": ucdp_bound_digest,
+                "feature_declarations_digest": feature_declarations_digest,
                 "acled_grid": (
                     str(config.acled_grid_dir / "grid.npy")
                     if has_acled else None
@@ -1099,6 +1292,8 @@ def main() -> int:
                     if has_vdem else None
                 ),
                 "vdem_digest": vdem_digest,
+                "vdem_viewpoint": vdem_viewpoint,
+                "vdem_viewpoint_digest": vdem_viewpoint_digest,
                 "vdem_features": vdem_features or None,
                 "vdem_temporal_offset": (
                     vdem_offset if has_vdem else None
@@ -1123,10 +1318,13 @@ def main() -> int:
             "n_features": len(all_features),
             "feature_names": all_features,
             "feature_agg_types": feature_agg_types,
+            "feature_units": feature_units,
             "output_digest": output_digest,
         }
-        if last_valid_month_id is not None:
-            provenance["last_valid_month_id"] = last_valid_month_id
+        # UCDP's bound, declared from the update names rather than searched
+        # for (ADR-052, amendment of 2026-12-13, #748). The export
+        # publishes this value; it does not search again.
+        provenance["last_valid_month_id"] = ucdp_last_complete_month
         if last_valid_acled_month_id is not None:
             provenance["last_valid_acled_month_id"] = (
                 last_valid_acled_month_id

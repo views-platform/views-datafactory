@@ -43,8 +43,9 @@ class TestF2SourceRegistry:
         assert len(vdem) == 1, (
             f"Expected 1 V-Dem entry in SOURCES, found {len(vdem)}"
         )
-        assert len(vdem[0].features) == 22, (
-            f"V-Dem should have 22 features, has {len(vdem[0].features)}"
+        # 22 indices and their age (#740).
+        assert len(vdem[0].features) == 23, (
+            f"V-Dem should have 23 features, has {len(vdem[0].features)}"
         )
 
 

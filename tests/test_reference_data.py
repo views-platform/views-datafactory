@@ -10,6 +10,7 @@ import json
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 from reference_support import (
@@ -94,6 +95,12 @@ class TestTheIndex:
             json.dumps([g for g in land if g not in dropped]))
         (definitions / "land_gaul_pgids.json").write_text(json.dumps(land_gaul[:-3]))
         legacy_path.write_text(json.dumps(legacy[:-2]))
+        # africa_me_gaul is africa_me_legacy with a country, and the run now
+        # checks it (#723), so derive it from the shortened list.
+        gaul_path = definitions / "africa_me_gaul_pgids.json"
+        kept = set(legacy[:-2])
+        gaul_path.write_text(json.dumps(
+            [g for g in json.loads(gaul_path.read_text()) if g in kept]))
         gaul = tmp_path / "gaul"
         write_gaul(gaul, disputed_cells=9)
         store = tmp_path / "grid.zarr"
@@ -108,7 +115,7 @@ class TestTheIndex:
         assert f"all {n_land:,} land cells. {n_land - n_land_gaul} of them" in text
         assert f"the {n_land_gaul:,} land cells that do have a country" in text
         assert f"Africa and the Middle East, {len(legacy) - 2:,} and" in text
-        assert "Western Sahara (code 167, 9 cells in land_gaul)" in text
+        assert "Western Sahara (code 167, 9 cells in gaul_coded)" in text
         files = index["files"]
         assert files["region_land.csv"]["rows"] == n_land
         assert files["region_land_gaul.csv"]["rows"] == n_land_gaul
@@ -197,7 +204,9 @@ class TestPublishing:
         out = tmp_path / "served"
         assert run(tmp_path, store, out=out).returncode == 0
         assert not (out / ".staging").exists()
-        assert len(list(out.iterdir())) == 10
+        # 3 code tables, 5 region files, macro-regions, country-month,
+        # admin1-month, index.
+        assert len(list(out.iterdir())) == 12
 
 
 class TestTheCountryColumn:
@@ -263,8 +272,10 @@ class TestTheCountryColumn:
         write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
                     codes={cell: code})
         r = run(tmp_path, store)
+        # land_gaul is declared as priogrid_land and gaul_coded, read from the
+        # store; the tracked list the frozen package mirrors must agree.
         assert r.returncode == 1
-        assert "disagree between region_definitions" in r.stderr
+        assert "differ between the tracked land_gaul_pgids.json" in r.stderr
         assert "Traceback" not in r.stderr
 
 
@@ -325,13 +336,15 @@ class TestAStoreThatCannotBeTrustedIsRefused:
             json.dumps([g for g in land if g != land_gaul[0]]))
         store = tmp_path / "grid.zarr"
         write_store(store, self.ATTRS, definitions=definitions)
-        self._refused(tmp_path, store, "must be a subset of land", definitions)
+        # Declared land_gaul is land and gaul_coded, so a tracked land_gaul
+        # cell outside land makes the tracked list disagree with it.
+        self._refused(tmp_path, store, "differ between the tracked", definitions)
 
     def test_a_code_the_country_table_does_not_name(self, tmp_path: Path) -> None:
         first = json.loads((DEFINITIONS / "land_gaul_pgids.json").read_text())[0]
         store = tmp_path / "grid.zarr"
         write_store(store, self.ATTRS, codes={first: 777})
-        self._refused(tmp_path, store, "does not name")
+        self._refused(tmp_path, store, "gaul0_countries.csv does not name")
 
     def test_the_index_counts_the_stores_codes(self, tmp_path: Path) -> None:
         # The count a consumer reads and the count a filter of the file
@@ -341,18 +354,21 @@ class TestAStoreThatCannotBeTrustedIsRefused:
         write_store(store, self.ATTRS, codes={land_gaul[-1]: 167})
         assert run(tmp_path, store).returncode == 0
         index = json.loads((tmp_path / "out" / "index.json").read_text())
-        served = pd.read_csv(tmp_path / "out" / "region_land_gaul.csv")
+        # The count is over the country table's region (gaul_coded, ADR-057).
+        served = pd.read_csv(tmp_path / "out" / "region_gaul_coded.csv")
         n = int((served["gaul0_code"] == 167).sum())
         assert n == 5
-        assert f"Western Sahara (code 167, {n} cells in land_gaul)" in json.dumps(index)
+        text = json.dumps(index)
+        assert f"Western Sahara (code 167, {n} cells in gaul_coded)" in text
 
 
 class TestTheCountryMonthTable:
-    """#679, ADR-055: extensive features summed per country and month over
-    the land_gaul cells. The fixture's ged_sb_count is CELL_VALUE on every
-    cell, so a country's sum is that times the number of its cells the table
-    counted. The Kuril Islands' cell is coded and off land: a sea cell with a
-    code, which the table must not count."""
+    """#679, ADR-057: extensive features summed per country and month over
+    the cells of the table's declared region, today gaul_coded. The fixture's
+    ged_sb_count is CELL_VALUE on every cell, so a country's sum is that times
+    the number of its cells the table counted. The Kuril Islands' cell is
+    coded and off land, the kind of cell PRIO-GRID's land leaves out and
+    gaul_coded counts."""
 
     @pytest.fixture
     def out(self, tmp_path: Path) -> Path:
@@ -367,20 +383,57 @@ class TestTheCountryMonthTable:
         assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
         return tmp_path / "out"
 
-    def test_it_adds_up_exactly_the_cells_of_the_served_land_gaul_file(
+    def test_it_adds_up_exactly_the_cells_of_its_declared_region(
         self, out: Path,
     ) -> None:
+        index = json.loads((out / "index.json").read_text())
+        region_name = index["files"]["country_month.csv"]["region"]
+        assert region_name == "gaul_coded"
         table = pd.read_csv(out / "country_month.csv")
-        region = pd.read_csv(out / "region_land_gaul.csv")
+        region = pd.read_csv(out / f"region_{region_name}.csv")
         cells = region.groupby("gaul0_code").size()
         counted = table.set_index("country_id")["ged_sb_count"] / CELL_VALUE
         assert counted.sort_index().to_dict() == cells.astype(float).to_dict()
 
-    def test_a_coded_cell_outside_land_gaul_is_not_counted(self, out: Path) -> None:
-        # The Kuril Islands' cell is off land in the fixture: coded, not land.
+    def test_a_coded_cell_outside_land_is_counted(self, out: Path) -> None:
+        # The Kuril Islands' cell is coded and off land in the fixture. Under
+        # ADR-055 it was not counted; under ADR-057's gaul_coded it is.
         table = pd.read_csv(out / "country_month.csv")
+        assert 249 in set(table["country_id"])
+        assert (table["country_id"] != -1).all()
+
+    def test_declaring_land_gaul_gives_the_old_table(
+        self, out: Path, tmp_path: Path,
+    ) -> None:
+        # The setting, not the code, decides the cells: pointing the table at
+        # land_gaul reproduces ADR-055's table, without the Kuril cell.
+        from reference_support import fixture_codes
+
+        definitions = tmp_path / "definitions_land_gaul"
+        shutil.copytree(DEFINITIONS, definitions)
+        toml = definitions / "regions.toml"
+        toml.write_text(toml.read_text().replace(
+            'country_month = "gaul_coded"\nadmin1_month = "gaul_coded"',
+            'country_month = "land_gaul"\nadmin1_month = "land_gaul"'))
+        store = tmp_path / "grid_lg.zarr"
+        kuril = {c: v for c, v in fixture_codes().items() if v == 249}
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
+                    codes=kuril)
+        result = run(tmp_path, store, definitions=definitions,
+                     out=tmp_path / "out_lg")
+        assert result.returncode == 0, result.stderr
+        table = pd.read_csv(tmp_path / "out_lg" / "country_month.csv")
+        region = pd.read_csv(tmp_path / "out_lg" / "region_land_gaul.csv")
+        counted = table.set_index("country_id")["ged_sb_count"] / CELL_VALUE
+        cells = region.groupby("gaul0_code").size().astype(float)
+        assert counted.sort_index().to_dict() == cells.to_dict()
         assert 249 not in set(table["country_id"])
-        assert (table["country_id"] > 0).all()
+        # The index follows the setting too.
+        entry = json.loads((tmp_path / "out_lg" / "index.json").read_text())[
+            "files"]["country_month.csv"]
+        assert entry["region"] == "land_gaul"
+        expected = f"the {len(region):,} cells of region_land_gaul.csv"
+        assert expected in entry["describes"]
 
     def test_its_months_are_on_the_views_scale(self, out: Path) -> None:
         # The fixture's one month is January 2020: (2020 - 1980) * 12 + 1.
@@ -419,13 +472,13 @@ class TestTheCountryMonthTable:
                             "feature_agg_types": ["extensive", "static"]})
         r = run(tmp_path, store)
         assert r.returncode == 1, r.stdout
-        assert "lacks gaul0_code or month_id" in r.stderr
+        assert "lacks gaul0_code, gaul1_code or month_id" in r.stderr
 
     def test_a_failed_sum_publishes_nothing_and_leaves_no_staging(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # The conservation check raises RuntimeError (ADR-040); the run must
-        # refuse like any other failure, with nothing left half-written.
+        # Any failure of the table, here an unexpected RuntimeError, must
+        # refuse like the declared refusals, with nothing left half-written.
         import sys
 
         from reference_support import generator
@@ -438,9 +491,9 @@ class TestTheCountryMonthTable:
         mod = generator()
 
         def fails(*_a: object, **_k: object) -> None:
-            raise RuntimeError("conservation violated")
+            raise RuntimeError("the table could not be written")
 
-        monkeypatch.setattr(mod, "write_country_month", fails)
+        monkeypatch.setattr(mod, "sum_unit_tables", fails)
         monkeypatch.setenv("VIEWS_PIPELINE_LOCK_HELD", "1")
         monkeypatch.setattr(sys, "argv", [
             "export_reference_data.py", "--store", str(store), "--gaul-dir",
@@ -463,8 +516,580 @@ class TestTheCountryMonthTable:
         zarr.consolidate_metadata(str(store))
         r = run(tmp_path, store)
         assert r.returncode == 1, r.stdout
-        assert "not the store's month_id values" in r.stderr
+        assert "are not its time axis on the VIEWS scale" in r.stderr
         assert not (tmp_path / "out" / "index.json").exists()
+
+
+def _assert_refused(r, out: Path, says: str) -> None:
+    """A refusal: exit 1 with the message, no traceback, nothing published
+    and no staging directory left behind."""
+    assert r.returncode == 1, r.stdout
+    assert says in r.stderr, r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert not (out / "index.json").exists()
+    assert not (out / ".staging").exists()
+
+
+class TestTheAdmin1MonthTable:
+    """#725: extensive features summed per GAUL admin-1 unit and month over
+    the country table's cells, nesting into it (ADR-040, Invariant 2). In the
+    fixtures every unit is its country's code times ten, except one cell of
+    country 2, which carries a negative code as the Azores do (ADR-043)."""
+
+    @pytest.fixture
+    def out(self, tmp_path: Path) -> Path:
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        r = run(tmp_path, store)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        return tmp_path / "out"
+
+    def test_each_unit_adds_up_exactly_its_cells(self, out: Path) -> None:
+        from reference_support import admin1_of, azores_cell
+
+        table = pd.read_parquet(out / "admin1_month.parquet")
+        region = pd.read_csv(out / "region_gaul_coded.csv")
+        azores = azores_cell()
+        units = [admin1_of(g, c, azores) for g, c in
+                 zip(region["priogrid_id"], region["gaul0_code"], strict=True)]
+        cells = pd.Series(units).value_counts().astype(float).sort_index()
+        counted = table.set_index("gaul1_code")["ged_sb_count"] / CELL_VALUE
+        assert counted.sort_index().to_dict() == cells.to_dict()
+
+    def test_its_columns_are_the_keys_then_the_extensive_features(
+        self, out: Path,
+    ) -> None:
+        table = pd.read_parquet(out / "admin1_month.parquet")
+        assert list(table.columns) == [
+            "month_id", "gaul1_code", "gaul0_code", "ged_sb_count"]
+        for key in ("month_id", "gaul1_code", "gaul0_code"):
+            assert table[key].dtype == "int64", key
+        assert set(table["month_id"]) == {481}
+
+    def test_the_negative_codes_of_the_azores_are_kept(self, out: Path) -> None:
+        from reference_support import AZORES_ADMIN1
+
+        table = pd.read_parquet(out / "admin1_month.parquet")
+        row = table[table["gaul1_code"] == AZORES_ADMIN1]
+        assert len(row) == 1
+        assert row["gaul0_code"].item() == 2
+        assert row["ged_sb_count"].item() == CELL_VALUE
+
+    def test_it_sums_to_the_country_table(self, out: Path) -> None:
+        admin1 = pd.read_parquet(out / "admin1_month.parquet")
+        country = pd.read_csv(out / "country_month.csv")
+        summed = admin1.groupby(["month_id", "gaul0_code"])["ged_sb_count"].sum()
+        expected = country.set_index(["month_id", "country_id"])["ged_sb_count"]
+        assert summed.to_dict() == expected.to_dict()
+        # Not vacuous: country 2 has two admin-1 units.
+        assert (admin1["gaul0_code"] == 2).sum() == 2
+
+    def test_the_index_describes_it(self, out: Path) -> None:
+        from reference_support import ADMIN1_WITHOUT_CELLS
+
+        index = json.loads((out / "index.json").read_text())
+        entry = index["files"]["admin1_month.parquet"]
+        table = pd.read_parquet(out / "admin1_month.parquet")
+        assert entry["rows"] == len(table)
+        assert entry["columns"] == list(table.columns)
+        assert entry["region"] == index["files"]["country_month.csv"]["region"]
+        assert "Parquet" in entry["format"]
+        # GAUL's unit list holds every unit gaul1_admin1.csv names plus two
+        # that win no cell anywhere, one of them negative.
+        assert entry["units_without_cells"]["count"] == 2
+        assert not set(ADMIN1_WITHOUT_CELLS) & set(table["gaul1_code"])
+        assert index["files"]["region_gaul_coded.csv"]["added_up_by"] == [
+            "admin1_month.parquet", "country_month.csv"]
+
+    def test_a_unit_in_two_countries_is_refused(self, tmp_path: Path) -> None:
+        # Give one admin-1 unit cells in two countries: its total would
+        # belong to no single country row.
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        group = zarr.open_group(str(store), mode="r+")
+        admin1 = group["gaul1_code"][:]
+        admin1[admin1 == 20] = 10
+        group["gaul1_code"][:] = admin1
+        zarr.consolidate_metadata(str(store))
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "have cells in more than one country")
+
+    def test_an_unnamed_negative_admin1_code_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # Negative codes are units, so they are checked like any other.
+        import zarr
+        from reference_support import AZORES_ADMIN1
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        group = zarr.open_group(str(store), mode="r+")
+        admin1 = group["gaul1_code"][:]
+        admin1[admin1 == AZORES_ADMIN1] = AZORES_ADMIN1 - 1
+        group["gaul1_code"][:] = admin1
+        zarr.consolidate_metadata(str(store))
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "gaul1_admin1.csv does not name")
+
+    def test_each_feature_is_summed_on_its_own_and_zero_units_are_kept(
+        self, tmp_path: Path,
+    ) -> None:
+        # Two extensive features that differ cell by cell, and one unit
+        # (country 1's, code 10) that is zero in both: each feature's sum
+        # per unit must be its own, and the zero unit must keep its row.
+        import numpy as np
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        group = zarr.open_group(str(store), mode="r+")
+        admin1 = group["gaul1_code"][:]
+        pgid = group["pgid"][:]
+        ged = np.where(admin1 == 10, 0.0, 0.25).astype(np.float32)
+        acled = np.where(admin1 == 10, 0.0, (pgid % 7)[None]).astype(np.float32)
+        group["ged_sb_count"][:] = ged
+        array = group.array("acled_count", acled, fill_value=np.nan)
+        array.attrs["_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
+        group.attrs.update({
+            "feature_order": ["ged_sb_count", "acled_count", "landarea",
+                              "gaul0_code", "gaul1_code"],
+            "feature_agg_types": ["extensive", "extensive", "static",
+                                  "static", "static"]})
+        zarr.consolidate_metadata(str(store))
+        r = run(tmp_path, store)
+        assert r.returncode == 0, r.stderr
+        table = pd.read_parquet(tmp_path / "out" / "admin1_month.parquet")
+        region = pd.read_csv(tmp_path / "out" / "region_gaul_coded.csv")
+        cells = region["priogrid_id"].to_numpy() - 1
+        expected = pd.DataFrame({
+            "gaul1_code": admin1.ravel()[cells].astype(int),
+            "ged_sb_count": ged.ravel()[cells].astype(np.float64),
+            "acled_count": acled.ravel()[cells].astype(np.float64),
+        }).groupby("gaul1_code").sum()
+        got = table.set_index("gaul1_code")[["ged_sb_count", "acled_count"]]
+        pd.testing.assert_frame_equal(
+            got.sort_index().astype(np.float64), expected, check_names=False)
+        assert (got.loc[10] == 0).all()
+
+    def test_an_unnamed_admin1_code_is_refused(self, tmp_path: Path) -> None:
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        group = zarr.open_group(str(store), mode="r+")
+        admin1 = group["gaul1_code"][:]
+        admin1[admin1 == 20] = 21
+        group["gaul1_code"][:] = admin1
+        zarr.consolidate_metadata(str(store))
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "gaul1_admin1.csv does not name")
+
+    def test_a_missing_gaul_unit_list_is_refused(self, tmp_path: Path) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        gaul = tmp_path / "gaul"
+        write_gaul(gaul)
+        shutil.rmtree(gaul / "shapefiles")
+        r = run(tmp_path, store, gaul=gaul)
+        _assert_refused(r, tmp_path / "out", "expected one GAUL_2024_L1.dbf")
+        assert "--force" in r.stderr
+
+    def test_the_gaul_unit_list_is_found_wherever_the_zip_put_it(
+        self, tmp_path: Path,
+    ) -> None:
+        # The harvester unpacks FAO's zip as it comes; the list is found by
+        # name, as the harvester finds its shapefiles.
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        gaul = tmp_path / "gaul"
+        write_gaul(gaul)
+        shapefiles = gaul / "shapefiles"
+        (shapefiles / "deeper").mkdir()
+        (shapefiles / "GAUL_2024_L1").rename(shapefiles / "deeper" / "other_layout")
+        r = run(tmp_path, store, gaul=gaul)
+        assert r.returncode == 0, r.stderr
+
+    def test_an_unreadable_gaul_unit_list_is_refused(self, tmp_path: Path) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        gaul = tmp_path / "gaul"
+        write_gaul(gaul)
+        (gaul / "shapefiles" / "GAUL_2024_L1" / "GAUL_2024_L1.dbf").write_bytes(b"x")
+        r = run(tmp_path, store, gaul=gaul)
+        _assert_refused(r, tmp_path / "out", "cannot read GAUL's admin-1 units")
+
+    @pytest.mark.parametrize("value", ["", "inf"])
+    def test_a_unit_list_with_a_code_that_is_not_a_number_is_refused(
+        self, tmp_path: Path, value: str,
+    ) -> None:
+        import shapefile
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        gaul = tmp_path / "gaul"
+        write_gaul(gaul)
+        dbf = gaul / "shapefiles" / "GAUL_2024_L1" / "GAUL_2024_L1.dbf"
+        with shapefile.Writer(dbf=str(dbf)) as w:
+            w.field("gaul1_code", "C", 10)
+            w.record("10")
+            w.record(value)
+        r = run(tmp_path, store, gaul=gaul)
+        _assert_refused(r, tmp_path / "out", "cannot read GAUL's admin-1 units")
+
+    def test_a_store_that_does_not_declare_gaul1_code_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # The array is there; the declaration is not.
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc",
+                            "feature_order": ["ged_sb_count", "landarea", "gaul0_code"],
+                            "feature_agg_types": ["extensive", "static", "static"]})
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "lacks gaul0_code, gaul1_code or month_id")
+
+    def test_the_file_carries_the_stores_identity(self, out: Path) -> None:
+        import pyarrow.parquet as pq
+
+        meta = pq.read_schema(out / "admin1_month.parquet").metadata
+        assert meta[b"build_commit"] == b"abc"
+        assert meta[b"contract_version"] == b"9.9.9"
+
+    def test_the_export_runs_the_nesting_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # Tables that do not nest, handed to main(): it must refuse them,
+        # not only the check when called directly.
+        import sys
+
+        from reference_support import generator
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        gaul = tmp_path / "gaul"
+        write_gaul(gaul)
+        out = tmp_path / "out"
+        mod = generator()
+        real = mod.sum_unit_tables
+
+        def off_by_one(*a: object, **k: object) -> object:
+            tables = real(*a, **k)
+            tables.admin1.loc[0, "ged_sb_count"] += 1
+            return tables
+
+        monkeypatch.setattr(mod, "sum_unit_tables", off_by_one)
+        monkeypatch.setenv("VIEWS_PIPELINE_LOCK_HELD", "1")
+        monkeypatch.setattr(sys, "argv", [
+            "export_reference_data.py", "--store", str(store), "--gaul-dir",
+            str(gaul), "--definitions-dir", str(DEFINITIONS),
+            "--output-dir", str(out)])
+        assert mod.main() == 1
+        assert "beyond float32 rounding" in capsys.readouterr().err
+        assert not (out / "index.json").exists()
+        assert not (out / ".staging").exists()
+
+    def test_tables_on_different_regions_are_refused(self, tmp_path: Path) -> None:
+        definitions = tmp_path / "definitions"
+        shutil.copytree(DEFINITIONS, definitions)
+        toml = definitions / "regions.toml"
+        toml.write_text(toml.read_text().replace(
+            'admin1_month = "gaul_coded"', 'admin1_month = "land_gaul"'))
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        r = run(tmp_path, store, definitions=definitions)
+        _assert_refused(r, tmp_path / "out", "they must name the same region")
+
+
+class TestCountryValues:
+    """#727: V-Dem and SHDI beside the sums in the country table. V-Dem is
+    the value a country's cells share on the grid (the fixtures broadcast
+    code / 100); SHDI is GDL's national row, joined through ISO3."""
+
+    ATTRS = {"contract_version": "9.9.9", "build_commit": "abc"}
+
+    @pytest.fixture
+    def out(self, tmp_path: Path) -> Path:
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, country_values=True)
+        r = run(tmp_path, store)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        return tmp_path / "out"
+
+    def test_vdem_is_the_value_every_cell_of_the_country_holds(
+        self, out: Path,
+    ) -> None:
+        table = pd.read_csv(out / "country_month.csv")
+        got = table.set_index("country_id")["vdem_v2x_polyarchy"]
+        for code, value in got.items():
+            assert value == pytest.approx(code / 100, rel=1e-6), code
+
+    def test_shdi_is_gdls_national_value(self, out: Path) -> None:
+        from reference_support import NATIONAL_SHDI
+
+        table = pd.read_csv(out / "country_month.csv").set_index("country_id")
+        assert table.loc[1, "shdi_shdi"] == pytest.approx(NATIONAL_SHDI)
+        # Country 2 has no national row: empty, not the grid's value.
+        assert pd.isna(table.loc[2, "shdi_shdi"])
+
+    def test_the_sums_are_unchanged(self, out: Path) -> None:
+        # The new columns sit beside the sums and do not disturb them.
+        table = pd.read_csv(out / "country_month.csv")
+        assert list(table.columns[:3]) == ["month_id", "country_id", "ged_sb_count"]
+        admin1 = pd.read_parquet(out / "admin1_month.parquet")
+        assert "vdem_v2x_polyarchy" not in admin1.columns
+
+    def test_the_index_discloses_what_cannot_be_held(self, out: Path) -> None:
+        index = json.loads((out / "index.json").read_text())
+        values = index["country_values"]
+        # The Gambia has no cells; East Germany has none either, but ends
+        # before the store's first month, so it is not a loss.
+        assert values["vdem"]["units_without_cells"]["units"] == ["GMB"]
+        assert "Beta" in values["shdi"]["countries_without_values"]
+        assert "Alpha" not in values["shdi"]["countries_without_values"]
+        types = index["files"]["country_month.csv"]["agg_types"]
+        assert types == {"ged_sb_count": "extensive",
+                         "vdem_v2x_polyarchy": "intensive",
+                         "shdi_shdi": "intensive"}
+
+    def test_the_index_discloses_the_vdem_hold(self, out: Path) -> None:
+        # #740: the held months and the error of holding, as the store
+        # declares them, with how to refuse them.
+        from reference_support import VDEM_HOLD
+
+        held = json.loads((out / "index.json").read_text())[
+            "country_values"]["vdem"]["held"]
+        assert held["backtest"] == VDEM_HOLD["backtest"]
+        assert held["max_months"] == 12
+        assert "vdem_age_months" in held["meaning"]
+
+    def test_a_store_that_does_not_say_how_vdem_was_held_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS | {"vdem_viewpoint": {}},
+                    country_values=True)
+        r = run(tmp_path, store)
+        assert r.returncode != 0
+        assert "vdem_viewpoint.hold" in r.stdout + r.stderr
+
+    def test_a_country_whose_cells_disagree_on_vdem_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, country_values=True)
+        group = zarr.open_group(str(store), mode="r+")
+        vdem = group["vdem_v2x_polyarchy"][:]
+        codes = group["gaul0_code"][:]
+        first = tuple(np.argwhere(codes == 1)[0])
+        vdem[first] = 0.99
+        group["vdem_v2x_polyarchy"][:] = vdem
+        zarr.consolidate_metadata(str(store))
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "differ between a country's cells")
+
+    def test_a_country_with_vdem_in_only_some_cells_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        import zarr
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, country_values=True)
+        group = zarr.open_group(str(store), mode="r+")
+        vdem = group["vdem_v2x_polyarchy"][:]
+        codes = group["gaul0_code"][:]
+        vdem[tuple(np.argwhere(codes == 1)[0])] = np.nan
+        group["vdem_v2x_polyarchy"][:] = vdem
+        zarr.consolidate_metadata(str(store))
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "differ between a country's cells")
+
+    def test_an_shdi_harvest_from_another_release_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # The store's SHDI ends in 2019; the harvest on disk ends in 2020:
+        # it is not the one the grid was built from.
+        store = tmp_path / "grid.zarr"
+        write_store(store, {**self.ATTRS, "last_valid_month_ids": {
+            "last_valid_vdem_month_id": 481, "last_valid_shdi_month_id": 480}},
+            country_values=True)
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "not the one the grid was built from")
+
+    def test_the_gap_lists_follow_the_last_valid_month(self, tmp_path: Path) -> None:
+        # Months 481-484; V-Dem valid to 483. Country 1 has every month,
+        # country 2 only 483, country 3 none; month 484 is past V-Dem's end
+        # and counts as no gap.
+        from reference_support import generator
+
+        table = pd.DataFrame({
+            "month_id": [481, 482, 483, 484] * 3,
+            "country_id": [1] * 4 + [2] * 4 + [3] * 4,
+            "v": [1, 1, 1, np.nan, np.nan, np.nan, 2, np.nan] + [np.nan] * 4,
+        })
+        countries = pd.DataFrame({"gaul0_code": [1, 2, 3],
+                                  "gaul0_name": ["Alpha", "Beta", "Gamma"],
+                                  "iso3": ["X01", "X02", "X03"]})
+        vdem = tmp_path / "vdem.parquet"
+        pd.DataFrame({"country_text_id": ["X01"], "year": [2020]}).to_parquet(vdem)
+        from reference_support import VDEM_HOLD
+
+        out = generator().describe_country_values(
+            table, countries, ["v"], [], {"last_valid_month_ids": {
+                "last_valid_vdem_month_id": 483},
+                "vdem_viewpoint": {"hold": VDEM_HOLD}}, vdem)["vdem"]
+        assert out["countries_without_values"] == ["Gamma"]
+        assert out["countries_with_gaps"] == {"Beta": 2}
+
+    def test_the_age_does_not_count_as_a_vdem_value(
+        self, tmp_path: Path,
+    ) -> None:
+        # #740: the age is 0 on every observed row, values or not. A month
+        # whose indices are all missing is still a gap.
+        from reference_support import VDEM_HOLD, generator
+
+        table = pd.DataFrame({
+            "month_id": [481, 482], "country_id": [1, 1],
+            "v": [1.0, np.nan], "vdem_age_months": [0.0, 0.0],
+        })
+        countries = pd.DataFrame({"gaul0_code": [1], "gaul0_name": ["Alpha"],
+                                  "iso3": ["X01"]})
+        vdem = tmp_path / "vdem.parquet"
+        pd.DataFrame({"country_text_id": ["X01"], "year": [2020]}).to_parquet(vdem)
+        out = generator().describe_country_values(
+            table, countries, ["v", "vdem_age_months"], [], {
+                "last_valid_month_ids": {"last_valid_vdem_month_id": 482},
+                "vdem_viewpoint": {"hold": VDEM_HOLD}}, vdem)["vdem"]
+        assert out["countries_with_gaps"] == {"Alpha": 1}
+
+    def test_an_shdi_harvest_without_national_rows_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        from reference_support import write_harvests
+
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, country_values=True)
+        write_harvests(tmp_path, national=False)
+        r = run(tmp_path, store)
+        _assert_refused(r, tmp_path / "out", "has no National rows")
+
+
+class TestTheNestingCheck:
+    """The guard itself, on tables built by hand: it must go red when the
+    table is incomplete or one value is wrong by more than the tolerance,
+    and stay green on one float32 rounding step."""
+
+    UNITS = {-3730, 20, 10}
+
+    @staticmethod
+    def _tables() -> tuple[pd.DataFrame, pd.DataFrame]:
+        import numpy as np
+
+        admin1 = pd.DataFrame({
+            "month_id": [481, 481, 481], "gaul1_code": [-3730, 10, 20],
+            "gaul0_code": [2, 1, 2],
+            "x": np.array([0.1, 3.0, 1e8], dtype=np.float32)})
+        country = pd.DataFrame({
+            "month_id": [481, 481], "country_id": [1, 2],
+            "x": np.array([3.0, np.float32(0.1) + np.float32(1e8)],
+                          dtype=np.float32)})
+        return admin1, country
+
+    @staticmethod
+    def _check(admin1: pd.DataFrame, country: pd.DataFrame,
+               units: set[int] | None = None) -> None:
+        from reference_support import generator
+
+        generator().check_admin1_nests(
+            admin1, country, TestTheNestingCheck.UNITS if units is None else units)
+
+    @staticmethod
+    def _step(value: float, steps: int) -> object:
+        # ``value`` moved by ``steps`` float32 steps.
+        import numpy as np
+
+        out = np.float32(value)
+        for _ in range(abs(steps)):
+            out = np.nextafter(out, np.float32(np.inf if steps > 0 else -np.inf))
+        return out
+
+    def test_tables_that_nest_pass(self) -> None:
+        self._check(*self._tables())
+
+    def test_one_float32_step_of_rounding_passes(self) -> None:
+        # Real sums regrouped round differently by about one float32 step
+        # (1.1e-7 relative). The tolerance must accept it: with none, the
+        # monthly export would publish nothing.
+        admin1, country = self._tables()
+        country.loc[1, "x"] = self._step(country.loc[1, "x"], 1)
+        self._check(admin1, country)
+
+    def test_an_error_of_two_in_a_million_is_refused(self) -> None:
+        # Twenty float32 steps of 1e8 is 1.2e-6 relative: above the
+        # tolerance, so a loosened tolerance goes red here.
+        admin1, country = self._tables()
+        country.loc[1, "x"] = self._step(country.loc[1, "x"], 20)
+        with pytest.raises(ValueError, match="month 481, country 2, x"):
+            self._check(admin1, country)
+
+    def test_one_wrong_value_is_refused(self) -> None:
+        admin1, country = self._tables()
+        admin1.loc[1, "x"] = 4.0
+        with pytest.raises(ValueError, match="month 481, country 1, x"):
+            self._check(admin1, country)
+
+    def test_a_missing_country_row_is_refused(self) -> None:
+        admin1, country = self._tables()
+        admin1 = admin1[admin1["gaul0_code"] == 2]
+        with pytest.raises(ValueError, match="has 2 rows"):
+            self._check(admin1, country)
+        with pytest.raises(ValueError, match="in only one of"):
+            self._check(admin1, country, units={-3730, 20})
+
+    def test_a_dropped_zero_unit_is_refused(self) -> None:
+        # A unit whose values are all zero changes no sum; only the row
+        # count catches its loss.
+        admin1, country = self._tables()
+        admin1.loc[0, "x"] = 0.0
+        country.loc[1, "x"] = 1e8
+        self._check(admin1, country)
+        with pytest.raises(ValueError, match="has 2 rows"):
+            self._check(admin1.drop(index=0), country)
+
+    def test_a_repeated_row_is_refused(self) -> None:
+        admin1, country = self._tables()
+        with pytest.raises(ValueError, match="has 4 rows"):
+            self._check(pd.concat([admin1, admin1.iloc[[1]]]), country)
+
+    def test_a_wrong_value_in_a_second_feature_is_refused(self) -> None:
+        admin1, country = self._tables()
+        admin1["y"] = admin1["x"]
+        country["y"] = country["x"]
+        admin1.loc[1, "y"] = 4.0
+        with pytest.raises(ValueError, match="month 481, country 1, y"):
+            self._check(admin1, country)
+
+    def test_a_different_feature_list_is_refused(self) -> None:
+        admin1, country = self._tables()
+        with pytest.raises(ValueError, match="has features"):
+            self._check(admin1.rename(columns={"x": "y"}), country)
+
+
+class TestTheMonthScaleCheck:
+    """The tables number months by the store's month_id, so it must be on scale."""
+
+    def test_every_month_is_checked_not_only_the_first(self) -> None:
+        import numpy as np
+        from reference_support import generator
+
+        check = generator().check_month_ids_on_views_scale
+        times = np.array(["2020-01", "2020-02"], dtype="datetime64[M]")
+        check(times, [481, 482])
+        with pytest.raises(ValueError, match="2020-02: stored 24242, expected 482"):
+            check(times, [481, 2020 * 12 + 2])
 
 
 class TestTheMonthlyRun:
@@ -478,3 +1103,322 @@ class TestTheMonthlyRun:
         call = pipeline[reference:pipeline.index("\necho", reference)]
         assert "--store data/assembled/grid.zarr" in call
         assert "--output-dir" in call
+
+
+class TestTheDeclaredCellSets:
+    """ADR-057: every served region and table cell set comes from regions.toml."""
+
+    @pytest.fixture
+    def run_out(self, tmp_path: Path) -> tuple[Path, Path]:
+        """The store and the published set made from it."""
+        from reference_support import fixture_codes
+
+        store = tmp_path / "grid.zarr"
+        kuril = {c: v for c, v in fixture_codes().items() if v == 249}
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
+                    codes=kuril)
+        r = run(tmp_path, store)
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        return store, tmp_path / "out"
+
+    @pytest.fixture
+    def out(self, run_out: tuple[Path, Path]) -> Path:
+        return run_out[1]
+
+    def test_every_served_region_equals_its_declared_definition(
+        self, run_out: tuple[Path, Path],
+    ) -> None:
+        import numpy as np
+        import zarr
+
+        store, out = run_out
+        group = zarr.open_consolidated(str(store), mode="r")
+        codes = dict(zip(group["pgid"][:].ravel().tolist(),
+                         group["gaul0_code"][0].ravel().astype(int).tolist(),
+                         strict=True))
+        priogrid_land = set(json.loads((DEFINITIONS / "land_pgids.json").read_text()))
+        gaul_coded = {g for g, c in codes.items() if c != -1}
+        expected = {
+            "land": priogrid_land,
+            "land_gaul": priogrid_land & gaul_coded,
+            "gaul_coded": gaul_coded,
+            "africa_me_legacy": set(json.loads(
+                (DEFINITIONS / "africa_me_legacy_pgids.json").read_text())),
+            "africa_me_gaul": set(json.loads(
+                (DEFINITIONS / "africa_me_gaul_pgids.json").read_text())),
+        }
+        for region, cells in expected.items():
+            served = pd.read_csv(out / f"region_{region}.csv")["priogrid_id"]
+            assert set(served) == cells, region
+            assert np.array_equal(served.to_numpy(), np.sort(served.to_numpy()))
+
+    def test_gaul_coded_carries_the_country_code(self, out: Path) -> None:
+        served = pd.read_csv(out / "region_gaul_coded.csv")
+        assert list(served.columns) == ["priogrid_id", "gaul0_code"]
+        assert (served["gaul0_code"] != -1).all()
+
+    def test_the_index_publishes_every_definition(self, out: Path) -> None:
+        index = json.loads((out / "index.json").read_text())
+        declared = index["declared_cell_sets"]
+        assert declared["regions"] == {
+            "land": "priogrid_land",
+            "land_gaul": "priogrid_land and gaul_coded",
+            "gaul_coded": "gaul_coded",
+            "africa_me_legacy": "the tracked cell list africa_me_legacy_pgids.json",
+            "africa_me_gaul": "the tracked cell list africa_me_gaul_pgids.json",
+        }
+        assert declared["tables"] == {
+            "country_month": "gaul_coded", "admin1_month": "gaul_coded"}
+        assert set(declared["base_sets"]) == {"priogrid_land", "gaul_coded"}
+        files = index["files"]
+        for region, definition in declared["regions"].items():
+            assert files[f"region_{region}.csv"]["definition"] == definition
+        assert files["region_gaul_coded.csv"]["added_up_by"] == [
+            "admin1_month.parquet", "country_month.csv"]
+        assert files["region_land_gaul.csv"]["added_up_by"] == []
+        # The base-set texts are the file's own; list regions carry no code.
+        import tomllib
+
+        toml = tomllib.loads((DEFINITIONS / "regions.toml").read_text())
+        assert declared["base_sets"] == {
+            name: base["describes"] for name, base in toml["base_sets"].items()
+        }
+        for region in ("africa_me_legacy", "africa_me_gaul"):
+            assert files[f"region_{region}.csv"]["columns"] == ["priogrid_id"]
+        for region in ("land", "land_gaul", "gaul_coded"):
+            assert files[f"region_{region}.csv"]["columns"] == [
+                "priogrid_id", "gaul0_code"]
+
+    def test_the_prose_follows_the_declared_table_region(self, out: Path) -> None:
+        index = json.loads((out / "index.json").read_text())
+        guide = index["choosing_a_region"]
+        assert "region_gaul_coded.csv" in guide["one_country"]
+        assert "region_gaul_coded.csv" in guide["one_macro_region"]
+        table = index["files"]["country_month.csv"]
+        assert table["region"] == "gaul_coded"
+        assert "region_gaul_coded.csv" in table["describes"]
+
+
+class TestTheDeclarationIsChecked:
+    """A malformed regions.toml is refused before anything is written."""
+
+    @staticmethod
+    def _read(tmp_path: Path, text: str):
+        from reference_support import generator
+
+        definitions = tmp_path / "defs"
+        shutil.copytree(DEFINITIONS, definitions)
+        (definitions / "regions.toml").write_text(text)
+        return generator().read_definitions(definitions)
+
+    @staticmethod
+    def _today() -> str:
+        return (DEFINITIONS / "regions.toml").read_text()
+
+    def test_todays_file_is_accepted(self, tmp_path: Path) -> None:
+        defs = self._read(tmp_path, self._today())
+        assert defs.tables["country_month"] == "gaul_coded"
+        assert list(defs.regions)[:3] == ["land", "land_gaul", "gaul_coded"]
+
+    @pytest.mark.parametrize(("old", "new", "message"), [
+        ('country_month = "gaul_coded"', 'country_month = "atlantis"',
+         "not a declared region"),
+        ('country_month = "gaul_coded"', 'country_month = "priogrid_land"',
+         "never a base set"),
+        ('land_gaul = "priogrid_land and gaul_coded"',
+         'land_gaul = "priogrid_land and gaul_coded or priogrid_land"',
+         "never both"),
+        ('land_gaul = "priogrid_land and gaul_coded"',
+         'land_gaul = "priogrid_land and"', "never both"),
+        ('land_gaul = "priogrid_land and gaul_coded"',
+         'land_gaul = "priogrid_land and cshapes"', "not base sets"),
+        ('store_feature = "gaul0_code"', 'store_feature = "gaul1_code"',
+         "only ['gaul0_code'] are supported"),
+        ('[tables]\ncountry_month = "gaul_coded"', '[tables]', "declares no region"),
+        ('[tables]', '[colours]\nred = 1\n\n[tables]',
+         "exactly the tables base_sets, regions and tables"),
+        ('gaul_coded = "gaul_coded"', 'gaul_coded = "priogrid_land"',
+         "shares a base set's name"),
+        ('country_month = "gaul_coded"',
+         'country_month = "gaul_coded"\nadmin9_month = "land"',
+         "which this exporter does not write"),
+        ('land = "priogrid_land"\n', '', "does not declare the region(s) ['land']"),
+        ('describes = "every cell whose gaul0_code',
+         'about = "every cell whose gaul0_code', "plus describes"),
+        ('land = "priogrid_land"', 'land = 3', "must be an expression"),
+        ('land_gaul = "priogrid_land and gaul_coded"',
+         'land_gaul = "priogrid_land AND gaul_coded"', "land_gaul"),
+        ('land_gaul = "priogrid_land and gaul_coded"',
+         'land_gaul = "priogrid_land xor gaul_coded"', "never both"),
+        ('cells = "land_pgids.json"',
+         'cells = "land_pgids.json"\nstore_feature = "gaul0_code"', "exactly one of"),
+        ('cells = "land_pgids.json"\n', '', "exactly one of"),
+        ('{ cells = "africa_me_gaul_pgids.json" }',
+         '{ cells = "africa_me_gaul_pgids.json", mask = "x" }',
+         "must be an expression or"),
+        ('land_gaul = "priogrid_land and gaul_coded"',
+         'land_gaul = { cells = "land_gaul_pgids.json" }',
+         "must be written from base sets"),
+        ('country_month = "gaul_coded"', 'country_month = ["gaul_coded"]',
+         "not a declared region"),
+        ('cells = "land_pgids.json"', 'cells = ["land_pgids.json"]', "each a string"),
+        ('describes = "every cell whose gaul0_code',
+         'describes = 2026-12-07\nabout = "every cell whose gaul0_code',
+         "each a string"),
+    ])
+    def test_a_malformed_declaration_is_refused(
+        self, tmp_path: Path, old: str, new: str, message: str,
+    ) -> None:
+        text = self._today()
+        assert old in text
+        import re
+
+        with pytest.raises(ValueError, match=re.escape(message)):
+            self._read(tmp_path, text.replace(old, new))
+
+    def test_a_missing_file_is_refused_with_its_path(self, tmp_path: Path) -> None:
+        from reference_support import generator
+
+        with pytest.raises(ValueError, match="cannot read the declared cell sets"):
+            generator().read_definitions(tmp_path)
+
+
+class TestResolvingRegions:
+    """resolve_regions on its own: the set algebra and the no-unit rule."""
+
+    @staticmethod
+    def _definitions(regions: dict):
+        from reference_support import generator
+
+        mod = generator()
+        bases = {
+            "a": {"cells": "a.json", "describes": "a"},
+            "b": {"cells": "b.json", "describes": "b"},
+            "coded": {"store_feature": "gaul0_code", "describes": "coded"},
+        }
+        return mod, mod.Definitions(bases, regions, {"country_month": "x"})
+
+    def test_three_sets_joined_by_one_operator_use_every_set(
+        self, tmp_path: Path,
+    ) -> None:
+        (tmp_path / "a.json").write_text("[1, 2]")
+        (tmp_path / "b.json").write_text("[3]")
+        mod, defs = self._definitions({"x": "a or b or coded"})
+        cells = mod.resolve_regions(
+            defs, tmp_path, {"gaul0_code": {1: -1, 2: -1, 3: -1, 4: 7}})
+        assert cells["x"] == [1, 2, 3, 4]
+
+    def test_every_code_but_minus_one_is_coded(self, tmp_path: Path) -> None:
+        # 0 and other negative codes are units (the Azores, ADR-043).
+        (tmp_path / "a.json").write_text("[]")
+        (tmp_path / "b.json").write_text("[]")
+        mod, defs = self._definitions({"x": "coded"})
+        cells = mod.resolve_regions(
+            defs, tmp_path, {"gaul0_code": {1: -1, 2: 0, 3: -3727, 4: 5}})
+        assert cells["x"] == [2, 3, 4]
+
+    def test_a_base_set_reads_the_feature_it_names(self, tmp_path: Path) -> None:
+        from reference_support import generator
+
+        mod = generator()
+        bases = {"g1": {"store_feature": "gaul1_code", "describes": "x"}}
+        defs = mod.Definitions(bases, {"x": "g1"}, {"country_month": "x"})
+        cells = mod.resolve_regions(defs, tmp_path, {
+            "gaul0_code": {1: 5, 2: 5, 3: -1},
+            "gaul1_code": {1: -1, 2: 9, 3: 9},
+        })
+        assert cells["x"] == [2, 3]
+
+    def test_an_unknown_operator_is_never_a_union(self, tmp_path: Path) -> None:
+        (tmp_path / "a.json").write_text("[1]")
+        (tmp_path / "b.json").write_text("[2]")
+        mod, defs = self._definitions({"x": "a AND b"})
+        with pytest.raises(ValueError, match="unknown operator 'AND'"):
+            mod.resolve_regions(defs, tmp_path, {"gaul0_code": {1: 5, 2: 5}})
+
+
+class TestEveryCountedCodeIsNamed:
+    def test_an_unnamed_code_outside_land_is_refused(self, tmp_path: Path) -> None:
+        # A cell outside land with a code GAUL's table does not name: the
+        # country table would count it, so the check covers it (#723).
+        land = set(json.loads((DEFINITIONS / "land_pgids.json").read_text()))
+        outside = next(g for g in range(1, 259_201) if g not in land)
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
+                    codes={outside: 777})
+        r = run(tmp_path, store)
+        assert r.returncode == 1, r.stdout
+        assert "gaul0_countries.csv does not name" in r.stderr
+
+
+class TestServedFilesFollowTheDeclaration:
+    """Runs of the exporter under declarations other than today's."""
+
+    @staticmethod
+    def _definitions(tmp_path: Path, edit) -> Path:
+        definitions = tmp_path / "defs"
+        shutil.copytree(DEFINITIONS, definitions)
+        toml = definitions / "regions.toml"
+        toml.write_text(edit(toml.read_text()))
+        return definitions
+
+    def test_a_region_no_longer_declared_is_no_longer_served(
+        self, tmp_path: Path,
+    ) -> None:
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        out = tmp_path / "served"
+        with_extra = self._definitions(tmp_path, lambda t: t.replace(
+            "[tables]", 'extra = "priogrid_land"\n\n[tables]'))
+        assert run(tmp_path, store, definitions=with_extra, out=out).returncode == 0
+        assert (out / "region_extra.csv").exists()
+        assert run(tmp_path, store, out=out).returncode == 0
+        assert not (out / "region_extra.csv").exists()
+
+    def test_an_unnamed_code_in_any_served_file_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # The table on land_gaul; the unnamed code sits on a cell only
+        # region_gaul_coded.csv serves. It must still be refused.
+        land = set(json.loads((DEFINITIONS / "land_pgids.json").read_text()))
+        outside = next(g for g in range(1, 259_201) if g not in land)
+        definitions = self._definitions(tmp_path, lambda t: t.replace(
+            'country_month = "gaul_coded"\nadmin1_month = "gaul_coded"',
+            'country_month = "land_gaul"\nadmin1_month = "land_gaul"'))
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
+                    codes={outside: 777})
+        r = run(tmp_path, store, definitions=definitions)
+        assert r.returncode == 1, r.stdout
+        assert "does not name" in r.stderr
+
+    def test_the_count_of_land_cells_with_no_country_is_counted(
+        self, tmp_path: Path,
+    ) -> None:
+        # Redefine land as the union: the index must count land cells coded
+        # -1, not land minus land_gaul.
+        definitions = self._definitions(tmp_path, lambda t: t.replace(
+            'land = "priogrid_land"', 'land = "priogrid_land or gaul_coded"'))
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        r = run(tmp_path, store, definitions=definitions)
+        assert r.returncode == 0, r.stderr
+        land = pd.read_csv(tmp_path / "out" / "region_land.csv")
+        no_country = int((land["gaul0_code"] == -1).sum())
+        index = json.loads((tmp_path / "out" / "index.json").read_text())
+        assert f"{no_country} of them have no country" in index[
+            "choosing_a_region"]["land"]
+
+    def test_a_stale_africa_me_gaul_list_is_refused(self, tmp_path: Path) -> None:
+        definitions = tmp_path / "defs"
+        shutil.copytree(DEFINITIONS, definitions)
+        legacy = json.loads((definitions / "africa_me_legacy_pgids.json").read_text())
+        gaul = set(json.loads((definitions / "africa_me_gaul_pgids.json").read_text()))
+        uncoded = next(g for g in legacy if g not in gaul)
+        (definitions / "africa_me_gaul_pgids.json").write_text(
+            json.dumps(sorted(gaul | {uncoded})))
+        store = tmp_path / "grid.zarr"
+        write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"})
+        r = run(tmp_path, store, definitions=definitions)
+        assert r.returncode == 1, r.stdout
+        assert "africa_me_gaul_pgids.json" in r.stderr

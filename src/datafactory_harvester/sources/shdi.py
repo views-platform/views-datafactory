@@ -5,7 +5,15 @@ and builds a spatial join crosswalk mapping GDL regions to
 PRIO-GRID cells. GDL shapefiles are downloaded from the PRIO CDN.
 
 Authentication: API token via GDL_API_TOKEN env var (ADR-026).
-Free account at globaldatalab.org → "My GDL" → "API Access".
+Free account at globaldatalab.org → "My GDL" → "API Access". A token
+expires three months after its last use (#701, #743).
+
+Two of GDL's row levels are kept (#726): subnational regions
+(``Subnat``) and whole countries (``National``, codes ending in ``t``).
+A national row reaches the grid only through the crosswalk, which maps
+cells to a national code only for countries GDL does not divide, so no
+subnational value is replaced. Story 7 of epic #720 reads the national
+rows as each country's own value.
 
 Source: Global Data Lab, Radboud University
     https://globaldatalab.org/shdi/
@@ -63,6 +71,9 @@ SHDI_ID_COLUMNS: tuple[str, ...] = (
     "Region",
     "Year",
 )
+
+# The GDL row levels the harvest keeps, and requires (#726).
+KEPT_LEVELS: frozenset[str] = frozenset({"Subnat", "National"})
 
 DEFAULT_CENTROID_PATH = Path(
     "data/raw/priogrid/shapefile/priogrid_centroid.shp"
@@ -189,7 +200,10 @@ def fetch_shdi(
     output_path = config.output_path
     crosswalk_path = config.crosswalk_path
 
-    # Cache check
+    # Cache check. A cached file without every kept level was written
+    # before #726: re-downloaded, and recorded as a change even though
+    # GDL's raw CSV, and so its digest, is the same.
+    stale_cache = False
     if (
         not force_refresh
         and output_path.exists()
@@ -198,7 +212,18 @@ def fetch_shdi(
         previous = last_digest_for_version(
             config.ledger_path, config.version
         )
-        if previous is not None:
+        cached_levels = (
+            _levels_in(output_path) if previous is not None else set()
+        )
+        if previous is not None and cached_levels != KEPT_LEVELS:
+            stale_cache = True
+            # Written before #726 kept national rows: the raw CSV and its
+            # digest are unchanged, so only the file shows it is stale.
+            logger.info(
+                "SHDI %s cached without levels %s; downloading again",
+                config.version, sorted(KEPT_LEVELS - cached_levels),
+            )
+        elif previous is not None:
             logger.info(
                 "SHDI %s cached (digest: %s)",
                 config.version, previous,
@@ -281,13 +306,42 @@ def fetch_shdi(
         })
         raise ValueError(msg)
 
-    # Filter to subnational rows only (level == "Subnat")
+    # Keep subnational and national rows (#726); both must be present.
     level_col = table.column("Level").to_pylist()
-    subnat_mask = [lv == "Subnat" for lv in level_col]
-    table = table.filter(pa.array(subnat_mask))
+    table = table.filter(pa.array([lv in KEPT_LEVELS for lv in level_col]))
+    missing_levels = KEPT_LEVELS - set(level_col)
 
-    if table.num_rows == 0:
-        msg = "SHDI CSV has no subnational rows (level == 'Subnat')"
+    if missing_levels:
+        msg = (
+            f"SHDI CSV has no rows of level(s) {sorted(missing_levels)}; "
+            "GDL's table format may have changed"
+        )
+        logger.error(msg)
+        append_ledger_entry(config.ledger_path, {
+            "dataset": DATASET_ID,
+            "version": config.version,
+            "outcome": "failed",
+            "reason": msg,
+            "ledger_version": LEDGER_VERSION,
+            "digest_algorithm": DIGEST_SCHEME,
+        })
+        raise ValueError(msg)
+
+    # A code at two levels would give its cells one level's value
+    # silently; refused here, before the file is written or cached.
+    levels_of: dict[str, set[str]] = {}
+    for code, level in zip(
+        table.column("GDLCODE").to_pylist(),
+        table.column("Level").to_pylist(),
+        strict=True,
+    ):
+        levels_of.setdefault(str(code), set()).add(str(level))
+    at_two_levels = sorted(c for c, lv in levels_of.items() if len(lv) > 1)
+    if at_two_levels:
+        msg = (
+            f"SHDI CSV has {len(at_two_levels)} GDL code(s) at more than "
+            f"one level (first: {at_two_levels[:5]})"
+        )
         logger.error(msg)
         append_ledger_entry(config.ledger_path, {
             "dataset": DATASET_ID,
@@ -373,7 +427,9 @@ def fetch_shdi(
         config.ledger_path, config.version
     )
     outcome = (
-        "unchanged" if previous == content_digest else "success"
+        "unchanged"
+        if previous == content_digest and not stale_cache
+        else "success"
     )
 
     gdl_col = table.column("GDLCODE").to_pylist()
@@ -422,6 +478,19 @@ def fetch_shdi(
 
 
 # ---- CSV parsing ----
+
+
+def _levels_in(path: Path) -> set[str]:
+    """The ``Level`` values in a harvested Parquet file.
+
+    An unreadable file, or one without the column, has no levels, so the
+    cache check treats it as stale and downloads again.
+    """
+    try:
+        column = pq.read_table(path, columns=["Level"]).column("Level")
+    except (OSError, KeyError, pa.ArrowInvalid):
+        return set()
+    return set(column.to_pylist())
 
 
 def _parse_and_merge(

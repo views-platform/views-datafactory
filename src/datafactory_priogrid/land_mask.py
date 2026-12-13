@@ -4,6 +4,14 @@ The PRIO-GRID API (https://grid.prio.org) returns data only for
 land cells. The ``landarea`` variable contains 64,818 cells — each
 with landarea > 0. Ocean cells are not in the API responses.
 
+"Land" here is PRIO-GRID's, and PRIO-GRID takes it from CShapes, a dataset
+of independent states only. Its codebook says so: "we exclude Antarctica,
+Greenland, and several smaller island states". So territories that are not
+states (Puerto Rico, Réunion, Guadeloupe and others) have no land cells here,
+although GAUL gives them a country (#668). The served ``land`` region is this
+set; the country tables add up every cell GAUL gives a country instead
+(ADR-057, ``region_definitions/regions.toml``).
+
 Results are cached to disk to avoid re-fetching.
 """
 
