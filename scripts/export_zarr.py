@@ -480,9 +480,10 @@ def _attrs_from_provenance(prov: dict) -> dict:
     # is the old search's, which counts a month holding only stray events.
     if sources.get("ucdp_digest"):
         bound = prov.get("last_valid_month_id")
+        # The digest is of the value's text, so the type check is what
+        # keeps "487" (a string) from matching the digest of 487.
         if (
-            isinstance(bound, bool)
-            or not isinstance(bound, int)
+            not isinstance(bound, int)
             or sources.get("ucdp_bound_digest") != ucdp_bound_digest(bound)
         ):
             raise ValueError(

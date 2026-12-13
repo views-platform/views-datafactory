@@ -17,6 +17,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from datafactory_provenance import ucdp_bound_digest
+
 _REPO = Path(__file__).resolve().parent.parent
 
 
@@ -169,6 +171,22 @@ class TestThePipeline:
         assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
         assert "SKIP:" not in r.stdout
         assert "ucdp_bound_digest" in r.stdout
+
+    def test_the_export_refuses_a_bound_off_its_time_axis(
+        self, root: Path,
+    ) -> None:
+        # Provenance that vouches for a month the store does not hold: a
+        # consumer cutting history there would cut at a month that is not
+        # in the store. Refused before the grid is scanned; no store left.
+        prov_path = root / "assembled" / "provenance.json"
+        prov = json.loads(prov_path.read_text())
+        prov["last_valid_month_id"] = 600
+        prov["sources"]["ucdp_bound_digest"] = ucdp_bound_digest(600)
+        prov_path.write_text(json.dumps(prov))
+        r = _run("export_zarr.py", "--input", str(root / "assembled"))
+        assert r.returncode == 1, f"{r.stdout}\n{r.stderr}"
+        assert "not on the store's time axis" in r.stdout
+        assert not (root / "assembled" / "grid.zarr").exists()
 
     def test_a_bound_off_the_time_axis_stops_assembly(self, tmp_path: Path) -> None:
         _synthetic.generate(tmp_path)
