@@ -13,6 +13,7 @@ import os
 import re
 import tempfile
 from collections import defaultdict
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from datafactory_compilation.aggregation import get_strategy
-from datafactory_compilation.compilation_config import CompilationConfig
+from datafactory_compilation.compilation_config import (
+    CompilationConfig,
+    FeatureSpec,
+)
 from datafactory_compilation.conservation import (
     PlacementAccounting,
     assert_placement_conservation,
@@ -279,6 +283,36 @@ def _place_events(
     return bins, col_arrays
 
 
+def _feature_values(
+    row_indices: np.ndarray,
+    features: Sequence[FeatureSpec],
+    strategies: Sequence[Callable[[list[dict], str], float]],
+    col_arrays: dict[str, np.ndarray],
+) -> list[float]:
+    """The value of every feature over one bin of rows.
+
+    For each feature: keep the rows its filter admits, then apply its
+    strategy to them. One call per bin, whatever the bin is a bin of.
+    """
+    values: list[float] = []
+    for spec, strategy_fn in zip(features, strategies, strict=True):
+        if spec.filter:
+            mask = np.ones(len(row_indices), dtype=bool)
+            for k, v in spec.filter.items():
+                mask &= col_arrays[k][row_indices] == v
+            filtered = row_indices[mask]
+        else:
+            filtered = row_indices
+
+        vf = spec.value_field
+        if vf and vf in col_arrays:
+            events = [{vf: col_arrays[vf][i]} for i in filtered]
+        else:
+            events = [{} for _ in range(len(filtered))]
+        values.append(strategy_fn(events, vf))
+    return values
+
+
 def compile_grid(config: CompilationConfig) -> Path:
     """Compile source events onto the spatiotemporal grid.
 
@@ -393,34 +427,11 @@ def compile_grid(config: CompilationConfig) -> Path:
         ):
             row = pgid_idx // ncol
             col = pgid_idx % ncol
-            for feat_idx, (spec, strategy_fn) in enumerate(
-                zip(
-                    config.features, strategies, strict=True,
-                )
-            ):
-                if spec.filter:
-                    mask = np.ones(
-                        len(row_indices), dtype=bool,
-                    )
-                    for k, v in spec.filter.items():
-                        mask &= (
-                            col_arrays[k][row_indices] == v
-                        )
-                    filtered = row_indices[mask]
-                else:
-                    filtered = row_indices
-
-                vf = spec.value_field
-                if vf and vf in col_arrays:
-                    events = [
-                        {vf: col_arrays[vf][i]}
-                        for i in filtered
-                    ]
-                else:
-                    events = [{} for _ in range(len(filtered))]
-                grid_array[time_idx, row, col, feat_idx] = (
-                    strategy_fn(events, vf)
-                )
+            values = _feature_values(
+                row_indices, config.features, strategies, col_arrays,
+            )
+            for feat_idx, value in enumerate(values):
+                grid_array[time_idx, row, col, feat_idx] = value
 
         # Generate coordinate arrays
         pgids_flat, _, _ = generate_grid(config.grid_config)
