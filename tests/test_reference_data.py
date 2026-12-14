@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 import pandas as pd
@@ -19,7 +21,10 @@ from reference_support import (
     PACKAGE,
     REGION_FILES,
     ROOT,
+    generator,
+    label_sums,
     run,
+    write_event_table,
     write_gaul,
     write_store,
 )
@@ -405,9 +410,12 @@ class TestTheCountryMonthTable:
     def test_declaring_land_gaul_gives_the_old_table(
         self, out: Path, tmp_path: Path,
     ) -> None:
-        # The setting, not the code, decides the cells: pointing the table at
-        # land_gaul reproduces ADR-055's table, without the Kuril cell.
-        from reference_support import fixture_codes
+        # The setting, not the code, decides the cells a column is summed
+        # over: pointing the table at land_gaul leaves the Kuril cell out of
+        # the cell sums. The event column does not follow the setting: an
+        # event counts for its own country wherever its cell is (ADR-058),
+        # so the Kuril Islands keep a row, with an empty cell column.
+        from reference_support import CELL_FEATURE, fixture_codes
 
         definitions = tmp_path / "definitions_land_gaul"
         shutil.copytree(DEFINITIONS, definitions)
@@ -418,16 +426,17 @@ class TestTheCountryMonthTable:
         store = tmp_path / "grid_lg.zarr"
         kuril = {c: v for c, v in fixture_codes().items() if v == 249}
         write_store(store, {"contract_version": "9.9.9", "build_commit": "abc"},
-                    codes=kuril)
+                    codes=kuril, cell_feature=True)
         result = run(tmp_path, store, definitions=definitions,
                      out=tmp_path / "out_lg")
         assert result.returncode == 0, result.stderr
         table = pd.read_csv(tmp_path / "out_lg" / "country_month.csv")
         region = pd.read_csv(tmp_path / "out_lg" / "region_land_gaul.csv")
-        counted = table.set_index("country_id")["ged_sb_count"] / CELL_VALUE
+        summed = table.set_index("country_id")[CELL_FEATURE] / CELL_VALUE
         cells = region.groupby("gaul0_code").size().astype(float)
-        assert counted.sort_index().to_dict() == cells.to_dict()
-        assert 249 not in set(table["country_id"])
+        assert summed.dropna().sort_index().to_dict() == cells.to_dict()
+        assert summed[summed.isna()].index.tolist() == [249]
+        assert table.set_index("country_id").loc[249, "ged_sb_count"] == CELL_VALUE
         # The index follows the setting too.
         entry = json.loads((tmp_path / "out_lg" / "index.json").read_text())[
             "files"]["country_month.csv"]
@@ -781,10 +790,12 @@ class TestTheAdmin1MonthTable:
 
         monkeypatch.setattr(mod, "sum_unit_tables", off_by_one)
         monkeypatch.setenv("VIEWS_PIPELINE_LOCK_HELD", "1")
+        events = tmp_path / "unit_month.parquet"
+        write_event_table(events, *label_sums(store))
         monkeypatch.setattr(sys, "argv", [
             "export_reference_data.py", "--store", str(store), "--gaul-dir",
             str(gaul), "--definitions-dir", str(DEFINITIONS),
-            "--output-dir", str(out)])
+            "--ucdp-units", str(events), "--output-dir", str(out)])
         assert mod.main() == 1
         assert "beyond float32 rounding" in capsys.readouterr().err
         assert not (out / "index.json").exists()
@@ -1422,3 +1433,248 @@ class TestServedFilesFollowTheDeclaration:
         r = run(tmp_path, store, definitions=definitions)
         assert r.returncode == 1, r.stdout
         assert "africa_me_gaul_pgids.json" in r.stderr
+
+
+class TestTheEventColumns:
+    """ADR-058 clause 4: the tables' event columns are counted from the
+    events' own units (the compiler's unit tables), not summed over cells.
+
+    The fixture store holds ``CELL_VALUE`` of ``ged_sb_count`` on every
+    cell. ``label_sums`` is the unit table of events that all lie in the
+    unit labelling their cell; the tests move some of them elsewhere.
+    """
+
+    MONTH = 481
+    ATTRS: ClassVar[dict] = {"contract_version": "9.9.9", "build_commit": "abc"}
+
+    def _store(self, tmp_path: Path, **kwargs: object) -> Path:
+        store = tmp_path / "grid.zarr"
+        write_store(store, self.ATTRS, **kwargs)
+        return store
+
+    @staticmethod
+    def _moved(rows: list[tuple], amount: float, src: tuple, dst: tuple) -> list[tuple]:
+        """``rows`` with ``amount`` taken from unit ``src`` and given to ``dst``."""
+        out = {(c, a, m): v for c, a, m, v in rows}
+        month = rows[0][2]
+        out[(*src, month)] -= amount
+        out[(*dst, month)] = out.get((*dst, month), 0.0) + amount
+        return [(*key, value) for key, value in out.items()]
+
+    def _run_with(
+        self, tmp_path: Path, store: Path, rows: list[tuple],
+        features: tuple[str, ...] = ("ged_sb_count",),
+    ) -> subprocess.CompletedProcess:
+        events = tmp_path / "events" / "unit_month.parquet"
+        write_event_table(events, rows, list(features))
+        return run(tmp_path, store, events=events)
+
+    def test_an_event_column_is_the_tables_and_a_cell_column_the_cells(
+        self, tmp_path: Path,
+    ) -> None:
+        from reference_support import CELL_FEATURE
+
+        store = self._store(tmp_path, cell_feature=True)
+        rows, _ = label_sums(store)
+        r = self._run_with(tmp_path, store, self._moved(rows, 2.0, (1, 10), (2, 20)))
+        assert r.returncode == 0, r.stderr
+
+        by_label = {(c, a): v for c, a, _, v in rows}
+        table = pd.read_csv(tmp_path / "out" / "country_month.csv").set_index(
+            "country_id")
+        assert table.loc[1, "ged_sb_count"] == by_label[(1, 10)] - 2.0
+        assert table.loc[2, "ged_sb_count"] == (
+            by_label[(2, 20)] + by_label[(2, -3730)] + 2.0
+        )
+        # The cell column is still the sum over the cells labelled with
+        # the country: the number the event column had before.
+        assert table.loc[1, CELL_FEATURE] == by_label[(1, 10)]
+        assert table.loc[2, CELL_FEATURE] == by_label[(2, 20)] + by_label[(2, -3730)]
+        admin1 = pd.read_parquet(tmp_path / "out" / "admin1_month.parquet").set_index(
+            "gaul1_code")
+        assert admin1.loc[10, "ged_sb_count"] == by_label[(1, 10)] - 2.0
+        assert admin1.loc[20, "ged_sb_count"] == by_label[(2, 20)] + 2.0
+        assert admin1.loc[10, CELL_FEATURE] == by_label[(1, 10)]
+        assert "pop_count: " not in r.stdout
+        assert "Alpha" in r.stdout and "Beta" in r.stdout
+
+    def test_a_unit_with_events_and_no_cell_gets_a_row_and_a_name(
+        self, tmp_path: Path,
+    ) -> None:
+        from reference_support import CELL_FEATURE
+
+        store = self._store(tmp_path, cell_feature=True)
+        rows, _ = label_sums(store)
+        plain = run(tmp_path / "plain", store)
+        assert plain.returncode == 0, plain.stderr
+        # 3.0 of what lay in no unit lies in unit 99990 of country 9999: a
+        # unit GAUL lists and no cell is labelled with.
+        r = self._run_with(
+            tmp_path, store, self._moved(rows, 3.0, (-1, -1), (9999, 99990)))
+        assert r.returncode == 0, r.stderr
+        out = tmp_path / "out"
+
+        table = pd.read_csv(out / "country_month.csv").set_index("country_id")
+        assert table.loc[9999, "ged_sb_count"] == 3.0
+        assert pd.isna(table.loc[9999, CELL_FEATURE])
+        assert table[CELL_FEATURE].isna().sum() == 1
+        admin1 = pd.read_parquet(out / "admin1_month.parquet").set_index("gaul1_code")
+        assert admin1.loc[99990, "gaul0_code"] == 9999
+        assert admin1.loc[99990, "ged_sb_count"] == 3.0
+        assert pd.isna(admin1.loc[99990, CELL_FEATURE])
+
+        countries = pd.read_csv(out / "gaul0_countries.csv").set_index("gaul0_code")
+        assert countries.loc[9999].tolist() == ["country 9999", "X99"]
+        units = pd.read_csv(out / "gaul1_admin1.csv").set_index("gaul1_code")
+        assert units.loc[99990, "gaul1_name"] == "unit 99990"
+        before = pd.read_csv(tmp_path / "plain" / "out" / "gaul1_admin1.csv")
+        assert len(units) == len(before) + 1
+        entry = json.loads((out / "index.json").read_text())["event_columns"]
+        assert entry["units_without_cells"]["countries"] == {"9999": "country 9999"}
+        assert entry["units_without_cells"]["admin1_units"] == 1
+        # The macro-region file is about cells: it does not change.
+        assert (out / "macro_regions.csv").read_bytes() == (
+            tmp_path / "plain" / "out" / "macro_regions.csv").read_bytes()
+
+    def test_what_lies_in_no_unit_is_in_no_row_and_is_reported(
+        self, tmp_path: Path,
+    ) -> None:
+        store = self._store(tmp_path)
+        rows, _ = label_sums(store)
+        without_unit = next(v for c, a, _, v in rows if c == -1)
+        assert without_unit > 0
+        r = run(tmp_path, store)
+        assert r.returncode == 0, r.stderr
+
+        table = pd.read_csv(tmp_path / "out" / "country_month.csv")
+        assert (table["country_id"] != -1).all()
+        assert table["ged_sb_count"].sum() == sum(v for *_, v in rows) - without_unit
+        entry = json.loads((tmp_path / "out" / "index.json").read_text())[
+            "event_columns"]
+        assert entry["events_without_unit"]["totals"] == {
+            "ged_sb_count": without_unit}
+        assert entry["columns"] == ["ged_sb_count"]
+        assert entry["checked_against_event_files"] == []
+        assert "not compared with the event files" in r.stdout
+
+    @pytest.mark.parametrize(("change", "message"), [
+        (lambda rows: [*rows[:-1], (*rows[-1][:3], rows[-1][3] + 1.0)],
+         "monthly total(s) of the event tables differ"),
+        (lambda rows: [*rows, (1, 10, 482, 0.0)],
+         "month(s) the store's time axis lacks"),
+        (lambda rows: TestTheEventColumns._moved(rows, 1.0, (1, 10), (2, 10)),
+         "lie in another country than GAUL's own list says"),
+        (lambda rows: TestTheEventColumns._moved(rows, 1.0, (1, 10), (5, 55)),
+         "named neither by a cell nor in GAUL's own list"),
+    ])
+    def test_a_table_that_does_not_fit_the_store_or_gaul_is_refused(
+        self, tmp_path: Path, change: object, message: str,
+    ) -> None:
+        store = self._store(tmp_path)
+        rows, _ = label_sums(store)
+        r = self._run_with(tmp_path, store, change(rows))  # type: ignore[operator]
+        assert r.returncode == 1, r.stdout
+        assert message in r.stderr
+        assert not (tmp_path / "out" / "index.json").exists()
+
+    def test_a_missing_table_is_refused_with_what_to_do(self, tmp_path: Path) -> None:
+        store = self._store(tmp_path)
+        r = run(tmp_path, store, events=tmp_path / "nowhere.parquet")
+        assert r.returncode == 1, r.stdout
+        assert "nowhere.parquet is missing" in r.stderr
+        assert "--unit-table" in r.stderr
+
+    def test_a_table_of_other_features_is_refused(self, tmp_path: Path) -> None:
+        store = self._store(tmp_path)
+        rows, _ = label_sums(store)
+        r = self._run_with(tmp_path, store, rows, features=("ged_ns_count",))
+        assert r.returncode == 1, r.stdout
+        assert "holds ['ged_ns_count'] where" in r.stderr
+
+    def test_a_file_that_is_not_a_unit_table_is_refused(self, tmp_path: Path) -> None:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        store = self._store(tmp_path)
+        events = tmp_path / "events.parquet"
+        write_event_table(events, label_sums(store)[0], ["ged_sb_count"])
+        pq.write_table(
+            pq.read_table(events).replace_schema_metadata({}), events)
+        r = run(tmp_path, store, events=events)
+        assert r.returncode == 1, r.stdout
+        assert "not a unit table of the compiler" in r.stderr
+        pq.write_table(pa.table({"a": [1]}), events)
+        assert "not a unit table of the compiler" in run(
+            tmp_path, store, events=events).stderr
+
+    def test_values_after_the_sources_last_complete_month_are_zero(
+        self, tmp_path: Path,
+    ) -> None:
+        mod = generator()
+        events = tmp_path / "unit_month.parquet"
+        write_event_table(
+            events, [(1, 10, 480, 5.0), (1, 10, 481, 7.0), (-1, -1, 481, 2.0)],
+            ["ged_sb_count"])
+        frame, stamps = mod.read_event_table(
+            events, "ucdp", ["ged_sb_count"], {480, 481}, 480)
+        assert frame["ged_sb_count"].tolist() == [0.0, 5.0, 0.0]
+        assert frame["month_id"].tolist() == [481, 480, 481]
+        assert set(stamps) == {"grid_digest", "source_digest", "unit_table_digest"}
+        unbounded, _ = mod.read_event_table(
+            events, "ucdp", ["ged_sb_count"], {480, 481}, None)
+        assert unbounded["ged_sb_count"].tolist() == [2.0, 5.0, 7.0]
+
+    def test_which_features_count_events(self) -> None:
+        mod = generator()
+        attrs = {
+            "feature_order": ["ged_sb_best", "acled_count", "pop", "landarea",
+                              "shdi", "ged_os_count"],
+            "feature_agg_types": ["extensive", "extensive", "extensive", "static",
+                                  "intensive", "extensive"],
+            "source_features": {"acled_features": ["acled_count"],
+                                "ghspop_features": ["pop"],
+                                "shdi_features": ["shdi"]},
+        }
+        assert mod.event_features(attrs) == (
+            ["ged_sb_best", "ged_os_count"], ["acled_count"])
+
+    def test_a_unit_in_one_country_by_cells_and_another_by_events(self) -> None:
+        mod = generator()
+        country = pd.DataFrame({"month_id": [481], "country_id": [1], "f": [1.0]})
+        admin1 = pd.DataFrame({
+            "month_id": [481], "gaul1_code": [10], "gaul0_code": [1], "f": [1.0]})
+        events = mod.EventTables(
+            pd.DataFrame({"month_id": [481], "gaul0_code": [2],
+                          "gaul1_code": [10], "f": [1.0]}),
+            ["f"], pd.DataFrame(), {"f": 0.0}, {},
+        )
+        with pytest.raises(ValueError, match="in another by another's"):
+            mod.with_event_columns(country, admin1, events)
+
+    def test_the_monthly_run_gives_the_export_the_tables_and_the_event_files(
+        self,
+    ) -> None:
+        # Without the two event files the comparison by another route is
+        # not run; without the tables' paths a default would be read.
+        text = (ROOT / "scripts" / "refresh_pipeline.sh").read_text()
+        commands = [" ".join(c.split()) for c in text.replace("\\\n", " ").splitlines()]
+        assert (
+            "uv run python scripts/export_reference_data.py "
+            "--store data/assembled/grid.zarr "
+            "--ucdp-units data/compiled/unit_month.parquet "
+            "--acled-units data/compiled/acled/unit_month.parquet "
+            '--ucdp-viewpoint "$VIEWPOINT_PARQUET" '
+            "--acled-viewpoint data/viewpoint/acled_v1.parquet "
+            '--output-dir "${REFERENCE_DIR:-/srv/views-data/reference}"'
+        ) in commands
+        # the same files the two compiles read and write
+        assert (
+            'uv run python scripts/compile_grid.py --source "$VIEWPOINT_PARQUET" '
+            "--unit-table"
+        ) in commands
+        acled = (ROOT / "scripts" / "run_acled_pipeline.py").read_text()
+        assert 'viewpoint_path = Path("data/viewpoint/acled_v1.parquet")' in acled
+        assert 'output_dir = Path("data/compiled/acled")' in acled
+        mod = generator()
+        assert str(mod.DEFAULT_UCDP_UNITS) == "data/compiled/unit_month.parquet"
+        assert str(mod.DEFAULT_ACLED_UNITS) == "data/compiled/acled/unit_month.parquet"

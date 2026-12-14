@@ -30,4 +30,12 @@ VIEWPOINT_DECLARATION_KEY: bytes = b"views_datafactory.viewpoint"
 #: UCDP's last complete month, read from the update names, no longer the
 #: last month holding any UCDP value; UCDP values after it are zero
 #: (ADR-052, amendment of 2026-12-13).
-CONTRACT_VERSION: str = "1.1.0"
+#:
+#: 1.2.0 (#773): re-means the UCDP and ACLED columns of the served
+#: ``country_month.csv`` and ``admin1_month.parquet``. They count each
+#: event for the country and admin-1 unit its own coordinates lie in, no
+#: longer for the unit labelling its grid cell (ADR-058). Both tables and
+#: the two name tables gain rows for units with events and no cell.
+#: ``index.json`` gains ``event_columns``. Nothing in the store changes
+#: with this number.
+CONTRACT_VERSION: str = "1.2.0"
