@@ -122,10 +122,15 @@ class CompilationConfig:
     #: country and the admin-1 unit, in that order (ADR-058). When set,
     #: the compiler also writes ``unit_month.parquet`` beside the grid:
     #: the same features over the same placed rows, summed by
-    #: (country, admin-1 unit, month) instead of by (cell, month). The
-    #: country and admin-1 tables for an event source are built from
-    #: that file, not from the grid. A border cell lies in two countries
-    #: and the grid gives it one label.
+    #: (country, admin-1 unit, month) instead of by (cell, month). That
+    #: file, not the grid, is what the country and admin-1 tables of an
+    #: event source are to be built from: a border cell lies in two
+    #: countries and the grid gives it one label.
+    #:
+    #: Only for features that add up. With ``unit_fields`` every feature
+    #: must be a count or a sum and ``fill_value`` must be 0, so that a
+    #: country's value is the sum of its admin-1 units' and the table's
+    #: total is the grid's. A maximum does not add up.
     #:
     #: ``None`` by default: a source whose rows carry no units gets no
     #: such table.
@@ -137,6 +142,10 @@ class CompilationConfig:
 
     _ALLOWED_DTYPES: ClassVar[frozenset[str]] = frozenset({
         "float16", "float32", "float64", "int32", "int64",
+    })
+    #: The strategies whose values add up over cells and over units.
+    _ADDITIVE_STRATEGIES: ClassVar[frozenset[str]] = frozenset({
+        "count", "sum_field", "sum_best",
     })
 
     def __post_init__(self) -> None:
@@ -158,16 +167,51 @@ class CompilationConfig:
             )
             logger.error(err_msg)
             raise ValueError(err_msg)
-        if self.unit_fields is not None and (
-            len(self.unit_fields) != 2
-            or not all(self.unit_fields)
-            or self.unit_fields[0] == self.unit_fields[1]
-        ):
-            err_msg = (
-                f"unit_fields must name two different columns, the "
-                f"country and the admin-1 unit, got {self.unit_fields!r}"
-            )
-            logger.error(err_msg)
-            raise ValueError(err_msg)
+        if self.unit_fields is not None:
+            self._check_unit_fields()
         # source_path is validated at compile time (FileNotFoundError),
         # not at config construction time — the file may not exist yet.
+
+    def _check_unit_fields(self) -> None:
+        """Refuse a unit table that could not add up or could not be read."""
+        fields = self.unit_fields
+        placement = {self.lat_field, self.lon_field, self.date_field}
+        problem = None
+        if (
+            not isinstance(fields, tuple)
+            or len(fields) != 2
+            or not all(isinstance(f, str) and f for f in fields)
+            or fields[0] == fields[1]
+            or placement & set(fields)
+        ):
+            problem = (
+                f"unit_fields must be a tuple of two different columns, "
+                f"the country and the admin-1 unit, neither of them a "
+                f"placement column, got {fields!r}"
+            )
+        elif not_additive := sorted(
+            f.name for f in self.features
+            if f.strategy not in self._ADDITIVE_STRATEGIES
+        ):
+            problem = (
+                f"with unit_fields every feature must be a count or a sum "
+                f"({sorted(self._ADDITIVE_STRATEGIES)}); these are not: "
+                f"{not_additive}. A unit's value would not be the sum of "
+                f"its parts"
+            )
+        elif self.fill_value != 0:
+            problem = (
+                f"with unit_fields fill_value must be 0, got "
+                f"{self.fill_value!r}; the unit table could not add up to "
+                f"the grid"
+            )
+        elif taken := sorted(
+            {f.name for f in self.features} & {*fields, "month_id"}
+        ):
+            problem = (
+                f"with unit_fields no feature may be named like a key "
+                f"column of the unit table: {taken}"
+            )
+        if problem:
+            logger.error(problem)
+            raise ValueError(problem)

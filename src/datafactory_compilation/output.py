@@ -71,13 +71,23 @@ def write_compilation_output(
     ``unit_table`` is the same features summed by (country, admin-1
     unit, month), from the same placed rows as the grid (ADR-058). It is
     written as ``unit_month.parquet``, stamped with the digest of the
-    grid it was made with, and its own digest goes into
-    ``provenance.json``. With ``None``, a ``unit_month.parquet`` left by
-    an earlier run is removed: it would belong to another grid.
+    grid it was made with and of the source both were made from, and its
+    own digest goes into ``provenance.json``. With ``None``, a
+    ``unit_month.parquet`` left by an earlier run is removed: it would
+    belong to another grid.
+
+    ``provenance.json`` and the unit table of an earlier run are removed
+    before the grid is written, and ``provenance.json`` is written last.
+    A run that stops in between leaves a directory without
+    ``provenance.json``, never a new grid beside an older table.
 
     Returns the output digest string.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
+    provenance_path = output_dir / "provenance.json"
+    unit_table_path = output_dir / UNIT_TABLE_NAME
+    provenance_path.unlink(missing_ok=True)
+    unit_table_path.unlink(missing_ok=True)
 
     grid_path = output_dir / "grid.npy"
     np.save(grid_path, grid_array)
@@ -96,13 +106,11 @@ def write_compilation_output(
         "feature_names": feature_names,
         "output_digest": output_digest,
     }
-    unit_table_path = output_dir / UNIT_TABLE_NAME
-    if unit_table is None:
-        unit_table_path.unlink(missing_ok=True)
-    else:
+    if unit_table is not None:
         stamped = unit_table.replace_schema_metadata({
             **(unit_table.schema.metadata or {}),
             b"grid_digest": output_digest.encode(),
+            b"source_digest": source_digest.encode(),
         })
         pq.write_table(stamped, unit_table_path)
         provenance["unit_table_digest"] = compute_file_digest(unit_table_path)
@@ -110,7 +118,6 @@ def write_compilation_output(
         provenance["placement"] = placement
     if viewpoint is not None:
         provenance["viewpoint"] = viewpoint
-    provenance_path = output_dir / "provenance.json"
     provenance_path.write_text(json.dumps(provenance, indent=2))
 
     ledger_entry: dict[str, Any] = {

@@ -338,11 +338,16 @@ def _unit_table(
     and the pieces of one unit and month are put together. A row that
     was not placed on the grid is in neither. Rows without a unit (-1)
     are kept, so the table's total equals the grid's for every month and
-    feature.
+    feature (as far as the grid's dtype holds the values exactly; the
+    config admits only counts and sums here).
+
+    Only placed rows are looked at. With no placed row the table is
+    empty and nothing below is checked.
 
     Raises:
-        ValueError: If a unit column is missing, holds a null or a
-            non-integer, or an admin-1 code appears under two countries.
+        ValueError: If a unit column holds a null or is not an integer
+            column, a row has one of the two codes and not the other, or
+            an admin-1 code appears under two countries.
     """
     assert config.unit_fields is not None
     country_field, admin1_field = config.unit_fields
@@ -377,8 +382,14 @@ def _unit_table(
 
     country_of: dict[int, int] = {}
     for country, admin1, _ in pieces:
-        if admin1 == NO_UNIT:
-            continue
+        if (country == NO_UNIT) != (admin1 == NO_UNIT):
+            err_msg = (
+                f"a row has country {country} and admin-1 unit {admin1}; "
+                f"a row carries both codes or neither ({NO_UNIT}), or the "
+                f"admin-1 table could not add up to the country table"
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg)
         if country_of.setdefault(admin1, country) != country:
             err_msg = (
                 f"admin-1 unit {admin1} has rows under countries "
@@ -408,6 +419,14 @@ def _unit_table(
         columns[spec.name] = pa.array(
             [float(row[position]) for row in values], type=pa.float64(),
         )
+    logger.info(
+        "Unit table: %d rows for %d countries and %d admin-1 units; "
+        "%d of the rows are for no unit",
+        len(keys),
+        len({k[0] for k in keys} - {NO_UNIT}),
+        len(country_of) - (NO_UNIT in country_of),
+        sum(1 for k in keys if k[0] == NO_UNIT),
+    )
     return pa.table(columns)
 
 
