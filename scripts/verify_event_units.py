@@ -5,25 +5,36 @@
 country and admin-1 unit (ADR-058). This script checks that table by a
 different route:
 
-- It reads GAUL's **level-1** file. The generator reads level 2. A
-  mistake in how districts are loaded, chosen or tie-broken cannot repeat
-  itself here, because no district is read.
+- It reads GAUL's **level-1** file. The generator reads level 2, so which
+  district a point was matched to, and which country and admin-1 codes
+  that district carries, cannot repeat a mistake here: no district is
+  read.
 - It does not import the generator's lookup. It asks its own question of
   each point: which level-1 units contain it, and failing that, which are
   nearest.
 
 A coordinate agrees when the table's unit is one of the units that
 contain it, or one of the nearest when none does. It is too close to call
-only when the table's unit is within `--too-close` degrees of being so:
-the two files do not trace a shared border identically. Every other
-difference fails the run, and so does a table in which no coordinate has
-a unit.
+when the table's unit is within `--too-close` degrees of being so; the
+count of such coordinates must not exceed `--max-too-close`, which is 0
+because the two files trace the same borders today. Every other
+difference fails the run. So does a coordinate that appears twice, and a
+table in which no coordinate has a unit.
 
-Not checked: which unit a point exactly on a shared boundary goes to (the
-generator's lowest-code rule; its tests cover that). The supplement
-polygons and the shapefile loader are shared with the generator.
+What this does NOT check:
 
-Reads only. Exits 1 on any difference that is not too close to call.
+- Which unit a point on a shared boundary, or inside two overlapping
+  polygons, goes to. Either is accepted. The generator's lowest-code rule
+  is covered by its tests. No real coordinate lies in two level-1 units
+  today.
+- Whether the table holds every coordinate of the store. The builder that
+  uses the table must stop on a coordinate it cannot find.
+- Anything the two scripts share: the shapefile loader, the supplement
+  polygons and their filter, and the reading of a coordinate as a number.
+  Both level files are one GAUL release and draw identical borders, so
+  this checks the lookup and the codes, not the geometry.
+
+Reads only. Exits 1 on any failure named above.
 
 Usage:
     uv run python scripts/verify_event_units.py \\
@@ -35,7 +46,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import sys
 from collections import Counter
@@ -246,11 +256,8 @@ def check_table(
         )
         if status == "agrees":
             continue
-        recomputed = sorted(containing[i] or nearest) or [NO_UNIT]
-        if not containing[i] and (
-            nearest_distance is None or nearest_distance > max_distance
-        ):
-            recomputed = [NO_UNIT]
+        in_reach = nearest_distance is not None and nearest_distance <= max_distance
+        recomputed = sorted(containing[i] or (nearest if in_reach else ())) or [NO_UNIT]
         findings.append({
             "row": i, "status": status, "table": table,
             "recomputed": recomputed,
@@ -286,8 +293,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--supplement", type=Path, default=None,
                     help="The same supplement the generator was run with.")
     ap.add_argument("--too-close", type=float, default=DEFAULT_TOO_CLOSE_DEG)
-    ap.add_argument("--out", type=Path, default=None,
-                    help="Optional JSON with every finding.")
+    ap.add_argument(
+        "--max-too-close", type=int, default=0,
+        help="How many coordinates may be too close to call. 0 today: the "
+             "two boundary files agree on every real coordinate.",
+    )
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
 
@@ -299,11 +309,19 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--units is required unless --self-test is given")
 
     table = pq.read_table(args.units)
-    meta = {k.decode(): v.decode() for k, v in (table.schema.metadata or {}).items()}
-    lat_field = meta.get("lat_field", "latitude")
-    lon_field = meta.get("lon_field", "longitude")
-    lats = _as_float(table.column(lat_field).to_pylist())
-    lons = _as_float(table.column(lon_field).to_pylist())
+    keys = list(zip(
+        table.column("latitude").to_pylist(),
+        table.column("longitude").to_pylist(),
+        strict=True,
+    ))
+    repeated = len(keys) - len(set(keys))
+    if repeated:
+        log.error("FAIL: %d coordinates appear more than once in %s. A "
+                  "lookup by coordinate would then count events twice.",
+                  repeated, args.units)
+        return 1
+    lats = _as_float([k[0] for k in keys])
+    lons = _as_float([k[1] for k in keys])
     table_units = list(zip(
         table.column("unit_gaul0_code").to_pylist(),
         table.column("unit_gaul1_code").to_pylist(),
@@ -320,9 +338,6 @@ def main(argv: list[str] | None = None) -> int:
     log.info("Loading GAUL level-1 polygons...")
     polygons, units = load_units(args.gaul_l1, args.supplement)
     log.info("  %d polygons", len(polygons))
-    if not polygons:
-        log.error("FAIL: no level-1 polygons loaded from %s.", args.gaul_l1)
-        return 1
 
     findings = check_table(
         lons, lats, table_units, polygons, units, too_close=args.too_close,
@@ -336,19 +351,10 @@ def main(argv: list[str] | None = None) -> int:
     log.info("agree: %d; too close to call: %d; differ: %d (country %d, "
              "admin-1 %d)", len(table_units) - len(findings), len(close),
              len(differs), by_level["country"], by_level["admin1"])
-    for f in differs[:10]:
-        log.info("  differs at lon=%s lat=%s: table %s, recomputed %s",
-                 f.get("lon"), f.get("lat"), f["table"], f["recomputed"])
-
-    if args.out is not None:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps({
-            "too_close_deg": args.too_close,
-            "max_distance_deg": MAX_DISTANCE_DEG,
-            "coordinates": len(table_units),
-            "findings": findings,
-        }, indent=2, default=list) + "\n")
-        log.info("Wrote %s", args.out)
+    for f in (differs + close)[:10]:
+        log.info("  %s at lon=%s lat=%s: table %s, recomputed %s",
+                 f["status"], f.get("lon"), f.get("lat"), f["table"],
+                 f["recomputed"])
 
     if differs:
         log.error(
@@ -357,8 +363,18 @@ def main(argv: list[str] | None = None) -> int:
             "#775).", len(differs),
         )
         return 1
-    log.info("PASS: every coordinate carries a unit it lies in, or the "
-             "nearest one within %.2f degrees.", MAX_DISTANCE_DEG)
+    if len(close) > args.max_too_close:
+        log.error(
+            "FAIL: %d coordinates are too close to call, more than the %d "
+            "allowed. Either the two boundary files have drifted apart or "
+            "the table is wrong within %.4f degrees of a border; look "
+            "before raising --max-too-close.",
+            len(close), args.max_too_close, args.too_close,
+        )
+        return 1
+    log.info("PASS: %d coordinates carry a unit they lie in, or the nearest "
+             "one within %.2f degrees; %d too close to call.",
+             len(table_units) - len(close), MAX_DISTANCE_DEG, len(close))
     return 0
 
 

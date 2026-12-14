@@ -26,10 +26,14 @@ The rule, in order:
    or unreadable coordinate.
 
 Coordinates are kept in the store's own type (ACLED's are strings), so
-the builders look a row up by exactly the value it holds.
+the builders look a row up by exactly the value it holds. The table has
+one row per distinct pair, sorted, so two runs on the same inputs write
+the same bytes.
 
-Reads the store and the boundary files. Writes one parquet, stamped with
-the digests of the boundary files it was made from.
+Reads the store's `latitude` and `longitude` and the boundary files.
+Writes one parquet, stamped with the digests of the boundary files it was
+made from. A store with no usable coordinate is an error and leaves any
+existing table alone.
 
 Usage:
     uv run python scripts/generate_event_units.py \\
@@ -47,6 +51,7 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import shapely
 from shapely.strtree import STRtree
@@ -78,6 +83,9 @@ MAX_DISTANCE_DEG = 0.25
 NO_UNIT = -1
 
 UNIT_FIELDS = ("gaul0_code", "gaul1_code")
+
+#: The coordinate columns of both event stores.
+COORDINATE_FIELDS = ("latitude", "longitude")
 
 
 def _lowest_unit_per_point(
@@ -130,6 +138,9 @@ def locate_points(
         return gaul0, gaul1, distance
 
     unit_codes = np.asarray(units, dtype=np.int64).reshape(-1, 2)
+    if np.abs(unit_codes).max() > np.iinfo(np.int32).max:
+        msg = "a unit code does not fit the table's 32-bit columns"
+        raise ValueError(msg)
     tree = STRtree(polygons)
     known = ~(np.isnan(lons) | np.isnan(lats))
     known_idx = np.flatnonzero(known)
@@ -166,8 +177,6 @@ def _as_float(values: list) -> np.ndarray:
     """Coordinates as floats; NaN for a missing or unreadable one."""
     out = np.full(len(values), np.nan, dtype=np.float64)
     for i, value in enumerate(values):
-        if value is None:
-            continue
         try:
             out[i] = float(value)
         except (TypeError, ValueError):
@@ -175,21 +184,22 @@ def _as_float(values: list) -> np.ndarray:
     return out
 
 
-def distinct_coordinates(
-    store: Path, lat_field: str, lon_field: str,
-) -> pa.Table:
+def distinct_coordinates(store: Path) -> pa.Table:
     """Every distinct (latitude, longitude) of the store, in its own type.
 
-    Rows where either coordinate is missing are left out: the builders
-    give such a row no unit without looking it up.
+    Sorted, because the grouping returns rows in an order that changes
+    from run to run. Rows where either coordinate is missing are left
+    out: the builders give such a row no unit without looking it up.
     """
-    table = pq.read_table(store, columns=[lat_field, lon_field])
-    pairs = table.group_by([lat_field, lon_field]).aggregate([])
-    keep = pa.compute.and_(
-        pa.compute.is_valid(pairs.column(lat_field)),
-        pa.compute.is_valid(pairs.column(lon_field)),
+    table = pq.read_table(store, columns=list(COORDINATE_FIELDS))
+    pairs = table.group_by(list(COORDINATE_FIELDS)).aggregate([])
+    keep = pc.and_(
+        pc.is_valid(pairs.column("latitude")),
+        pc.is_valid(pairs.column("longitude")),
     )
-    return pairs.filter(keep)
+    return pairs.filter(keep).sort_by(
+        [(name, "ascending") for name in COORDINATE_FIELDS],
+    )
 
 
 def load_units(
@@ -218,16 +228,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--gaul-l2", type=Path, default=DEFAULT_GAUL_L2)
     ap.add_argument("--supplement", type=Path, default=None)
-    ap.add_argument("--lat-field", default="latitude")
-    ap.add_argument("--lon-field", default="longitude")
     args = ap.parse_args(argv)
 
     log.info("Reading distinct coordinates of %s...", args.store)
-    pairs = distinct_coordinates(args.store, args.lat_field, args.lon_field)
-    lats = _as_float(pairs.column(args.lat_field).to_pylist())
-    lons = _as_float(pairs.column(args.lon_field).to_pylist())
-    log.info("  %d distinct coordinates (%d unreadable)",
-             len(lats), int(np.isnan(lats).sum() + np.isnan(lons).sum()))
+    pairs = distinct_coordinates(args.store)
+    lats = _as_float(pairs.column("latitude").to_pylist())
+    lons = _as_float(pairs.column("longitude").to_pylist())
+    unreadable = int((np.isnan(lats) | np.isnan(lons)).sum())
+    log.info("  %d distinct coordinates (%d unreadable)", len(lats), unreadable)
+    if len(lats) == unreadable:
+        log.error("FAIL: %s has no usable coordinate. Nothing was written.",
+                  args.store)
+        return 1
 
     log.info("Loading GAUL level-2 polygons...")
     polygons, units = load_units(args.gaul_l2, args.supplement)
@@ -236,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
     gaul0, gaul1, distance = locate_points(lons, lats, polygons, units)
     inside = int((distance == 0.0).sum())
     nearest = int((distance > 0.0).sum())
-    none = int((gaul0 == NO_UNIT).sum())
+    none = int(np.isnan(distance).sum())
     log.info("inside a unit: %d; nearest unit within %.2f degrees: %d; "
              "no unit: %d", inside, MAX_DISTANCE_DEG, nearest, none)
 
@@ -253,8 +265,6 @@ def main(argv: list[str] | None = None) -> int:
             compute_file_digest(args.supplement) if args.supplement else ""
         ),
         "max_distance_deg": repr(MAX_DISTANCE_DEG),
-        "lat_field": args.lat_field,
-        "lon_field": args.lon_field,
     }
     out = out.replace_schema_metadata(metadata)
     args.out.parent.mkdir(parents=True, exist_ok=True)
