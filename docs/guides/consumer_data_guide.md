@@ -64,7 +64,7 @@ df = load_dataset(
 )
 ```
 
-Returns a pandas DataFrame with MultiIndex `(month_id, country_id)` where `country_id` is the GAUL admin-0 code. Feature values are summed per country per month.
+Returns a pandas DataFrame with MultiIndex `(month_id, country_id)` where `country_id` is the GAUL admin-0 code. UCDP and ACLED features are each country's own event totals per month; population and built-up area are summed over the country's cells (see `"country_month"` under output formats).
 
 ### From the remote server
 
@@ -252,7 +252,9 @@ Accepts multiple formats:
 - Rows: every month and every country with a cell in the region
 - Columns: the requested features. UCDP and ACLED features are the country's own totals: each event counts for the country its own coordinates lie in, whatever the label of its cell and whatever the region (ADR-058). The reader takes them from the store's `reference/country_month.csv` and checks that the table was made with the store it reads. Population and built-up area are summed over the region's cells of the country.
 - A store older than `contract_version` 1.2.0 has only sums over cells for the event features too, and the reader warns. See [Country-month aggregation caveat](#country-month-aggregation-caveat) below.
-- `reference_dir` says where the reference set is when it is not beside the store.
+- `reference_dir` says where the reference set is when it is not beside the store. A copy of the store on your own disk needs its `reference/` folder beside it.
+- A region made of cells can cut a country (`africa_me_legacy` and `africa_me_gaul` cut 31). Such a country keeps its whole event total, while its cell-derived columns cover only its cells in the region: 9 of Afghanistan's 252 cells are in `africa_me_legacy`, and its row holds all of Afghanistan's events. `africa_me`, the other macro-regions, `land_gaul` and a country by name cut no country.
+- A country with events and no cell (The Gambia, Luxembourg, Singapore) has no row here. It is in the served `country_month.csv`.
 
 ### `data_dir` parameter
 
@@ -345,7 +347,7 @@ The server at `http://204.168.219.108` serves the grid at `/grid.zarr`: **80 fea
 
 ## Country-month aggregation caveat
 
-**This section describes a store older than `contract_version` 1.2.0, and the cell-derived features of any store.** From 1.2.0 on, the UCDP and ACLED features of the `country_month` output are counted from the events (ADR-058) and nothing below applies to them: an event in a cell without a country label still counts for its country, and an event in a border cell counts for the country it lies in.
+**This section describes a store older than `contract_version` 1.2.0, and the cell-derived features of any store.** From 1.2.0 on, the UCDP and ACLED features of the `country_month` output are counted from the events (ADR-058) and nothing below applies to them: an event in a cell without a country label still counts for its country when it lies in, or within 0.25 degrees of, a GAUL unit, and an event in a border cell counts for the country it lies in. What lies in no unit is in no country's total; `index.json` gives that total.
 
 When using `output_format="country_month"` on an older store, the factory sums grid-cell values by `(month_id, gaul0_code)`. Cells with `gaul0_code = -1` — land cells whose PRIO-GRID centroids fall outside any FAO GAUL polygon — are excluded because they cannot be attributed to a country. A cell on a border counts wholly for the one country that labels it.
 

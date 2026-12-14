@@ -405,16 +405,24 @@ deaths of 1994 under Burundi.
 
 **Clause 4 gains a sentence.** The reader's `country_month` output gives the same event totals as
 the served country table. For a store of `contract_version` 1.2.0 or later it takes the event
-columns from the table served beside the store, after checking that the table and the store were
-made together, and it fails when it cannot. It never adds up cells by label for such a store.
+columns from the table served beside the store, after checking that the store's `contract_version`,
+`build_commit` and `source_digest` (the digest of its data) are the ones the table's `index.json`
+names. It returns event counts or fails. Only three things make a store an older one, which gets
+label sums and a warning: a directory of npy files, metadata that was read and holds no contract
+version, and a version below 1.2.0. A store whose metadata cannot be read is not an older store.
 
 **What stays.**
 
 - The rows of the reader's output are the countries with a cell in the requested region. A country
   with events and no cell is in the served table only.
 - A regional request does not cut a country's event total: the country keeps every event that lies
-  in it. Features of cell sources are still summed over the region's cells.
-- For an older store the reader has only label sums, and warns.
+  in it. Features of cell sources are still summed over the region's cells. For a region made of
+  cells this mixes two populations in one row: `africa_me_legacy` holds 9 of Afghanistan's 252
+  cells, and Afghanistan's row there has all of its events (113,850 state-based deaths from 2018,
+  where those 9 cells hold 200). 31 countries are cut by that region; `land_gaul`, the
+  macro-regions and a country by name cut none.
+- While the monthly run is publishing, the store is swapped some minutes before its reference set.
+  In that window the reader fails, because the digests differ.
 
 **What this cannot reach.** The fix is in the reader, so it reaches an environment only when that
 environment installs the release that carries it. An environment built earlier keeps adding up
@@ -422,7 +430,9 @@ cells by label, and nothing in the store stops it. The consumers' requirement fi
 the release notice says so. A consumer that adds up cells by label in its own code is not reached
 either.
 
-**ADR-054.** That decision froze this distribution. This is a correction of a wrong number in the
-frozen reader, not a new capability, and it moves the reader toward what ADR-054 wants: the numbers
-come from what is served, not from logic in the installed package.
+**ADR-054.** That decision froze this distribution and says its consumer-facing surface gains
+nothing new. This change does add to it: one keyword, `reference_dir`, and three small reads beside
+the store. It is made anyway because the frozen reader returned a wrong number to every country
+model, and it moves the reader toward what ADR-054 wants: the numbers come from what is served,
+not from logic in the installed package.
 

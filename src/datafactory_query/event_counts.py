@@ -10,6 +10,10 @@ fetches them for the ``country_month`` output of ``load_dataset``.
 
 One responsibility: find the reference set that belongs to a store, check
 that it does, and hand back the event columns as arrays.
+
+The rule that shapes every branch below: for a store that counts events
+(``contract_version`` 1.2.0 or later) the reader returns event counts or
+fails. "Could not find out" is never read as "an older store".
 """
 
 from __future__ import annotations
@@ -38,13 +42,23 @@ logger = logging.getLogger(__name__)
 REFERENCE_DIR_NAME = "reference"
 INDEX_FILE = "index.json"
 COUNTRY_TABLE = "country_month.csv"
+STORE_METADATA = ".zmetadata"
 #: The first contract version whose country table counts events by their
 #: own country. An older store's table holds sums over cells, as its grid
 #: does, so there is nothing better to fetch for it.
 FIRST_WITH_EVENT_COUNTS = (1, 2, 0)
 #: The served table's month ids are VIEWS month ids: month 1 is January 1980.
 VIEWS_EPOCH_YEAR = 1980
-_IDENTITY = ("contract_version", "build_commit")
+#: What a store and its reference set must agree on. ``build_commit`` is the
+#: code that wrote them and ``source_digest`` the data: the same code writes
+#: a new store every month, so the commit alone would accept last month's
+#: table beside this month's grid.
+_IDENTITY = ("contract_version", "build_commit", "source_digest")
+_WHY = (
+    "Country totals of event features are read from the store's reference "
+    "set, because adding up grid cells by their country label is wrong at "
+    "borders (ADR-058)."
+)
 
 
 class ServedCounts(NamedTuple):
@@ -76,6 +90,11 @@ def reference_location(
     )
 
 
+def _shown(location: str) -> str:
+    """``location`` as it may appear in a message: no credentials."""
+    return _safe_url(location) if _is_remote(location) else location
+
+
 def _read(location: str, name: str, storage_options: dict | None) -> bytes:
     """One file of a store or reference set, local or remote."""
     target = f"{location}/{name}"
@@ -90,31 +109,93 @@ def _read(location: str, name: str, storage_options: dict | None) -> bytes:
         return handle.read()  # type: ignore[no-any-return]
 
 
-def _version(text: object) -> tuple[int, ...] | None:
+def _fetch(
+    location: str, name: str, storage_options: dict | None, what: str,
+) -> bytes:
+    """``_read``, with a failure the caller can act on.
+
+    The cause is not chained: a remote library's message repeats the URL,
+    credentials included.
+
+    Raises:
+        PermissionError: The server refused the credentials.
+        FileNotFoundError: Anything else. A remote read reports every HTTP
+            status as a missing file, so "not there" and "server error"
+            cannot be told apart here; the status is named when known.
+    """
     try:
-        return tuple(int(part) for part in str(text).split("."))
-    except ValueError:
-        return None
+        return _read(location, name, storage_options)
+    except Exception as exc:
+        status = getattr(exc.__cause__, "status", None)
+        text = f"{exc} {exc.__cause__ or ''}"
+        where = f"{_shown(location)}/{name}"
+        if status == 401 or "401" in text or "Unauthorized" in text:
+            msg = f"Authentication failed for {where}. Check ~/.netrc credentials."
+            raise PermissionError(msg) from None
+        detail = type(exc).__name__ + (f", HTTP {status}" if status else "")
+        msg = f"Cannot read {what} at {where} ({detail}). {_WHY}"
+        raise FileNotFoundError(msg) from None
+
+
+def _version(text: object) -> tuple[int, int, int]:
+    """A contract version as three numbers; "1.2" is 1.2.0.
+
+    Raises:
+        ValueError: It is not two or three whole numbers.
+    """
+    parts = str(text).split(".")
+    if len(parts) not in (2, 3) or not all(p.isdigit() for p in parts):
+        msg = (
+            f"The store's contract_version {text!r} is not a version of the "
+            f"form 1.2.0, so it cannot be told whether its country totals "
+            f"count events. {_WHY}"
+        )
+        raise ValueError(msg)
+    major, minor, patch = (*map(int, parts), 0)[:3]
+    return major, minor, patch
 
 
 def store_identity(
     data_dir: Path | str, storage_options: dict | None,
 ) -> dict[str, str] | None:
-    """The store's ``contract_version`` and ``build_commit``, or None.
+    """What identifies a store that counts events, or None for an older one.
 
-    None for a store that does not publish both: a directory of npy files,
-    or a zarr store older than the contract version.
+    None in exactly three cases: a directory of npy files, which publishes
+    no contract version; a zarr store whose metadata was read and holds no
+    ``contract_version``; and one whose version is below 1.2.0. Anything
+    else that stops the identity from being known is an error, not an older
+    store.
+
+    Raises:
+        PermissionError, FileNotFoundError: The store's metadata cannot be
+            read (``_fetch``).
+        ValueError: The metadata is not what a store publishes; the version
+            is not a version; or a store from 1.2.0 on lacks its
+            ``build_commit`` or ``source_digest``.
     """
     if not _use_zarr_loader(data_dir):
         return None
+    location = str(data_dir).rstrip("/")
+    raw = _fetch(location, STORE_METADATA, storage_options, "the store's metadata")
     try:
-        attrs = json.loads(_read(
-            str(data_dir).rstrip("/"), ".zmetadata", storage_options,
-        ))["metadata"][".zattrs"]
-    except (OSError, ValueError, KeyError, TypeError):
+        attrs = json.loads(raw)["metadata"][".zattrs"]
+        version_text = attrs.get("contract_version")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        msg = (
+            f"{_shown(location)}/{STORE_METADATA} is not the combined "
+            f"metadata of a store, so its contract_version is unknown. {_WHY}"
+        )
+        raise ValueError(msg) from None
+    if version_text is None or _version(version_text) < FIRST_WITH_EVENT_COUNTS:
         return None
-    if any(attrs.get(k) is None for k in _IDENTITY):
-        return None
+    missing = [k for k in _IDENTITY if attrs.get(k) is None]
+    if missing:
+        msg = (
+            f"The store at {_shown(location)} has contract_version "
+            f"{version_text} and does not publish {missing}, so no reference "
+            f"set can be matched to it. {_WHY}"
+        )
+        raise ValueError(msg)
     return {k: str(attrs[k]) for k in _IDENTITY}
 
 
@@ -127,48 +208,48 @@ def served_event_counts(
 
     Returns:
         The columns, or None for a store from before the table counted
-        events (its contract version is older than 1.2.0, or it publishes
-        none). The caller then has only sums over cells, and is warned.
+        events (``store_identity``). The caller then has only sums over
+        cells, and is warned.
 
     Raises:
-        FileNotFoundError: The store's reference set cannot be read.
-        ValueError: The reference set was made with another store, or
-            does not say which columns count events.
+        PermissionError, FileNotFoundError: The store's metadata or its
+            reference set cannot be read.
+        ValueError: The store's identity is unknown; the reference set was
+            made with another store; or it does not say which columns count
+            events, lacks one of them, repeats a row or has an empty value.
     """
     identity = store_identity(data_dir, storage_options)
-    version = _version(identity["contract_version"]) if identity else None
-    if version is None or version < FIRST_WITH_EVENT_COUNTS:
+    if identity is None:
         warnings.warn(
-            "This store is from before contract_version 1.2.0, or publishes "
-            "no contract_version. Its country totals of event features "
-            "(UCDP, ACLED) are sums over grid cells by each cell's country "
-            "label, which gives a border country its neighbour's events "
-            "(ADR-058). A store from 1.2.0 on gives totals counted from the "
-            "events.",
+            "This store does not count events by their own country: it is a "
+            "directory of npy files, or its contract_version is older than "
+            "1.2.0 or absent. Its country totals of event features (UCDP, "
+            "ACLED) are sums over grid cells by each cell's country label, "
+            "which gives a border country its neighbour's events (ADR-058). "
+            "A store from 1.2.0 on gives totals counted from the events.",
             stacklevel=3,
         )
         return None
-    assert identity is not None
     location = reference_location(data_dir, reference_dir)
-    shown = _safe_url(location) if _is_remote(location) else location
+    shown = _shown(location)
+    what = (
+        "the reference set of this store (if it is elsewhere, pass "
+        "reference_dir)"
+    )
+    raw_index = _fetch(location, INDEX_FILE, storage_options, what)
+    table_bytes = _fetch(location, COUNTRY_TABLE, storage_options, what)
     try:
-        index = json.loads(_read(location, INDEX_FILE, storage_options))
-        table_bytes = _read(location, COUNTRY_TABLE, storage_options)
-    except Exception as exc:
-        msg = (
-            f"Cannot read the reference set of this store at {shown} "
-            f"({type(exc).__name__}). Country totals of event features are "
-            f"read from its {COUNTRY_TABLE}, because adding up grid cells by "
-            f"their country label is wrong at borders (ADR-058). If the "
-            f"reference set is elsewhere, pass reference_dir."
-        )
-        raise FileNotFoundError(msg) from exc
-    theirs = {k: str(index.get(k)) for k in _IDENTITY}
+        index = json.loads(raw_index)
+        theirs = {k: str(index.get(k)) for k in _IDENTITY}
+    except (ValueError, AttributeError):
+        msg = f"{shown}/{INDEX_FILE} is not a reference index. {_WHY}"
+        raise ValueError(msg) from None
     if theirs != identity:
         msg = (
             f"The reference set at {shown} was made with another store "
             f"({theirs}) than the one being read ({identity}); its country "
-            f"totals do not belong to this grid."
+            f"totals do not belong to this grid. While the producer's "
+            f"monthly run is publishing, the two differ for some minutes."
         )
         raise ValueError(msg)
     event_columns = (index.get("event_columns") or {}).get("columns")
@@ -183,17 +264,25 @@ def served_event_counts(
     import pyarrow.csv as pv
 
     table = pv.read_csv(io.BytesIO(table_bytes))
-    missing = [c for c in event_columns if c not in table.column_names]
+    missing = [
+        c for c in ("month_id", "country_id", *event_columns)
+        if c not in table.column_names
+    ]
     if missing:
-        msg = f"{COUNTRY_TABLE} at {shown} lacks the event columns {missing}"
+        msg = f"{COUNTRY_TABLE} at {shown} lacks the columns {missing}"
+        raise ValueError(msg)
+    columns = {
+        c: table.column(c).to_numpy(zero_copy_only=False).astype(np.float64)
+        for c in event_columns
+    }
+    empty = sorted(c for c, values in columns.items() if np.isnan(values).any())
+    if empty:
+        msg = f"{COUNTRY_TABLE} at {shown} has empty values in {empty}"
         raise ValueError(msg)
     return ServedCounts(
         table.column("month_id").to_numpy().astype(np.int64),
         table.column("country_id").to_numpy().astype(np.int64),
-        {
-            c: table.column(c).to_numpy(zero_copy_only=False).astype(np.float64)
-            for c in event_columns
-        },
+        columns,
         shown,
     )
 
@@ -214,38 +303,37 @@ def with_event_counts(
     it is in the served table.
 
     Raises:
-        ValueError: A row of ``table`` has no row in the served table.
+        ValueError: The served table repeats a row, or a row of ``table``
+            has no row in it.
     """
     columns = [c for c in table.columns if c in served.columns]
     if not columns or len(table) == 0:
         return table
+    row_of = {
+        key: row for row, key in enumerate(
+            zip(served.month_ids.tolist(), served.country_ids.tolist(), strict=True),
+        )
+    }
+    if len(row_of) != len(served.month_ids):
+        msg = f"{COUNTRY_TABLE} at {served.location} repeats a (month, country) row"
+        raise ValueError(msg)
+    shift = (month_id_epoch - VIEWS_EPOCH_YEAR) * 12
     months = table.index.get_level_values("month_id").to_numpy().astype(np.int64)
-    months = months + (month_id_epoch - VIEWS_EPOCH_YEAR) * 12
     countries = table.index.get_level_values("country_id").to_numpy().astype(np.int64)
-    span = int(max(countries.max(), served.country_ids.max())) + 2
-
-    def key(month: np.ndarray, country: np.ndarray) -> np.ndarray:
-        return np.asarray(month * span + country + 1, dtype=np.int64)
-
-    served_keys = key(served.month_ids, served.country_ids)
-    order = np.argsort(served_keys)
-    wanted = key(months, countries)
-    position = np.minimum(
-        np.searchsorted(served_keys[order], wanted), len(order) - 1,
-    )
-    found = served_keys[order][position] == wanted
-    if not found.all():
-        first = int(np.argmax(~found))
+    wanted = list(zip((months + shift).tolist(), countries.tolist(), strict=True))
+    missing = [key for key in wanted if key not in row_of]
+    if missing:
         msg = (
-            f"{int((~found).sum())} (month, country) row(s) of the grid have "
-            f"no row in {COUNTRY_TABLE} at {served.location} (first: month "
-            f"{int(months[first])}, country {int(countries[first])}); the "
-            f"table does not cover the months or countries requested."
+            f"{len(missing)} (month, country) row(s) of the grid have no row "
+            f"in {COUNTRY_TABLE} at {served.location} (first: month "
+            f"{missing[0][0]}, country {missing[0][1]}); the table does not "
+            f"cover the months or countries requested."
         )
         raise ValueError(msg)
+    position = np.fromiter((row_of[key] for key in wanted), dtype=np.int64)
     table = table.copy()
     for column in columns:
-        table[column] = served.columns[column][order][position].astype(
+        table[column] = served.columns[column][position].astype(
             table[column].dtype,
         )
     logger.info(

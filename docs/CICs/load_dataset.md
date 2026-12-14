@@ -64,13 +64,21 @@
    country with events and no cell is in the served table only. Features of cell sources
    are still summed over the region's cells.
 7. **The reference set must belong to the store.** It is read from `reference_dir`, or
-   from `reference/` beside the store. `FileNotFoundError` if it cannot be read;
-   `ValueError` if its `contract_version` or `build_commit` differ from the store's, if it
-   names no event columns, or if a row of the output has no row in the table. It never
-   falls back to sums over cells for such a store.
-8. **An older store says what it gives.** For a store older than 1.2.0, or one that
-   publishes no contract version (a directory of npy files), the event features of
-   `country_month` are sums over cells by label, and a `UserWarning` says so.
+   from `reference/` beside the store. The store's `contract_version`, `build_commit` and
+   `source_digest` (the digest of its data) must equal those in the set's `index.json`:
+   the commit names the code, and the same code writes a new store every month.
+   `FileNotFoundError` if the set cannot be read, `PermissionError` on refused
+   credentials; `ValueError` if the three differ, if the set names no event columns, if
+   the table repeats a row or has an empty event value, or if a row of the output has no
+   row in the table. For such a store the reader returns event counts or fails.
+8. **An older store says what it gives, and nothing else counts as older.** Exactly three
+   cases give sums over cells by label, with a `UserWarning`: a directory of npy files; a
+   zarr store whose metadata was read and holds no `contract_version`; and a version below
+   1.2.0. A store whose metadata cannot be read, whose version is not of the form 1.2.0,
+   or which is 1.2.0 or later and lacks `build_commit` or `source_digest`, is refused.
+9. **A regional request does not cut a country's event total.** A region made of cells
+   (`africa_me_legacy`, `africa_me_gaul`) can hold a few cells of a country; its row then
+   has the whole country's events beside sums over those few cells.
 
 ---
 
@@ -83,7 +91,7 @@
 | `features` | Feature names; `None` means all. An unknown name raises `ValueError` listing what is available. |
 | `output_format` | Must be an `OutputFormat` value. |
 | `data_dir` | A `Path` to an npy directory, or a string path/URL ending `.zarr`. |
-| `reference_dir` | Where the store's reference set is, for `country_month`. Default: `reference/` beside the store, where the producer serves it. Read with the same credentials as the store. Added with ADR-058 (#785). |
+| `reference_dir` | Where the store's reference set is, for `country_month`. Default: `reference/` beside the store, where the producer serves it. With `storage_options` given, the same options go to the reference files, on whatever host `reference_dir` names; without, netrc is looked up for that host. Added with ADR-058 (#785). |
 | `storage_options` | fsspec options for **remote** stores. Added v1.10.0 (#394) so a new data source can bring its own credentials instead of waiting on a netrc entry on our server. |
 | `month_id_epoch` | Defaults to 1980 (VIEWS convention). |
 
@@ -122,6 +130,9 @@ into a `FileNotFoundError`.
 | Missing store / unreadable path | `FileNotFoundError` — loud |
 | Requested range exceeds observed data | `UserWarning`, returns zeros for the excess — **loud but not fatal** |
 | Requested range precedes a source's coverage | `UserWarning` naming source and months — loud but not fatal |
+| `country_month`: the store's metadata or reference set unreadable | `FileNotFoundError` naming the file and the HTTP status when known; `PermissionError` on 401. The underlying error is not chained, because it repeats the URL with its credentials — loud |
+| `country_month`: reference set of another store, or without event columns | `ValueError` — loud |
+| `country_month` on a store older than 1.2.0 or an npy directory | `UserWarning`; event features are sums over cells by label — **loud but not fatal** |
 | Remote store unreachable / 401 | Underlying transport error, with credentials redacted from the message (`datafactory_http.retry`) |
 
 The two warning cases are deliberately not exceptions: a consumer may legitimately want a
@@ -181,6 +192,7 @@ ff = load_dataset(end="2030-12")            # warns; the tail is padding, not da
 | `storage_options` seam, local vs remote | `tests/test_query.py::TestStorageOptionsSeam` |
 | Coverage warnings fire | `tests/test_query.py`, `tests/test_falsification_staleness.py` |
 | Aggregation type respected | `tests/test_country_month.py` |
+| Country event totals come from the served table; every refusal | `tests/test_event_counts.py`, `tests/test_event_counts_wiring.py`, `tests/test_synthetic_pipeline.py` |
 | pandas not imported at rest | `tests/test_import_purity.py` (subprocess) |
 | Contract version / vocabulary | `tests/test_output_format.py` |
 

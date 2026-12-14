@@ -314,15 +314,29 @@ def load_dataset(
         )
 
     if output_format == "country_month":
-        by_label = grid_to_country_month(
-            grid,
-            pgids,
-            time_steps,
-            all_features,
-            land_pgids=region_pgids,
-            month_id_epoch=month_id_epoch,
-            feature_agg_types=feature_agg_types,
-        )
+        extensive = [
+            f for f in all_features
+            if (feature_agg_types or {}).get(f) == "extensive"
+        ]
+        with warnings.catch_warnings():
+            if served_counts is not None and extensive and all(
+                f in served_counts.columns for f in extensive
+            ):
+                # The adapter warns that events in cells without a country
+                # are in no country's sum. With every extensive feature
+                # counted from events, that is no longer so.
+                warnings.filterwarnings(
+                    "ignore", message="CM aggregation excluded",
+                )
+            by_label = grid_to_country_month(
+                grid,
+                pgids,
+                time_steps,
+                all_features,
+                land_pgids=region_pgids,
+                month_id_epoch=month_id_epoch,
+                feature_agg_types=feature_agg_types,
+            )
         if served_counts is None:
             return by_label
         from datafactory_query.event_counts import with_event_counts

@@ -922,7 +922,7 @@ class TestZarrExport:
             from_npy = load_dataset(
                 output_format=fmt, data_dir=pipeline["assembled"], **kw,
             )
-            pd.testing.assert_frame_equal(from_zarr, from_npy, check_dtype=False)
+            pd.testing.assert_frame_equal(from_zarr, from_npy)
 
     def test_last_valid_month_id_is_the_last_month_holding_ucdp_data(
         self, pipeline: dict,

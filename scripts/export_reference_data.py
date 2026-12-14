@@ -2275,7 +2275,12 @@ def main() -> int:
             print(f"  {filename:<24} {len(table):>6} rows  "
                   f"{(staging / filename).stat().st_size:>8} bytes")
         index = build_index(
-            written, from_store, n_cells_of_country, n_units,
+            # With the digest of the store's data, when it publishes one:
+            # the commit names the code, and the same code writes a new
+            # store every month. A reader matching a table to a store
+            # compares all three (ADR-058, third amendment).
+            written, {**from_store, "source_digest": attrs.get("source_digest")},
+            n_cells_of_country, n_units,
             {COUNTRY_MONTH_FILE: list(country_table.columns),
              ADMIN1_MONTH_FILE: list(admin1_table.columns)},
             definitions,

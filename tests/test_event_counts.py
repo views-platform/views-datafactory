@@ -24,7 +24,10 @@ from datafactory_query.event_counts import (
 )
 
 JAN, FEB = 481, 482
-IDENTITY = {"contract_version": "1.2.0", "build_commit": "abc123"}
+IDENTITY = {
+    "contract_version": "1.2.0", "build_commit": "abc123",
+    "source_digest": "8c0c614735edbcc7",
+}
 TABLE = (
     "month_id,country_id,ged_sb_best,pop_count,acled_count\n"
     "481,1,7.0,100.5,3.0\n481,2,5.0,50.0,0.0\n"
@@ -85,16 +88,58 @@ class TestTheStoresIdentity:
     def test_a_store_publishes_both_fields(self, tmp_path: Path) -> None:
         assert store_identity(_store(tmp_path / "grid.zarr"), None) == IDENTITY
 
-    def test_no_identity_without_either_field_or_for_an_npy_directory(
+    def test_an_older_store_and_an_npy_directory_have_none(
         self, tmp_path: Path,
     ) -> None:
+        # The three cases that mean "from before event counts", and no other.
         assert store_identity(
-            _store(tmp_path / "a.zarr", build_commit=None), None) is None
+            _store(tmp_path / "a.zarr", contract_version=None), None) is None
         assert store_identity(
-            _store(tmp_path / "b.zarr", contract_version=None), None) is None
-        (tmp_path / "c.zarr").mkdir()
-        assert store_identity(tmp_path / "c.zarr", None) is None
+            _store(tmp_path / "b.zarr", contract_version="1.1.0"), None) is None
         assert store_identity(_store(tmp_path / "assembled"), None) is None
+
+    @pytest.mark.parametrize("version", ["1.2", "1.2.0", "1.10.0", "2.0"])
+    def test_a_store_from_1_2_0_on_has_one(
+        self, tmp_path: Path, version: str,
+    ) -> None:
+        identity = store_identity(
+            _store(tmp_path / "grid.zarr", contract_version=version), None)
+        assert identity == {**IDENTITY, "contract_version": version}
+
+    @pytest.mark.parametrize("version", [
+        "1.2.0rc1", "v1.2.0", "1.3.0-beta", "1.2.0+local", "not a version",
+        "1", "1.2.0.0", "",
+    ])
+    def test_a_version_that_is_not_a_version_is_refused_not_read_as_old(
+        self, tmp_path: Path, version: str,
+    ) -> None:
+        store = _store(tmp_path / "grid.zarr", contract_version=version)
+        with pytest.raises(ValueError, match="not a version of the form"):
+            store_identity(store, None)
+
+    @pytest.mark.parametrize("field", ["build_commit", "source_digest"])
+    def test_a_new_store_without_its_commit_or_digest_is_refused(
+        self, tmp_path: Path, field: str,
+    ) -> None:
+        store = _store(tmp_path / "grid.zarr", **{field: None})
+        with pytest.raises(ValueError, match=rf"does not publish \['{field}'\]"):
+            store_identity(store, None)
+
+    def test_a_store_whose_metadata_cannot_be_read_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        # No consolidated metadata at all, and metadata that is not JSON or
+        # not a store's: none of them says "older store".
+        (tmp_path / "bare.zarr").mkdir()
+        with pytest.raises(FileNotFoundError, match="the store's metadata"):
+            store_identity(tmp_path / "bare.zarr", None)
+        for name, text in (("a", "not json"), ("b", "{}"), ("c", "[1]"),
+                           ("d", '{"metadata": {".zattrs": 3}}')):
+            store = tmp_path / f"{name}.zarr"
+            store.mkdir()
+            (store / ".zmetadata").write_text(text)
+            with pytest.raises(ValueError, match="not the combined metadata"):
+                store_identity(store, None)
 
 
 class TestFetchingTheCounts:
@@ -137,7 +182,7 @@ class TestFetchingTheCounts:
 
     @pytest.mark.parametrize("attrs", [
         {"contract_version": "1.1.0"}, {"contract_version": "0.9.9"},
-        {"contract_version": None}, {"contract_version": "not a version"},
+        {"contract_version": None}, {"contract_version": "1.1"},
     ])
     def test_an_older_store_has_only_label_sums_and_says_so(
         self, tmp_path: Path, attrs: dict,
@@ -173,6 +218,8 @@ class TestFetchingTheCounts:
     @pytest.mark.parametrize("other", [
         {"build_commit": "def456"}, {"contract_version": "1.3.0"},
         {"build_commit": None},
+        # the same code, another month's data
+        {"source_digest": "0000000000000000"}, {"source_digest": None},
     ])
     def test_a_reference_set_of_another_store_is_refused(
         self, tmp_path: Path, other: dict,
@@ -198,9 +245,27 @@ class TestFetchingTheCounts:
         _reference(tmp_path / "reference", event_columns={
             "columns": ["ged_sb_best", "ged_os_best"]})
         with pytest.raises(
-            ValueError, match=r"lacks the event columns \['ged_os_best'\]",
+            ValueError, match=r"lacks the columns \['ged_os_best'\]",
         ):
             served_event_counts(store)
+
+    def test_a_table_with_an_empty_event_value_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        store = _store(tmp_path / "grid.zarr")
+        _reference(tmp_path / "reference", TABLE.replace("481,2,5.0,", "481,2,,"))
+        with pytest.raises(ValueError, match=r"empty values in \['ged_sb_best'\]"):
+            served_event_counts(store)
+
+    def test_a_table_with_no_rows_gives_a_clear_refusal(
+        self, tmp_path: Path,
+    ) -> None:
+        store = _store(tmp_path / "grid.zarr")
+        _reference(tmp_path / "reference", TABLE.splitlines()[0] + "\n")
+        served = served_event_counts(store)
+        assert served is not None
+        with pytest.raises(ValueError, match="no row in country_month.csv"):
+            with_event_counts(_by_label(), served, 1980)
 
 
 class TestPuttingThemIntoTheTable:
@@ -251,6 +316,31 @@ class TestPuttingThemIntoTheTable:
             ValueError, match=rf"first: month {month}, country {country}",
         ):
             with_event_counts(by_label, self._served(tmp_path), 1980)
+
+    def test_a_served_table_that_repeats_a_row_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        store = _store(tmp_path / "grid.zarr")
+        _reference(tmp_path / "reference", TABLE + "481,1,99.0,1.0,0.0\n")
+        served = served_event_counts(store)
+        assert served is not None
+        with pytest.raises(ValueError, match="repeats a"):
+            with_event_counts(_by_label(), served, 1980)
+
+    def test_negative_codes_in_the_served_table_shadow_nothing(
+        self, tmp_path: Path,
+    ) -> None:
+        # A country absent from the table must not be matched to another
+        # month's row of a negative code.
+        store = _store(tmp_path / "grid.zarr")
+        _reference(tmp_path / "reference", TABLE + "482,-2,60.0,,0.0\n")
+        served = served_event_counts(store)
+        assert served is not None
+        by_label = _by_label()
+        by_label.index = pd.MultiIndex.from_tuples(
+            [(481, 5), *by_label.index[1:]], names=by_label.index.names)
+        with pytest.raises(ValueError, match="first: month 481, country 5"):
+            with_event_counts(by_label, served, 1980)
 
     def test_no_event_column_requested_or_no_row(self, tmp_path: Path) -> None:
         served = self._served(tmp_path)
