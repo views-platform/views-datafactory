@@ -335,6 +335,40 @@ def write_synthetic_ucdp_events(path: Path) -> list[dict]:
     return events
 
 
+def synthetic_event_unit(event: dict) -> tuple[int, int]:
+    """The (country, admin-1) unit a synthetic event's own coordinate
+    lies in: the planted polygon its cell belongs to."""
+    admin1 = (
+        GAUL1_CODE_A if event["priogrid_gid"] in GAUL1_POLYGON_A
+        else GAUL1_CODE_B
+    )
+    return GAUL0_CODE, admin1
+
+
+def event_with_units(event: dict) -> dict:
+    """The event as a viewpoint builder hands it to the spatial strategy:
+    carrying its own two unit codes (ADR-058)."""
+    gaul0, gaul1 = synthetic_event_unit(event)
+    return {**event, "unit_gaul0_code": gaul0, "unit_gaul1_code": gaul1}
+
+
+def with_synthetic_units(table):  # noqa: ANN001, ANN201
+    """A table of synthetic events carrying each event's own two unit
+    codes, as the builder's table does once the event-units table is
+    attached. What ``build_spatial_weight_map`` reads."""
+    import pyarrow as pa
+
+    units = [
+        synthetic_event_unit({"priogrid_gid": pgid})
+        for pgid in table.column("priogrid_gid").to_pylist()
+    ]
+    return table.append_column(
+        "unit_gaul0_code", pa.array([u[0] for u in units], type=pa.int32()),
+    ).append_column(
+        "unit_gaul1_code", pa.array([u[1] for u in units], type=pa.int32()),
+    )
+
+
 def write_synthetic_event_units(path: Path, events: list[dict]) -> Path:
     """Write the coordinate -> unit table for the synthetic events.
 
@@ -347,14 +381,8 @@ def write_synthetic_event_units(path: Path, events: list[dict]) -> Path:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    admin1_of = {
-        **dict.fromkeys(GAUL1_POLYGON_A, GAUL1_CODE_A),
-        **dict.fromkeys(GAUL1_POLYGON_B, GAUL1_CODE_B),
-    }
     units = {
-        (ev["latitude"], ev["longitude"]): (
-            GAUL0_CODE, admin1_of[ev["priogrid_gid"]],
-        )
+        (ev["latitude"], ev["longitude"]): synthetic_event_unit(ev)
         for ev in events
     }
     keys = sorted(units)

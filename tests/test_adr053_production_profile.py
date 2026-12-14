@@ -70,7 +70,7 @@ DECEMBER_SHARE_CEILING = 9.0
 
 _EXTENSIVE = ("best", "low", "high")
 _EVENT_COLUMNS = [
-    "id", "best", "low", "high",
+    "id", "best", "low", "high", "latitude", "longitude",
     "date_start", "date_end", "date_prec", "where_prec",
     "priogrid_gid", "type_of_violence",
     "_source_type", "_source_version",
@@ -129,10 +129,16 @@ class TestAdr053ComposedGoldenCriterion:
 
     @pytest.fixture(scope="class")
     def spatial_weights(self, store):  # type: ignore[no-untyped-def]
-        return build_spatial_weight_map(store, GAUL1, GAUL0)
+        from conftest import attach_real_event_units
+
+        return build_spatial_weight_map(
+            attach_real_event_units(store), GAUL1, GAUL0,
+        )
 
     @pytest.fixture(scope="class")
     def tigray_event(self, store) -> dict:  # type: ignore[no-untyped-def]
+        from conftest import with_real_event_units
+
         rows = store.filter(
             pc.equal(store["id"], TIGRAY_EVENT_ID)
         ).to_pylist()
@@ -140,7 +146,7 @@ class TestAdr053ComposedGoldenCriterion:
             pytest.skip(
                 f"event {TIGRAY_EVENT_ID} absent from this store build"
             )
-        return rows[0]
+        return with_real_event_units(rows[0])
 
     @pytest.fixture(scope="class")
     def allocated(
@@ -287,12 +293,13 @@ class TestAdr053ComposedOnSyntheticGeographyGreen:
         table = pq.read_table(events_path)
         return {
             "gen": gen,
-            "event": next(
+            "event": gen.event_with_units(next(
                 r for r in rows if r["id"] == gen.SUMMARY_EVENT_ID
-            ),
+            )),
             "temporal": build_temporal_weight_map(table),
             "spatial": build_spatial_weight_map(
-                table, gaul["gaul1_code"], gaul["gaul0_code"],
+                gen.with_synthetic_units(table),
+                gaul["gaul1_code"], gaul["gaul0_code"],
             ),
         }
 

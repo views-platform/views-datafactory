@@ -1,8 +1,14 @@
 """Spatial weight map for proportional distribution of imprecise events.
 
-Computes per-cell fatality weights within admin-1 and country polygons
-using GAUL crosswalk parquets and well-located events from the
-consolidated UCDP store. Used by spatial_distribution.py strategies.
+An imprecise event is spread like the precisely located deaths of its own
+unit (ADR-058). The weights are therefore taken from events, by each
+event's own GAUL unit: the cells the unit's precisely located deaths fall
+in. For a country, each of those cells also has one admin-1 unit: the
+unit of that country with the most located deaths there, which a share
+landing in the cell counts toward. The labels of the cells take no part
+in that. They are read only for the fallback, a unit with no precisely
+located death at all, which is spread evenly over the cells labelled
+with it.
 """
 
 from __future__ import annotations
@@ -10,12 +16,17 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TypeVar
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from datafactory_viewpoint.event_units import NO_UNIT, UNIT_COLUMNS
+
 logger = logging.getLogger(__name__)
+
+K = TypeVar("K")
 
 __all__ = ["SpatialWeightMap", "build_spatial_weight_map"]
 
@@ -24,27 +35,38 @@ _WELL_LOCATED_MAX: int = 3
 
 @dataclass(frozen=True)
 class SpatialWeightMap:
-    """Precomputed cell-level fatality weights within GAUL polygons.
+    """Where the precisely located deaths of each GAUL unit lie.
 
-    For each admin-1 and country polygon, stores the proportional
-    share of well-located fatalities in each cell. Shares sum to
-    1.0 per polygon. Used by spatial distribution strategies to
-    allocate imprecise-event deaths.
+    Shares sum to 1.0 per unit. Used by spatial distribution strategies
+    to allocate imprecise-event deaths.
 
     Attributes:
-        admin1_weights: gaul1_code -> {pgid: share}. Only polygons
-            with nonzero well-located fatalities.
-        country_weights: gaul0_code -> {pgid: share}. Same rule.
-        pgid_to_gaul1: pgid -> gaul1_code for all valid cells.
-        pgid_to_gaul0: pgid -> gaul0_code for all valid cells.
-        admin1_all_cells: gaul1_code -> [pgids] for uniform fallback.
-        country_all_cells: gaul0_code -> [pgids] for uniform fallback.
+        admin1_weights: gaul1_code -> {pgid: share}, from the precisely
+            located deaths of events whose own admin-1 unit it is. Only
+            units with such deaths.
+        country_weights: gaul0_code -> {pgid: share}, from the precisely
+            located deaths of events whose own country it is. Only
+            countries with such deaths.
+        country_cell_admin1: gaul0_code -> {pgid: gaul1_code}, for every
+            cell of ``country_weights``: the admin-1 unit of that country
+            with the most located deaths in the cell (the lower code on
+            a tie). A share of a country-level event landing in the cell
+            counts toward it.
+        pgid_to_gaul1: pgid -> the admin-1 unit labelling the cell.
+        pgid_to_gaul0: pgid -> the country labelling the cell.
+        admin1_all_cells: gaul1_code -> the cells labelled with it, for
+            the uniform fallback.
+        country_all_cells: gaul0_code -> the cells labelled with it, for
+            the uniform fallback.
     """
 
     admin1_weights: dict[int, dict[int, float]] = field(
         default_factory=dict,
     )
     country_weights: dict[int, dict[int, float]] = field(
+        default_factory=dict,
+    )
+    country_cell_admin1: dict[int, dict[int, int]] = field(
         default_factory=dict,
     )
     pgid_to_gaul1: dict[int, int] = field(default_factory=dict)
@@ -94,42 +116,14 @@ def _build_all_cells(
     return result
 
 
-def _compute_weights(
-    cell_fatalities: dict[int, float],
-    pgid_to_gaul: dict[int, int],
-) -> dict[int, dict[int, float]]:
-    """Compute proportional weights per polygon from cell fatalities.
-
-    For each polygon, the share of each cell is:
-        cell_share = cell_fatalities / polygon_total_fatalities
-
-    Only polygons with nonzero total fatalities are included.
-    """
-    polygon_totals: dict[int, float] = {}
-    polygon_cells: dict[int, dict[int, float]] = {}
-
-    for pgid, deaths in cell_fatalities.items():
-        gaul_code = pgid_to_gaul.get(pgid)
-        if gaul_code is None:
-            continue
-        if gaul_code not in polygon_totals:
-            polygon_totals[gaul_code] = 0.0
-            polygon_cells[gaul_code] = {}
-        polygon_totals[gaul_code] += deaths
-        polygon_cells[gaul_code][pgid] = (
-            polygon_cells[gaul_code].get(pgid, 0.0) + deaths
-        )
-
-    weights: dict[int, dict[int, float]] = {}
-    for gaul_code, total in polygon_totals.items():
-        if total <= 0:
-            continue
-        weights[gaul_code] = {
-            pgid: deaths / total
-            for pgid, deaths in polygon_cells[gaul_code].items()
-        }
-
-    return weights
+def _shares(deaths: dict[int, dict[K, float]]) -> dict[int, dict[K, float]]:
+    """Each unit's deaths as shares of its total; units with none dropped."""
+    shares: dict[int, dict[K, float]] = {}
+    for unit, by_key in deaths.items():
+        total = sum(by_key.values())
+        if total > 0:
+            shares[unit] = {key: n / total for key, n in by_key.items()}
+    return shares
 
 
 def build_spatial_weight_map(
@@ -139,21 +133,33 @@ def build_spatial_weight_map(
 ) -> SpatialWeightMap:
     """Build a spatial weight map from the consolidated event table.
 
-    Scans well-located events (where_prec <= 3), aggregates deaths
-    by priogrid_gid, then cross-references with GAUL crosswalks to
-    produce per-cell proportional weights within each polygon.
+    Scans well-located events (where_prec <= 3) and adds up their deaths
+    by the event's own unit and the cell it fell in. The cell crosswalks
+    are read for the uniform fallback only.
 
     Args:
-        table: Consolidated event table (after stale version filtering).
-        gaul1_path: Path to gaul1_code.parquet (pgid -> admin-1 code).
-        gaul0_path: Path to gaul0_code.parquet (pgid -> country code).
+        table: Consolidated event table (after stale version filtering),
+            carrying ``unit_gaul0_code`` and ``unit_gaul1_code``.
+        gaul1_path: Path to gaul1_code.parquet (pgid -> admin-1 label).
+        gaul0_path: Path to gaul0_code.parquet (pgid -> country label).
 
     Returns:
         SpatialWeightMap with precomputed weights.
 
     Raises:
         FileNotFoundError: If a GAUL crosswalk parquet is missing.
+        ValueError: If the table does not carry the unit columns.
     """
+    missing = [c for c in UNIT_COLUMNS if c not in table.column_names]
+    if missing:
+        msg = (
+            f"The event table has no {missing}. The weights are taken from "
+            f"each event's own GAUL unit; attach the event-units table "
+            f"first (datafactory_viewpoint.event_units)."
+        )
+        logger.error(msg)
+        raise ValueError(msg)
+
     pgid_to_gaul1 = _load_gaul_crosswalk(gaul1_path)
     pgid_to_gaul0 = _load_gaul_crosswalk(gaul0_path)
 
@@ -172,34 +178,58 @@ def build_spatial_weight_map(
     )
     well_located = table.filter(well_located_mask)
 
-    pgids = well_located.column("priogrid_gid").to_pylist()
-    bests = well_located.column("best").to_pylist()
-
-    cell_fatalities: dict[int, float] = {}
-    for pgid, best in zip(pgids, bests, strict=True):
-        if pgid is None:
+    admin1_deaths: dict[int, dict[int, float]] = {}
+    country_deaths: dict[int, dict[tuple[int, int], float]] = {}
+    for pgid, best, gaul0, gaul1 in zip(
+        well_located.column("priogrid_gid").to_pylist(),
+        well_located.column("best").to_pylist(),
+        well_located.column(UNIT_COLUMNS[0]).to_pylist(),
+        well_located.column(UNIT_COLUMNS[1]).to_pylist(),
+        strict=True,
+    ):
+        if pgid is None or gaul0 is None or gaul1 is None:
             continue
-        pgid_int = int(pgid)
-        cell_fatalities[pgid_int] = (
-            cell_fatalities.get(pgid_int, 0.0) + (best or 0)
-        )
+        if gaul0 == NO_UNIT or gaul1 == NO_UNIT:
+            continue
+        cell = int(pgid)
+        deaths = float(best or 0)
+        by_cell = admin1_deaths.setdefault(gaul1, {})
+        by_cell[cell] = by_cell.get(cell, 0.0) + deaths
+        by_pair = country_deaths.setdefault(gaul0, {})
+        by_pair[(cell, gaul1)] = by_pair.get((cell, gaul1), 0.0) + deaths
 
-    admin1_weights = _compute_weights(cell_fatalities, pgid_to_gaul1)
-    country_weights = _compute_weights(cell_fatalities, pgid_to_gaul0)
+    admin1_weights = _shares(admin1_deaths)
+    country_by_cell: dict[int, dict[int, float]] = {}
+    country_cell_admin1: dict[int, dict[int, int]] = {}
+    for gaul0, by_pair in country_deaths.items():
+        by_cell = country_by_cell.setdefault(gaul0, {})
+        largest: dict[int, tuple[float, int]] = {}
+        for (cell, gaul1), deaths in by_pair.items():
+            by_cell[cell] = by_cell.get(cell, 0.0) + deaths
+            # most deaths first, then the lower code
+            candidate = (-deaths, gaul1)
+            if cell not in largest or candidate < largest[cell]:
+                largest[cell] = candidate
+        country_cell_admin1[gaul0] = {
+            cell: gaul1 for cell, (_, gaul1) in largest.items()
+        }
+    country_weights = _shares(country_by_cell)
+    country_cell_admin1 = {
+        gaul0: country_cell_admin1[gaul0] for gaul0 in country_weights
+    }
 
     logger.info(
-        "Spatial weight map: %d admin-1 polygons with weights, "
-        "%d country polygons with weights, from %d well-located "
-        "events across %d cells",
+        "Spatial weight map: %d admin-1 units with weights, "
+        "%d countries with weights, from %d well-located events",
         len(admin1_weights),
         len(country_weights),
         len(well_located),
-        len(cell_fatalities),
     )
 
     return SpatialWeightMap(
         admin1_weights=admin1_weights,
         country_weights=country_weights,
+        country_cell_admin1=country_cell_admin1,
         pgid_to_gaul1=pgid_to_gaul1,
         pgid_to_gaul0=pgid_to_gaul0,
         admin1_all_cells=admin1_all_cells,
