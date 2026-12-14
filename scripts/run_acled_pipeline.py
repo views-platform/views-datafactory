@@ -234,6 +234,7 @@ def main() -> int:
             GridConfig,
             TemporalConfig,
         )
+        from datafactory_viewpoint.event_units import UNIT_COLUMNS
 
         config = CompilationConfig(
             source_path=viewpoint_path,
@@ -284,6 +285,9 @@ def main() -> int:
             pgid_field=None,
             lat_field="latitude",
             lon_field="longitude",
+            # The country and admin-1 tables count events by each
+            # event's own unit, not by the label of its cell (ADR-058).
+            unit_fields=UNIT_COLUMNS,
         )
         result_dir = compile_grid(config)
 

@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from datafactory_provenance import (
     DIGEST_SCHEME,
@@ -17,6 +19,10 @@ from datafactory_provenance import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: The file holding a compiled source's features by (country, admin-1
+#: unit, month), written beside its grid.
+UNIT_TABLE_NAME = "unit_month.parquet"
 
 
 def write_compilation_output(
@@ -35,6 +41,7 @@ def write_compilation_output(
     n_skipped_temporal: int | None = None,
     placement: dict[str, Any] | None = None,
     viewpoint: dict[str, Any] | None = None,
+    unit_table: pa.Table | None = None,
 ) -> str:
     """Write grid output files, provenance, and ledger entry.
 
@@ -61,6 +68,13 @@ def write_compilation_output(
     builders, so an additive field in one layer would version every
     ledger in the platform.
 
+    ``unit_table`` is the same features summed by (country, admin-1
+    unit, month), from the same placed rows as the grid (ADR-058). It is
+    written as ``unit_month.parquet``, stamped with the digest of the
+    grid it was made with, and its own digest goes into
+    ``provenance.json``. With ``None``, a ``unit_month.parquet`` left by
+    an earlier run is removed: it would belong to another grid.
+
     Returns the output digest string.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -82,6 +96,16 @@ def write_compilation_output(
         "feature_names": feature_names,
         "output_digest": output_digest,
     }
+    unit_table_path = output_dir / UNIT_TABLE_NAME
+    if unit_table is None:
+        unit_table_path.unlink(missing_ok=True)
+    else:
+        stamped = unit_table.replace_schema_metadata({
+            **(unit_table.schema.metadata or {}),
+            b"grid_digest": output_digest.encode(),
+        })
+        pq.write_table(stamped, unit_table_path)
+        provenance["unit_table_digest"] = compute_file_digest(unit_table_path)
     if placement is not None:
         provenance["placement"] = placement
     if viewpoint is not None:

@@ -118,6 +118,19 @@ class CompilationConfig:
     #: the defect exist.
     pgid_field: str | None = None
 
+    #: The two columns naming the unit each row counts toward: the
+    #: country and the admin-1 unit, in that order (ADR-058). When set,
+    #: the compiler also writes ``unit_month.parquet`` beside the grid:
+    #: the same features over the same placed rows, summed by
+    #: (country, admin-1 unit, month) instead of by (cell, month). The
+    #: country and admin-1 tables for an event source are built from
+    #: that file, not from the grid. A border cell lies in two countries
+    #: and the grid gives it one label.
+    #:
+    #: ``None`` by default: a source whose rows carry no units gets no
+    #: such table.
+    unit_fields: tuple[str, str] | None = None
+
     # Output array parameters
     output_dtype: str = "float32"
     fill_value: float = 0.0
@@ -142,6 +155,17 @@ class CompilationConfig:
                 f"output_dtype must be one of "
                 f"{sorted(self._ALLOWED_DTYPES)}, "
                 f"got {self.output_dtype!r}"
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg)
+        if self.unit_fields is not None and (
+            len(self.unit_fields) != 2
+            or not all(self.unit_fields)
+            or self.unit_fields[0] == self.unit_fields[1]
+        ):
+            err_msg = (
+                f"unit_fields must name two different columns, the "
+                f"country and the admin-1 unit, got {self.unit_fields!r}"
             )
             logger.error(err_msg)
             raise ValueError(err_msg)

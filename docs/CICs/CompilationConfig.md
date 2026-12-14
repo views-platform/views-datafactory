@@ -2,8 +2,8 @@
 
 **Status:** Active
 **Owner:** Simon Polichinel von der Maase
-**Last reviewed:** 2026-06-06
-**Related ADRs:** ADR-001, ADR-003, ADR-009, ADR-012, ADR-024, ADR-040
+**Last reviewed:** 2026-12-14
+**Related ADRs:** ADR-001, ADR-003, ADR-009, ADR-012, ADR-024, ADR-040, ADR-058
 
 ---
 
@@ -34,6 +34,8 @@ Features are declared as `FeatureSpec` instances (frozen dataclass with `name`, 
 - Guarantees all field names are explicit — column mappings (`lat_field`, `lon_field`, `date_field`, `pgid_field`) are declared in config, never hardcoded in the compiler
 - Guarantees a **declared cell beats a derived one**: when `pgid_field` is set, a row's value in that column determines its grid cell, and `lat_field`/`lon_field` are consulted only for rows where the declared value is null or outside `[1, n_cells]` (ADR-015, ADR-003). Rows whose declared value is unusable are counted separately from rows that carry none, and any unusable value is reported — a fallback for decision-relevant placement may not be silent
 - Guarantees grid and temporal configs use standard defaults when not overridden
+- Guarantees that **with `unit_fields` set, the compiler also writes `unit_month.parquet`** beside the grid (ADR-058): the same features over the same placed rows, summed by (country, admin-1 unit, month) instead of by (cell, month). One row per unit and month that has a placed row; three `int32` key columns (the two unit columns under their own names, then `month_id` on the VIEWS scale) and one `float64` column per feature; sorted by the keys. Rows without a unit (`-1`) are kept, so for every month and feature the table's total equals the grid's. The file's Parquet metadata carries `grid_digest`, the digest of the grid it was made with, and `provenance.json` carries `unit_table_digest`. The grid itself is byte-identical with and without the table.
+- With `unit_fields` unset, no such file is written, and one left in `output_dir` by an earlier run is removed.
 - Provides default features: `FeatureSpec("event_count", "count")` and `FeatureSpec("fatalities", "sum_field")`
 - Grid output uses canonical `[T, H, W, C]` dimension order (time, height, width, channels)
 - The compiler (`compile_grid`) enforces count conservation (ADR-040) for all features compiled from this config: `placed + skipped_spatial + skipped_temporal = input_rows`
@@ -50,6 +52,7 @@ Features are declared as `FeatureSpec` instances (frozen dataclass with `name`, 
 - `ledger_path`: Path for provenance JSONL ledger
 - `lat_field`, `lon_field`, `date_field`: Column names in the source Parquet
 - `pgid_field`: Column name holding a grid cell an upstream stage has already decided, or `None`. **Default `None`**, which places purely by coordinates — the behaviour every caller had before this field existed. Set it only for a source whose cells were decided upstream; for a source nobody relocates (ACLED events are single-day points), the coordinates *are* the authority and this stays unset. Its pregridded counterpart is `PregriddedCompilationConfig.pgid_field`.
+- `unit_fields`: The two columns naming the unit each row counts toward, the country and then the admin-1 unit, or `None`. **Default `None`**. Both must be integer columns without nulls; a row with no unit carries `-1`. Anything else than two different column names causes immediate `ValueError`.
 - `output_dtype`: str, numpy dtype for output grid (default: `"float32"`, validated against whitelist)
 - `fill_value`: float, fill value for empty (cell, month) bins (default: `0.0`)
 
@@ -58,6 +61,13 @@ Empty `features` causes immediate `ValueError`. Duplicate feature names cause im
 A `pgid_field` naming a column the source does not contain is **not** detected at config
 time. `compile_grid` fails at compile time with the missing column named, which is loud
 but late; a caller passing an unverified field name should expect the failure there.
+The same holds for `unit_fields`.
+
+With `unit_fields` set, `compile_grid` raises `ValueError` and writes nothing when a unit
+column holds a null or is not an integer column, or when one admin-1 code has rows under
+two countries: the admin-1 table could then not add up to the country table. It does not
+check that an admin-1 code lies under its *right* country; it has no list of units to
+check against.
 
 ---
 
