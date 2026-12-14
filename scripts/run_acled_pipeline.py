@@ -24,6 +24,68 @@ from datafactory_harvester.pipeline_runner import (
 
 STEPS = ("harvest", "consolidate", "viewpoint", "compile")
 
+#: The largest share of ACLED events that may lie in another GAUL country
+#: than their own country's home (verify_event_countries.py). Measured on
+#: 2026-12-14: 1.04% by the event's coordinates, 7.2% by the label of its
+#: grid cell. The bound sits between, so the label rule fails it.
+ACLED_MAX_COUNTRY_DISAGREEMENT = 0.04
+
+#: The largest share of ACLED events that may have no unit. Measured on
+#: 2026-12-14: 0.059%. An event without a unit is in no country's total.
+ACLED_MAX_WITHOUT_UNIT = 0.003
+
+
+def _must_pass(name: str, exit_code: int) -> None:
+    if exit_code != 0:
+        msg = f"{name} failed (exit {exit_code}); see its output above"
+        raise RuntimeError(msg)
+
+
+def build_viewpoint_with_units(
+    store_path: Path,
+    viewpoint_path: Path,
+    event_units_path: Path,
+    gaul_supplement: Path,
+) -> int:
+    """Build the ACLED viewpoint with each event's own GAUL units.
+
+    ADR-058: compute the coordinate -> unit table from this store, check
+    it by another route, build the viewpoint on it, then compare the
+    events' countries with ACLED's own. Any failed check stops here.
+
+    Returns the number of events written.
+    """
+    import generate_event_units
+    import verify_event_countries
+    import verify_event_units
+
+    from datafactory_viewpoint.builders.acled_v1 import (
+        AcledViewpointConfig,
+        build_acled_v1,
+    )
+
+    _must_pass("generate_event_units", generate_event_units.main([
+        "--store", str(store_path), "--out", str(event_units_path),
+        "--supplement", str(gaul_supplement),
+    ]))
+    _must_pass("verify_event_units", verify_event_units.main([
+        "--units", str(event_units_path),
+        "--supplement", str(gaul_supplement),
+    ]))
+    result = build_acled_v1(AcledViewpointConfig(
+        consolidated_path=store_path,
+        output_path=viewpoint_path,
+        ledger_path=Path("provenance/viewpoint/acled_v1_ledger.jsonl"),
+        event_units_path=event_units_path,
+    ))
+    _must_pass("verify_event_countries", verify_event_countries.main([
+        "--viewpoint", str(viewpoint_path),
+        "--id-field", "event_id_cnty",
+        "--max-disagreement", str(ACLED_MAX_COUNTRY_DISAGREEMENT),
+        "--max-without-unit", str(ACLED_MAX_WITHOUT_UNIT),
+    ]))
+    return result.n_events_output
+
 
 def main() -> int:
     """Orchestrate the ACLED pipeline end-to-end."""
@@ -65,6 +127,8 @@ def main() -> int:
         "data/consolidated/acled/acled_store.parquet",
     )
     viewpoint_path = Path("data/viewpoint/acled_v1.parquet")
+    event_units_path = Path("data/crosswalks/event_units_acled.parquet")
+    gaul_supplement = Path("data/raw/gaul_admin/supplement_azores.geojson")
     output_dir = Path("data/compiled/acled")
 
     # ── Step closures ───────────────────────────────────────────
@@ -147,23 +211,10 @@ def main() -> int:
         return f"using {store_path}"
 
     def viewpoint() -> None:
-        from datafactory_viewpoint.builders.acled_v1 import (
-            AcledViewpointConfig,
-            build_acled_v1,
+        n_events = build_viewpoint_with_units(
+            store_path, viewpoint_path, event_units_path, gaul_supplement,
         )
-
-        vp_config = AcledViewpointConfig(
-            consolidated_path=store_path,
-            output_path=viewpoint_path,
-            ledger_path=Path(
-                "provenance/viewpoint/acled_v1_ledger.jsonl",
-            ),
-        )
-        result = build_acled_v1(vp_config)
-        print(
-            f"  {result.n_events_output:,} events → "
-            f"{viewpoint_path}"
-        )
+        print(f"  {n_events:,} events → {viewpoint_path}")
 
     def check_viewpoint() -> str:
         if not viewpoint_path.exists():

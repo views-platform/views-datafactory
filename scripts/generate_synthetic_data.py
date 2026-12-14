@@ -335,6 +335,42 @@ def write_synthetic_ucdp_events(path: Path) -> list[dict]:
     return events
 
 
+def write_synthetic_event_units(path: Path, events: list[dict]) -> Path:
+    """Write the coordinate -> unit table for the synthetic events.
+
+    The shape ``scripts/generate_event_units.py`` writes (ADR-058): one
+    row per distinct coordinate, with the country and admin-1 codes of
+    the unit it lies in. Every synthetic event sits at a cell centre
+    inside one of the two planted admin-1 polygons, so its own unit is
+    the one that polygon belongs to.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    admin1_of = {
+        **dict.fromkeys(GAUL1_POLYGON_A, GAUL1_CODE_A),
+        **dict.fromkeys(GAUL1_POLYGON_B, GAUL1_CODE_B),
+    }
+    units = {
+        (ev["latitude"], ev["longitude"]): (
+            GAUL0_CODE, admin1_of[ev["priogrid_gid"]],
+        )
+        for ev in events
+    }
+    keys = sorted(units)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table({
+        "latitude": [k[0] for k in keys],
+        "longitude": [k[1] for k in keys],
+        "unit_gaul0_code": pa.array(
+            [units[k][0] for k in keys], type=pa.int32()),
+        "unit_gaul1_code": pa.array(
+            [units[k][1] for k in keys], type=pa.int32()),
+        "unit_distance_deg": [0.0] * len(keys),
+    }), path)
+    return path
+
+
 #: What the synthetic viewpoints "declared". Planted like the grid values:
 #: assembly must carry exactly these into its provenance, so a test can
 #: assert on known answers. Which of them the export publishes is decided

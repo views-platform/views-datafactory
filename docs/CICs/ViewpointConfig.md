@@ -47,6 +47,7 @@ Combines strategy selection (survivorship, temporal distribution, spatial distri
 - `spatial_distribution_strategy`: str, must be registered (default: `"proportional"`)
 - `gaul1_crosswalk_path`: Path, GAUL admin-1 crosswalk for spatial distribution (default: `data/raw/gaul_admin/gaul1_code.parquet`)
 - `gaul0_crosswalk_path`: Path, GAUL country crosswalk for spatial distribution (default: `data/raw/gaul_admin/gaul0_code.parquet`)
+- `event_units_path`: Path | None, the table of each coordinate's own GAUL country and admin-1 unit written by `generate_event_units.py` (ADR-058). When set, every output row carries `unit_gaul0_code` and `unit_gaul1_code`, and a coordinate the table does not hold stops the build (default: `None`)
 - `filter_stale_versions`: bool, controls stale-version filtering in builder (default: `True`)
 - `source_distribution_map`: dict[str, str] | None, per-source-type distribution strategy overrides. Keys are source type strings, values are registered strategy names. When None, `distribution_strategy` applies uniformly. (default: `None`)
 - `min_priogrid_gid`: int | None, spatial filter threshold (default: None = no filter)
