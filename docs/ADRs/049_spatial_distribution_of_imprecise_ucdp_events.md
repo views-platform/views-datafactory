@@ -441,3 +441,22 @@ Any figure this ADR reports in future must name the layer it was read at. ADR-04
 the same date adds the governing rule: a decision a later stage could re-derive must be verified
 at the layer the consumer reads. The practical consequence for this ADR is that its validation
 criteria belong against the served store, not against the allocator's return value.
+
+## Amendment 2026-12-14: the target unit is the one containing the event's coordinates (ADR-058)
+
+Decided by ADR-058 after #763. It takes effect with the pull request that changes
+`_get_polygon_weights`.
+
+**§2 changes.** The target unit of an event with `where_prec` 4 or above is the GAUL admin-1 unit
+(4–5) or country (6 and above) whose polygon contains the event's own coordinates. It is no longer
+the unit that labels the event's cell. The event is then spread over the cells labelled with that
+unit, as before.
+
+**Why.** A cell has one label and a border cell lies in two countries. An event whose coordinates
+are in one country and whose cell is labelled with another was spread over the wrong country.
+Measured on 2026-12-14: with the labels as served, about 2.0% of recorded deaths land in different
+cells than they would under labels that follow ADR-039's rule (an estimate on GED 25.1).
+
+**Unchanged.** §3 (weights from well-located deaths), §4 (composition with the temporal step), §5
+(conservation) and the amendments of 2026-11-04 and 2026-11-05. An event whose unit has no labelled
+cell passes through to its own cell, as before.

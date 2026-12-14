@@ -1,10 +1,10 @@
 # ADR-058: A Recorded Event Belongs to the Country Its Coordinates Lie In; a Cell's Label Says Only Where Most of the Cell Is
 
-**Status:** Proposed
-**Date:** 2026-12-14
+**Status:** Accepted
+**Date:** 2026-12-14 (accepted 2026-12-14)
 **Deciders:** Simon Polichinel von der Maase
 **Applies:** ADR-024 (Compilation Invariants), ADR-044 (Source Taxonomy), ADR-048 (Declared Feature Aggregation Types), ADR-054 (Program, Not Library)
-**Amends, once accepted:** ADR-039, ADR-040, ADR-049, ADR-057. **Supersedes:** ADR-055. See *What this does to earlier ADRs*.
+**Amends:** ADR-039, ADR-040, ADR-049, ADR-057. **Supersedes:** ADR-055. See *What this does to earlier ADRs*.
 
 ---
 
@@ -240,7 +240,7 @@ when a war does.
 | ADR-024, ADR-048, ADR-052, ADR-053 | None. Cells still receive events by UCDP's own cell id; aggregation types and bounds are untouched. | Unchanged |
 | ADR-025 (static grid features) | Already out of date on how the codes are made (#664). Not made worse or better here. | Unchanged; #664 stays open |
 
-The amendments are written when this ADR is accepted, not before.
+Each of these carries a dated amendment or a status line of 2026-12-14 that points here.
 
 ---
 

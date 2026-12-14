@@ -1,8 +1,9 @@
 # ADR-055: The Served Country-Month Table Adds Up Land Cells With a Country
 
-**Status:** Accepted
+**Status:** Superseded by ADR-057 and ADR-058
 **Date:** 2026-12-01
 **Deciders:** Simon Polichinel von der Maase
+**Superseded:** 2026-12-14 — the cell set moved to [ADR-057](057_declared_cell_sets.md) on 2026-12-07, and the features of event sources are counted from events, not cells, under [ADR-058](058_events_belong_to_the_country_of_their_coordinates.md). What this ADR measured stays valid as a record of the table on 2026-12-01.
 **Applies:** ADR-048 (Declared Feature Aggregation Types), ADR-054 (Program, Not Library)
 
 > **Amended 2026-12-01** — see the *Amendment* section at the end. The "under 1%" figures below
