@@ -232,6 +232,9 @@ These ADRs form the architectural constitution of the repository.
 - **ADR-057** -- Which Cells a Region or an Aggregate Table Contains Is a Declared Setting
   Every served region, and the cell set each served aggregate table adds up, is declared in `region_definitions/regions.toml` as base sets combined with `and` / `or`. Two base sets today, `priogrid_land` and `gaul_coded`, which are not nested (76 land cells have no GAUL code). The country and admin-1 tables add up `gaul_coded`, so the 53 territories and 9.6 million people that PRIO-GRID's CShapes-based land mask drops are counted; `land` and `land_gaul` are unchanged. Amends ADR-055. **Accepted 2026-12-07.**
 
+- **ADR-058** -- A Recorded Event Belongs to the Country Its Coordinates Lie In; a Cell's Label Says Only Where Most of the Cell Is
+  **Proposed 2026-12-14, not yet accepted.** Separates two facts one table used to answer: where a cell is (its label: the country covering most of its ground area, then admin-1, then district) and which country a recorded event belongs to (the GAUL unit containing the event's own coordinates). Imprecise events are spread over their own unit's cells, and the country and admin-1 tables count events, not cells, for UCDP and ACLED. Found from #763: 288 cells break the label rule, and summing cells by label puts 24,861 deaths under the United States where the events' coordinates give 3,016. Once accepted it supersedes ADR-055 and amends ADR-039, ADR-040, ADR-049 and ADR-057.
+
 These must comply with the constitutional ADRs above.
 
 ---
