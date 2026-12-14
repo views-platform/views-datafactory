@@ -253,7 +253,6 @@ class TestDynamicEndYearDefaults:
         "run_ghsbuilts_pipeline",
         "run_vdem_pipeline",
         "run_shdi_pipeline",
-        "compile_acled",
         "compile_grid",
         "compile_vdem",
         "compile_shdi",

@@ -291,7 +291,6 @@ views-datafactory/
 │   ├── consolidate_ucdp.py                             Three-source UCDP consolidation
 │   ├── build_viewpoint.py                              Viewpoint from profile
 │   ├── compile_grid.py                                 Event source grid compilation
-│   ├── compile_acled.py                                ACLED grid compilation
 │   ├── run_acled_pipeline.py                           ACLED end-to-end pipeline
 │   ├── run_ghspop_pipeline.py                          GHS-POP end-to-end pipeline
 │   ├── run_ghsbuilts_pipeline.py                       GHS-BUILT-S end-to-end pipeline
@@ -398,8 +397,8 @@ uv run python scripts/harvest_ghspop.py            # fetch GHS-POP rasters
 uv run python scripts/harvest_ghsbuilts.py         # fetch GHS-BUILT-S rasters
 uv run python scripts/consolidate_ucdp.py          # three-source UCDP consolidation
 uv run python scripts/build_viewpoint.py           # apply production_parity profile
-uv run python scripts/compile_grid.py              # UCDP → grid.npy
-uv run python scripts/compile_acled.py             # ACLED → grid.npy
+uv run python scripts/compile_grid.py --unit-table # UCDP → grid.npy and unit_month.parquet
+uv run python scripts/run_acled_pipeline.py --skip-to compile  # ACLED → grid.npy and unit_month.parquet
 uv run python scripts/run_ghspop_pipeline.py       # GHS-POP viewpoint + compile
 uv run python scripts/run_ghsbuilts_pipeline.py    # GHS-BUILT-S viewpoint + compile
 uv run python scripts/run_vdem_pipeline.py         # V-Dem viewpoint + compile
