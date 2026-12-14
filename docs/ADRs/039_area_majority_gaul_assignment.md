@@ -231,3 +231,37 @@ that polygon's parents. `_check_nesting_integrity` checks that the three codes n
   (story #725) relies on nesting, so its build checks that its totals add up exactly to the
   country table's and fails if they do not.
 - The redistribution counts in *Validation Results* are historical.
+
+## Amendment 2026-12-14: the label is the country covering most of the cell, then admin-1, then district (ADR-058)
+
+Decided by ADR-058 after #763. It takes effect with the pull request that changes
+`_compute_cell_polygon_map`; until then the amendment of 2026-12-07 describes what the code does.
+
+**What was wrong.** *Decision* and the pre-analysis plan say a cell goes to the country covering
+most of it. The plan's method step, and the code, give the cell to the single district with the
+largest overlap and inherit the country. Measured on 2026-12-14 with an independent recomputation
+from GAUL's level-1 file (`verify_gaul_assignment.py`): 288 cells carry another country than the
+one covering most of the cell (286 of the 64,742 delivered), and 771 more carry the wrong admin-1
+unit inside the right country.
+
+**The rule.**
+
+1. The country is the one whose districts together cover the most of the cell.
+2. The admin-1 unit is the one covering the most of the cell among that country's units.
+3. The district is the one covering the most of the cell among that unit's districts.
+4. Area is ground area, measured in an equal-area projection, not square degrees. This is the
+   correction #471 asks for.
+5. An exact tie goes to the lower GAUL code, as *Resolved Questions* has always said. The code broke
+   ties by position in the file.
+
+The three codes of a cell still come from one district record, so they cannot disagree within a
+cell, and a cell's admin-1 unit always lies in its country.
+
+**What the label is for.** ADR-058 limits it: the label describes the cell, and paints cell values
+defined per country. It no longer decides which country a recorded event belongs to.
+
+**What this replaces in this document.** The amendment of 2026-12-07 ("every level comes from one
+admin-2 join") describes behaviour that ends. The counts in *Validation Results* (368, 1,453,
+4,845) stay historical. Hypothesis H3 accepted any count of changed cells between 100 and 2,000; a
+range on a count cannot tell this rule from the one that was implemented, and the test built on it
+is removed with the change.

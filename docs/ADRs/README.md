@@ -141,10 +141,10 @@ These ADRs form the architectural constitution of the repository.
 - **ADR-038** -- Public Pipeline Status via Caddy Path Exemption
   Exposes `data/status.html` at a public URL via a Caddy path exemption, bypassing auth for the status page only.
 
-- **ADR-039** -- Area-Majority GAUL Assignment with Precomputed Table
+- **ADR-039** -- Area-Majority GAUL Assignment with Precomputed Table — amended 2026-12-14 by ADR-058
   Replaces centroid-based GAUL assignment with area-majority spatial join. Precomputed lookup table (259,200 cells) eliminates coastal misassignment. **Amended 2026-12-07**: every GAUL level comes from one admin-2 join; nesting holds today but is guarded only by a logged warning.
 
-- **ADR-040** -- Count Conservation and Hierarchical Reconciliation
+- **ADR-040** -- Count Conservation and Hierarchical Reconciliation — amended 2026-12-14 by ADR-058
   Guarantees event counts are conserved through the assembly pipeline and that admin-level aggregations reconcile with grid-level totals.
 
 - **ADR-041** -- Content-Addressed Skip for Assembly and Export
@@ -171,7 +171,7 @@ These ADRs form the architectural constitution of the repository.
 - **ADR-048** -- Declared Feature Aggregation Types
   Every feature's aggregation type (extensive/intensive/static) is declared in `SourceEntry.feature_agg_types`, propagated through assembly provenance, and read by downstream consumers. Eliminates prefix-sniffing violations of ADR-003.
 
-- **ADR-049** -- Spatial Distribution of Imprecise UCDP Events (Known Geographical Imprecision)
+- **ADR-049** -- Spatial Distribution of Imprecise UCDP Events (Known Geographical Imprecision) — amended 2026-12-14 by ADR-058
   UCDP events with low spatial precision (`where_prec` ≥ 4) are distributed across the cells of their target polygon (admin-1 or country), weighted proportionally by existing well-located fatalities. Mirrors `temporal_distribution.py`. On by default; viewser parity available via configuration.
 
 - **ADR-050** -- Consumer Contract Export
@@ -217,7 +217,7 @@ These ADRs form the architectural constitution of the repository.
   statement in §5: the data path's redirect behaviour was measured on 2026-11-24, and it forwards the
   credential.
 
-- **ADR-055** -- The Served Country-Month Table Adds Up Land Cells With a Country
+- **ADR-055** -- The Served Country-Month Table Adds Up Land Cells With a Country — **Superseded 2026-12-14 by ADR-057 and ADR-058**
   Decides the cell set of the country-month table that epic #673 serves. Today a consumer's
   country totals depend on the region it requests: `global` also counts 30,836 coded sea cells,
   which in the most recent year hold up to 0.93% of a country's ACLED riots, 0.29% of its UCDP
@@ -229,8 +229,11 @@ These ADRs form the architectural constitution of the repository.
 - **ADR-056** -- Every Alert Reaches One Mailbox, Once, and Nothing Else Reaches It
   Records the alerting decisions of 2026-12-07 for this repository. The healthchecks.io heartbeat and the Better Stack status-page monitor both email one alerts mailbox, which receives nothing else; one recipient for now. ADR-051's two vendors stay, because with one mailbox no dashboard is watched routinely; this answers ADR-051 §4's "third repo" trigger for this repository only. `serving-freshness.yml` stays, as the only check on data after a successful run, and its finding is to reach the mailbox (#715). Checks are named `<service> - <what it checks>`. Decisions in other repositories are cited as of that date and not tracked; ADRs not yet numbered are placeholders. **Accepted 2026-12-07.**
 
-- **ADR-057** -- Which Cells a Region or an Aggregate Table Contains Is a Declared Setting
+- **ADR-057** -- Which Cells a Region or an Aggregate Table Contains Is a Declared Setting — amended 2026-12-14 by ADR-058
   Every served region, and the cell set each served aggregate table adds up, is declared in `region_definitions/regions.toml` as base sets combined with `and` / `or`. Two base sets today, `priogrid_land` and `gaul_coded`, which are not nested (76 land cells have no GAUL code). The country and admin-1 tables add up `gaul_coded`, so the 53 territories and 9.6 million people that PRIO-GRID's CShapes-based land mask drops are counted; `land` and `land_gaul` are unchanged. Amends ADR-055. **Accepted 2026-12-07.**
+
+- **ADR-058** -- A Recorded Event Belongs to the Country Its Coordinates Lie In; a Cell's Label Says Only Where Most of the Cell Is
+  **Accepted 2026-12-14.** Separates two facts one table used to answer: where a cell is (its label: the country covering most of its ground area, then admin-1, then district) and which country a recorded event belongs to (the GAUL unit containing the event's own coordinates). Imprecise events are spread over their own unit's cells, and the country and admin-1 tables count events, not cells, for UCDP and ACLED. Found from #763: 288 cells break the label rule, and summing cells by label puts 24,861 deaths under the United States where the events' coordinates give 3,016. It supersedes ADR-055 and amends ADR-039, ADR-040, ADR-049 and ADR-057.
 
 These must comply with the constitutional ADRs above.
 
