@@ -556,7 +556,7 @@ class TestZarrExport:
                    "--acled-viewpoint", str(files["acled"])),
         )
         assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
-        assert "equals the event files' own sums (ucdp, acled)" in r.stdout
+        assert "Both tables equal the event files' own sums (ucdp, acled)" in r.stdout
         return tmp / "out"
 
     def test_an_event_counts_for_its_own_country_not_its_cells(
@@ -588,7 +588,8 @@ class TestZarrExport:
         assert set(admin1["gaul1_code"]) == {20, 1330}
         summed = admin1.groupby(["month_id", "gaul0_code"])[list(served.columns)].sum()
         summed.index.names = served.index.names
-        pd.testing.assert_frame_equal(summed, served.sort_index())
+        pd.testing.assert_frame_equal(
+            summed, served.sort_index(), check_dtype=False)
 
     def test_the_index_says_how_the_event_columns_were_made(
         self, by_events: Path,
@@ -619,8 +620,33 @@ class TestZarrExport:
                    "--acled-viewpoint", str(files["acled"])),
         )
         assert r.returncode == 1, r.stdout
-        assert "differs from the event files' own sums" in r.stderr
+        assert "differ from the event files' own sums" in r.stderr
         assert "ged_sb_best" in r.stderr
+        assert not (tmp_path / "out" / "index.json").exists()
+
+    def test_deaths_under_the_wrong_admin1_unit_of_the_right_country_are_refused(
+        self, pipeline: dict, reference: Path, tmp_path: Path,
+    ) -> None:
+        # Every country value is right; the 99 deaths sit under another
+        # admin-1 unit of country 2 than the event file says. Only the
+        # comparison of the admin-1 table stops this.
+        from reference_support import run, write_event_table
+
+        files = self._event_files(tmp_path)
+        write_event_table(files["ucdp_units"], [
+            (133, 1330, self.JAN, 7, 3, 1), (133, 1330, self.JUL, 11, 5, 2),
+            (2, -3730, self.JAN, 99, 0, 0),
+        ], UCDP_FEATURES)
+        r = run(
+            tmp_path, self._store(pipeline),
+            definitions=reference.parent / "definitions",
+            events=files["ucdp_units"],
+            extra=("--ucdp-viewpoint", str(files["ucdp"]),
+                   "--acled-viewpoint", str(files["acled"])),
+        )
+        assert r.returncode == 1, r.stdout
+        assert "UCDP (admin-1) ged_sb_best" in r.stderr
+        assert "UCDP ged_sb_best" not in r.stderr
         assert not (tmp_path / "out" / "index.json").exists()
 
     def test_the_reference_index_names_the_store_it_was_made_with(

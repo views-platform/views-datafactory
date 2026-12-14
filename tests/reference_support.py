@@ -90,10 +90,13 @@ def azores_cell() -> int:
 
 
 def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
-               rename: dict[int, str] | None = None) -> None:
+               rename: dict[int, str] | None = None,
+               more_units: tuple[tuple[int, int], ...] = ()) -> None:
     """A tiny GAUL table set over ``fixture_codes``.
 
     ``rename`` gives a code a different name, to test the name check.
+    ``more_units`` are (country, admin-1 unit) pairs added to GAUL's own
+    unit list only: units that win no cell.
     """
     gaul_dir.mkdir(parents=True, exist_ok=True)
     codes = fixture_codes(disputed_cells)
@@ -131,9 +134,11 @@ def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
         w.field("gaul0_name", "C", 40)
         w.field("gaul1_code", "N", 10, 0)
         w.field("gaul1_name", "C", 40)
+        parent = {unit: country for country, unit in more_units}
         for code in sorted({c for c in code1 if c != NO_UNIT}
-                           | set(ADMIN1_WITHOUT_CELLS)):
-            country = 2 if code == AZORES_ADMIN1 else abs(code) // 10
+                           | set(ADMIN1_WITHOUT_CELLS) | set(parent)):
+            country = parent.get(
+                code, 2 if code == AZORES_ADMIN1 else abs(code) // 10)
             w.record(
                 f"X{country:02d}"[:3], country,
                 names.get(country, f"country {country}"), code, f"unit {code}",

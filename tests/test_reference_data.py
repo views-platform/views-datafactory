@@ -1532,9 +1532,58 @@ class TestTheEventColumns:
         entry = json.loads((out / "index.json").read_text())["event_columns"]
         assert entry["units_without_cells"]["countries"] == {"9999": "country 9999"}
         assert entry["units_without_cells"]["admin1_units"] == 1
-        # The macro-region file is about cells: it does not change.
-        assert (out / "macro_regions.csv").read_bytes() == (
-            tmp_path / "plain" / "out" / "macro_regions.csv").read_bytes()
+
+    def test_a_macro_region_gives_the_code_of_a_country_with_events_and_no_cell(
+        self, tmp_path: Path,
+    ) -> None:
+        # A region's total is the sum of its countries' rows. A country with
+        # rows needs its code there, or its events drop out of the region.
+        definitions = tmp_path / "definitions"
+        shutil.copytree(DEFINITIONS, definitions)
+        (definitions / "macro_regions.json").write_text(json.dumps(
+            {"made_up": ["Alpha", "country 9999", "Nowhere"]}))
+        store = self._store(tmp_path)
+        rows, _ = label_sums(store)
+        events = tmp_path / "events.parquet"
+
+        def codes(moved_rows: list[tuple], out: str) -> dict:
+            write_event_table(events, moved_rows, ["ged_sb_count"])
+            r = run(tmp_path, store, definitions=definitions, events=events,
+                    out=tmp_path / out)
+            assert r.returncode == 0, r.stderr
+            lines = (tmp_path / out / "macro_regions.csv").read_text().splitlines()
+            return dict(line.split(",")[1:] for line in lines[1:])
+
+        assert codes(rows, "plain") == {
+            "Alpha": "1", "country 9999": "", "Nowhere": ""}
+        assert codes(
+            self._moved(rows, 3.0, (-1, -1), (9999, 99990)), "with_events",
+        ) == {"Alpha": "1", "country 9999": "9999", "Nowhere": ""}
+
+    def test_the_name_tables_keep_whole_number_codes(self, tmp_path: Path) -> None:
+        # Read as text: pandas reads 1.0 and 1 alike, a consumer's grep does
+        # not. With no unit added, with a unit added, with a country added.
+        store = self._store(tmp_path)
+        rows, _ = label_sums(store)
+        events = tmp_path / "events.parquet"
+        for name, moved in (
+            ("none", rows),
+            ("a_unit", self._moved(rows, 1.0, (1, 10), (1, 99991))),
+            ("a_country", self._moved(rows, 1.0, (-1, -1), (9999, 99990))),
+        ):
+            write_event_table(events, moved, ["ged_sb_count"])
+            gaul = tmp_path / f"gaul_{name}"
+            write_gaul(gaul, more_units=((1, 99991),))
+            r = run(tmp_path, store, events=events, gaul=gaul, out=tmp_path / name)
+            assert r.returncode == 0, r.stderr
+            for filename in ("gaul0_countries.csv", "gaul1_admin1.csv"):
+                lines = (tmp_path / name / filename).read_text().splitlines()[1:]
+                codes = [line.split(",")[0] for line in lines]
+                assert codes, (name, filename)
+                assert all(c.lstrip("-").isdigit() for c in codes), (
+                    name, filename, [c for c in codes if not c.lstrip("-").isdigit()])
+            macro = (tmp_path / name / "macro_regions.csv").read_text()
+            assert ".0" not in macro
 
     def test_what_lies_in_no_unit_is_in_no_row_and_is_reported(
         self, tmp_path: Path,

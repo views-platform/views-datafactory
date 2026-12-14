@@ -76,7 +76,7 @@ class TestUcdp:
         )
         assert len(problems) == 2
         assert "ged_sb_best: 2 of 4 served values differ" in problems[1]
-        assert "month 481, country 1: served 12.0, events 7.0" in problems[1]
+        assert "month 481, country_id 1: served 12.0, events 7.0" in problems[1]
 
     @pytest.mark.parametrize(("key", "row", "column"), [
         ((JAN, 2), (1, 5, 0), "ged_os_best"),   # a type of violence dropped
@@ -145,7 +145,7 @@ class TestUcdp:
         served.write_text(served.read_text() + "481,1,1,7,0\n")
         problems = check.check(
             served, _ucdp(tmp_path / "v.parquet"), None, None, COLUMNS)
-        assert "repeats a (month, country) row" in problems[0]
+        assert "repeats a (month, country_id) row" in problems[0]
 
     def test_dates_as_dates_give_the_same_months(self, tmp_path: Path) -> None:
         import datetime
