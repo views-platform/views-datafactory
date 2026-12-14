@@ -87,6 +87,13 @@ def main() -> int:
         default=Path("provenance"),
         help="Provenance directory",
     )
+    parser.add_argument(
+        "--unit-table",
+        action="store_true",
+        help="Also write unit_month.parquet: the same features summed by "
+        "each row's own country and admin-1 unit (ADR-058). The source "
+        "must carry unit_gaul0_code and unit_gaul1_code.",
+    )
     args = parser.parse_args()
 
     # Without this, every logger.info in the compilation layer is
@@ -147,6 +154,7 @@ def main() -> int:
         FeatureSpec,
     )
     from datafactory_priogrid import GridConfig, TemporalConfig
+    from datafactory_viewpoint.event_units import UNIT_COLUMNS
 
     # Disaggregated by UCDP type of violence:
     #   1 = state-based (sb), 2 = non-state (ns), 3 = one-sided (os)
@@ -191,6 +199,7 @@ def main() -> int:
         ),
         date_field=args.date_field,
         pgid_field=args.pgid_field or None,
+        unit_fields=UNIT_COLUMNS if args.unit_table else None,
     )
 
     n_cells = config.grid_config.n_cells

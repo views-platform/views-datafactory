@@ -363,7 +363,7 @@ echo
 # Step 4: Compile UCDP grid
 CURRENT_STEP="4/14: Compile UCDP to PRIO-GRID"
 echo "── $CURRENT_STEP ──"
-uv run python scripts/compile_grid.py --source "$VIEWPOINT_PARQUET"
+uv run python scripts/compile_grid.py --source "$VIEWPOINT_PARQUET" --unit-table
 echo
 
 # Step 5: Compile ACLED grid

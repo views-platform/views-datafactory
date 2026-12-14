@@ -280,7 +280,8 @@ class TestTheMonthlyRun:
             '--viewpoint "$VIEWPOINT_PARQUET" --id-field id '
             '--max-disagreement "$UCDP_MAX_COUNTRY_DISAGREEMENT" '
             '--max-without-unit "$UCDP_MAX_WITHOUT_UNIT"',
-            'uv run python scripts/compile_grid.py --source "$VIEWPOINT_PARQUET"',
+            'uv run python scripts/compile_grid.py --source "$VIEWPOINT_PARQUET" '
+            "--unit-table",
         ]
         positions = [commands.index(command) for command in wanted]
         assert positions == sorted(positions)
