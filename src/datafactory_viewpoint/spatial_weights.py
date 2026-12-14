@@ -2,11 +2,13 @@
 
 An imprecise event is spread like the precisely located deaths of its own
 unit (ADR-058). The weights are therefore taken from events, by each
-event's own GAUL unit: for an admin-1 unit, the cells its precisely
-located deaths fall in; for a country, the cells and admin-1 units they
-fall in. The labels of the cells take no part in that. They are read
-only for the fallback, a unit with no precisely located death at all,
-which is spread evenly over the cells labelled with it.
+event's own GAUL unit: the cells the unit's precisely located deaths fall
+in. For a country, each of those cells also has one admin-1 unit: the
+unit of that country with the most located deaths there, which a share
+landing in the cell counts toward. The labels of the cells take no part
+in that. They are read only for the fallback, a unit with no precisely
+located death at all, which is spread evenly over the cells labelled
+with it.
 """
 
 from __future__ import annotations
@@ -42,10 +44,14 @@ class SpatialWeightMap:
         admin1_weights: gaul1_code -> {pgid: share}, from the precisely
             located deaths of events whose own admin-1 unit it is. Only
             units with such deaths.
-        country_weights: gaul0_code -> {(pgid, gaul1_code): share}, from
-            the precisely located deaths of events whose own country it
-            is: the cell each fell in and its own admin-1 unit. Only
+        country_weights: gaul0_code -> {pgid: share}, from the precisely
+            located deaths of events whose own country it is. Only
             countries with such deaths.
+        country_cell_admin1: gaul0_code -> {pgid: gaul1_code}, for every
+            cell of ``country_weights``: the admin-1 unit of that country
+            with the most located deaths in the cell (the lower code on
+            a tie). A share of a country-level event landing in the cell
+            counts toward it.
         pgid_to_gaul1: pgid -> the admin-1 unit labelling the cell.
         pgid_to_gaul0: pgid -> the country labelling the cell.
         admin1_all_cells: gaul1_code -> the cells labelled with it, for
@@ -57,7 +63,10 @@ class SpatialWeightMap:
     admin1_weights: dict[int, dict[int, float]] = field(
         default_factory=dict,
     )
-    country_weights: dict[int, dict[tuple[int, int], float]] = field(
+    country_weights: dict[int, dict[int, float]] = field(
+        default_factory=dict,
+    )
+    country_cell_admin1: dict[int, dict[int, int]] = field(
         default_factory=dict,
     )
     pgid_to_gaul1: dict[int, int] = field(default_factory=dict)
@@ -190,7 +199,24 @@ def build_spatial_weight_map(
         by_pair[(cell, gaul1)] = by_pair.get((cell, gaul1), 0.0) + deaths
 
     admin1_weights = _shares(admin1_deaths)
-    country_weights = _shares(country_deaths)
+    country_by_cell: dict[int, dict[int, float]] = {}
+    country_cell_admin1: dict[int, dict[int, int]] = {}
+    for gaul0, by_pair in country_deaths.items():
+        by_cell = country_by_cell.setdefault(gaul0, {})
+        largest: dict[int, tuple[float, int]] = {}
+        for (cell, gaul1), deaths in by_pair.items():
+            by_cell[cell] = by_cell.get(cell, 0.0) + deaths
+            # most deaths first, then the lower code
+            candidate = (-deaths, gaul1)
+            if cell not in largest or candidate < largest[cell]:
+                largest[cell] = candidate
+        country_cell_admin1[gaul0] = {
+            cell: gaul1 for cell, (_, gaul1) in largest.items()
+        }
+    country_weights = _shares(country_by_cell)
+    country_cell_admin1 = {
+        gaul0: country_cell_admin1[gaul0] for gaul0 in country_weights
+    }
 
     logger.info(
         "Spatial weight map: %d admin-1 units with weights, "
@@ -203,6 +229,7 @@ def build_spatial_weight_map(
     return SpatialWeightMap(
         admin1_weights=admin1_weights,
         country_weights=country_weights,
+        country_cell_admin1=country_cell_admin1,
         pgid_to_gaul1=pgid_to_gaul1,
         pgid_to_gaul0=pgid_to_gaul0,
         admin1_all_cells=admin1_all_cells,

@@ -90,10 +90,11 @@ def _shares_of_the_events_unit(
     lies in two countries.
 
     The shares follow the precisely located deaths of that unit: the
-    cells they fell in and, for a country, the admin-1 units they belong
-    to. A unit with no precisely located death is spread evenly over the
-    cells labelled with it, each share counting toward the admin-1 unit
-    that labels its cell.
+    cells they fell in. Each cell gets one share. A share of a country
+    counts toward the admin-1 unit of that country with the most located
+    deaths in the cell. A unit with no precisely located death is spread
+    evenly over the cells labelled with it, each share counting toward
+    the admin-1 unit that labels its cell.
 
     Returns (shares, unit code), or (None, None) when the event is not
     to be spread: it has no cell, lies in no unit, or its unit has
@@ -132,7 +133,11 @@ def _shares_of_the_events_unit(
     if country_level:
         from_events = weight_map.country_weights.get(unit)
         if from_events:
-            return dict(from_events), unit
+            admin1_of = weight_map.country_cell_admin1[unit]
+            return {
+                (cell, admin1_of[cell]): share
+                for cell, share in from_events.items()
+            }, unit
         cells = weight_map.country_all_cells.get(unit)
         if not cells:
             return None, None
@@ -174,9 +179,9 @@ def proportional(
 
     Every share keeps the event's country. A share of a country-level
     event takes the admin-1 unit it counts toward, which lies in that
-    country; a share of an admin-1 event keeps the event's own. One cell
-    can receive several shares of one country-level event, one per
-    admin-1 unit of the country with deaths in it.
+    country; a share of an admin-1 event keeps the event's own. A cell
+    receives at most one share of an event, so the event counts once in
+    each cell and month it reaches.
 
     For where_prec <= 3, or when the event is not to be spread: returns
     the event unchanged, in its own cell with its own codes.

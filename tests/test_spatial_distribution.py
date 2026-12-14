@@ -104,8 +104,9 @@ def _simple_weight_map() -> SpatialWeightMap:
             10: {100: 0.5, 101: 0.3, 102: 0.2},
         },
         country_weights={
-            1: {(100, 10): 0.5, (101, 10): 0.3, (102, 10): 0.2},
+            1: {100: 0.5, 101: 0.3, 102: 0.2},
         },
+        country_cell_admin1={1: {100: 10, 101: 10, 102: 10}},
         pgid_to_gaul1={100: 10, 101: 10, 102: 10},
         pgid_to_gaul0={100: 1, 101: 1, 102: 1},
         admin1_all_cells={10: [100, 101, 102]},
@@ -438,7 +439,8 @@ class TestWeightMapGreen:
         country_total = 7 + 11 + 13 + 29
         for pgid, n in deaths.items():
             expected = n / country_total
-            actual = wm.country_weights[1][(pgid, gaul1_of[pgid])]
+            actual = wm.country_weights[1][pgid]
+            assert wm.country_cell_admin1[1][pgid] == gaul1_of[pgid]
             assert actual == pytest.approx(expected), (
                 f"country cell {pgid} carries {n} of {country_total} "
                 f"well-located deaths, so its share must be "
@@ -546,10 +548,11 @@ class TestTheWeightsFollowTheEventsNotTheLabels:
 
         assert wm.admin1_weights[10] == pytest.approx({100: 0.25, 101: 0.75})
         assert wm.admin1_weights[20] == pytest.approx({101: 1.0})
-        assert wm.country_weights[1] == pytest.approx(
-            {(100, 10): 0.25, (101, 10): 0.75},
-        )
-        assert wm.country_weights[2] == pytest.approx({(101, 20): 1.0})
+        assert wm.country_weights[1] == pytest.approx({100: 0.25, 101: 0.75})
+        assert wm.country_weights[2] == pytest.approx({101: 1.0})
+        # cell 101 is labelled with unit 20; for country 1 it counts toward
+        # country 1's own unit there
+        assert wm.country_cell_admin1 == {1: {100: 10, 101: 10}, 2: {101: 20}}
         # and an event recorded to unit 10 as a whole follows them
         event = _make_event(where_prec=4, priogrid_gid=100, best=80, unit=(1, 10))
         assert {
@@ -586,7 +589,91 @@ class TestTheWeightsFollowTheEventsNotTheLabels:
         wm = build_spatial_weight_map(table, gaul1, gaul0)
 
         assert wm.admin1_weights == {10: {100: 1.0}}
-        assert wm.country_weights == {1: {(100, 10): 1.0}}
+        assert wm.country_weights == {1: {100: 1.0}}
+        assert wm.country_cell_admin1 == {1: {100: 10}}
+
+    def test_a_cell_counts_toward_the_countrys_largest_unit_there(
+        self, tmp_path: Path,
+    ) -> None:
+        """Cell 100 holds located deaths of three admin-1 units of
+        country 1: 30, 50 and 50. The larger wins, and of two equal ones
+        the lower code. The cell's share is all 130."""
+        labels0 = {100: 1, 101: 1}
+        labels1 = {100: 10, 101: 10}
+        gaul1 = _write_gaul_parquet(tmp_path / "gaul1.parquet", labels1)
+        gaul0 = _write_gaul_parquet(tmp_path / "gaul0.parquet", labels0)
+        table = _events({
+            "where_prec": [1, 1, 1, 1],
+            "priogrid_gid": [100, 100, 100, 101],
+            "best": [30, 50, 50, 70],
+        }, gaul0=labels0, gaul1=labels1,
+            units=[(1, 10), (1, 12), (1, 11), (1, 10)])
+
+        wm = build_spatial_weight_map(table, gaul1, gaul0)
+
+        assert wm.country_weights[1] == pytest.approx({100: 0.65, 101: 0.35})
+        assert wm.country_cell_admin1[1] == {100: 11, 101: 10}
+
+    @pytest.mark.parametrize(("where_prec", "counts"), [
+        (1, True), (2, True), (3, True), (4, False), (5, False), (6, False),
+    ])
+    def test_only_events_located_to_a_district_or_better_give_weight(
+        self, tmp_path: Path, where_prec: int, counts: bool,
+    ) -> None:
+        labels0 = {100: 1, 101: 1}
+        labels1 = {100: 10, 101: 10}
+        gaul1 = _write_gaul_parquet(tmp_path / "gaul1.parquet", labels1)
+        gaul0 = _write_gaul_parquet(tmp_path / "gaul0.parquet", labels0)
+        table = _events({
+            "where_prec": [1, where_prec],
+            "priogrid_gid": [100, 101],
+            "best": [10, 30],
+        }, gaul0=labels0, gaul1=labels1)
+
+        wm = build_spatial_weight_map(table, gaul1, gaul0)
+
+        want = {100: 0.25, 101: 0.75} if counts else {100: 1.0}
+        assert wm.admin1_weights[10] == pytest.approx(want)
+
+    def test_a_negative_admin1_code_gives_weight(self, tmp_path: Path) -> None:
+        """The Azores supplement's admin-1 codes are negative. Only -1
+        means no unit."""
+        labels0 = {300: 325}
+        labels1 = {300: -3728}
+        gaul1 = _write_gaul_parquet(tmp_path / "gaul1.parquet", labels1)
+        gaul0 = _write_gaul_parquet(tmp_path / "gaul0.parquet", labels0)
+        table = _events({
+            "where_prec": [1], "priogrid_gid": [300], "best": [4],
+        }, gaul0=labels0, gaul1=labels1, units=[(325, -3728)])
+
+        wm = build_spatial_weight_map(table, gaul1, gaul0)
+
+        assert wm.admin1_weights == {-3728: {300: 1.0}}
+        assert wm.country_cell_admin1 == {325: {300: -3728}}
+
+    def test_a_unit_whose_located_events_have_no_deaths_has_no_weights(
+        self, tmp_path: Path,
+    ) -> None:
+        """Zero deaths say nothing about where deaths are. The unit is
+        absent, so an event recorded to it falls back to its labelled
+        cells instead of failing on all-zero weights."""
+        labels0 = {100: 1, 101: 1}
+        labels1 = {100: 10, 101: 10}
+        gaul1 = _write_gaul_parquet(tmp_path / "gaul1.parquet", labels1)
+        gaul0 = _write_gaul_parquet(tmp_path / "gaul0.parquet", labels0)
+        table = _events({
+            "where_prec": [1], "priogrid_gid": [100], "best": [0],
+        }, gaul0=labels0, gaul1=labels1)
+
+        wm = build_spatial_weight_map(table, gaul1, gaul0)
+
+        assert wm.admin1_weights == {}
+        assert wm.country_weights == {}
+        assert wm.country_cell_admin1 == {}
+        event = _make_event(where_prec=4, priogrid_gid=100, best=10, unit=(1, 10))
+        assert {
+            r["priogrid_gid"]: r["best"] for r in proportional(event, wm)
+        } == {100: 5, 101: 5}
 
     def test_a_table_without_the_unit_columns_is_refused(
         self, tmp_path: Path,
@@ -781,8 +868,12 @@ def _border_weight_map() -> SpatialWeightMap:
             20: {200: 0.5, 201: 0.5},
         },
         country_weights={
-            1: {(100, 10): 0.6, (101, 10): 0.2, (102, 11): 0.2},
-            2: {(200, 20): 0.5, (201, 20): 0.5},
+            1: {100: 0.6, 101: 0.2, 102: 0.2},
+            2: {200: 0.5, 201: 0.5},
+        },
+        country_cell_admin1={
+            1: {100: 10, 101: 10, 102: 11},
+            2: {200: 20, 201: 20},
         },
         pgid_to_gaul1={100: 10, 101: 10, 102: 11, 200: 20, 201: 20},
         pgid_to_gaul0={100: 1, 101: 1, 102: 1, 200: 2, 201: 2},
@@ -847,7 +938,6 @@ class TestTheEventsOwnUnitDecides:
             )
             for row in proportional(event, wm):
                 assert parent[row["unit_gaul1_code"]] == row["unit_gaul0_code"] == 1
-                assert wm.pgid_to_gaul0[row["priogrid_gid"]] == 1
 
     def test_the_total_is_conserved_when_the_unit_is_not_the_cells(self) -> None:
         event = _make_event(
@@ -889,17 +979,39 @@ class TestTheEventsOwnUnitDecides:
         with pytest.raises(ValueError, match="no admin-1 label"):
             proportional(event, wm)
 
-    def test_one_cell_can_hold_two_shares_of_one_country_event(self) -> None:
+    def test_a_cell_gets_one_share_of_a_country_event(self) -> None:
         """Two admin-1 units of the event's country have located deaths
-        in one cell. The cell gets one share for each."""
+        in cell 100. The cell still gets one share, so the event counts
+        once there, and the share counts toward the unit named for the
+        cell."""
         wm = SpatialWeightMap(
-            country_weights={1: {(100, 10): 0.5, (100, 11): 0.25, (101, 11): 0.25}},
+            country_weights={1: {100: 0.75, 101: 0.25}},
+            country_cell_admin1={1: {100: 10, 101: 11}},
         )
         event = _make_event(where_prec=6, priogrid_gid=100, best=8, unit=(1, 10))
         rows = proportional(event, wm)
         assert [
             (r["priogrid_gid"], r["unit_gaul1_code"], r["best"]) for r in rows
-        ] == [(100, 10, 4), (100, 11, 2), (101, 11, 2)]
+        ] == [(100, 10, 6), (101, 11, 2)]
+
+    def test_a_country_share_does_not_take_the_label_of_its_cell(self) -> None:
+        """Country 1's located deaths lie in cell 200, which is labelled
+        with country 2 and its unit 20. A share of a country-1 event
+        landing there stays in country 1 and counts toward unit 11."""
+        wm = SpatialWeightMap(
+            country_weights={1: {100: 0.5, 200: 0.5}},
+            country_cell_admin1={1: {100: 10, 200: 11}},
+            pgid_to_gaul1={100: 10, 200: 20},
+            pgid_to_gaul0={100: 1, 200: 2},
+            admin1_all_cells={10: [100], 20: [200]},
+            country_all_cells={1: [100], 2: [200]},
+        )
+        event = _make_event(where_prec=6, priogrid_gid=100, best=10, unit=(1, 10))
+        rows = proportional(event, wm)
+        assert [
+            (r["priogrid_gid"], r["unit_gaul0_code"], r["unit_gaul1_code"], r["best"])
+            for r in rows
+        ] == [(100, 1, 10, 5), (200, 1, 11, 5)]
 
     def test_a_missing_cell_id_still_passes_through(self) -> None:
         event = _make_event(where_prec=6, priogrid_gid=0, unit=(1, 10))
@@ -921,6 +1033,96 @@ class TestTheEventsOwnUnitDecides:
         )
         rows = proportional(event, wm)
         assert [(r["priogrid_gid"], r["best"]) for r in rows] == [(300, 9)]
+
+
+class TestTheBuilderSpreadsByTheEventsUnits:
+
+    def test_every_event_lies_in_another_country_than_its_cell_is_labelled(
+        self, tmp_path: Path,
+    ) -> None:
+        """Cells 100 and 101 are both labelled country 2, unit 20. Every
+        event lies in country 1. The labels must not reach the output:
+        not as the unit an event is spread over, not as the cells it may
+        land in, not as the country or the admin-1 unit of a share."""
+        from conftest import (
+            make_ucdp_event,
+            write_event_units,
+            write_test_parquet,
+        )
+
+        from datafactory_viewpoint.builders.ucdp_v1 import build_ucdp_v1
+
+        units = {1: (1, 10), 2: (1, 11), 3: (1, 11), 4: (1, 10), 5: (1, 10)}
+        events = [
+            make_ucdp_event(1, where_prec=1, priogrid_gid=100, best=30,
+                            latitude=1.0, longitude=1.0),
+            make_ucdp_event(2, where_prec=1, priogrid_gid=100, best=10,
+                            latitude=1.1, longitude=1.0),
+            make_ucdp_event(3, where_prec=1, priogrid_gid=101, best=60,
+                            latitude=1.2, longitude=1.0),
+            make_ucdp_event(4, where_prec=6, priogrid_gid=101, best=100,
+                            low=100, high=100, latitude=1.3, longitude=1.0),
+            make_ucdp_event(5, where_prec=4, priogrid_gid=101, best=7,
+                            low=7, high=7, latitude=1.4, longitude=1.0),
+        ]
+        cfg = ViewpointConfig(
+            consolidated_path=write_test_parquet(
+                tmp_path / "store.parquet", events,
+            ),
+            output_path=tmp_path / "vp" / "out.parquet",
+            ledger_path=tmp_path / "prov" / "ledger.jsonl",
+            spatial_distribution_strategy="proportional",
+            gaul0_crosswalk_path=_write_gaul_parquet(
+                tmp_path / "gaul0.parquet", {100: 2, 101: 2},
+            ),
+            gaul1_crosswalk_path=_write_gaul_parquet(
+                tmp_path / "gaul1.parquet", {100: 20, 101: 20},
+            ),
+            event_units_path=write_event_units(
+                tmp_path / "units.parquet", events, lambda e: units[e["id"]],
+            ),
+        )
+
+        build_ucdp_v1(cfg)
+
+        rows = pq.read_table(cfg.output_path).to_pylist()
+        spread = sorted(
+            (r["id"], r["priogrid_gid"], r["unit_gaul0_code"],
+             r["unit_gaul1_code"], r["best"])
+            for r in rows if r["where_prec"] >= 4
+        )
+        assert spread == [
+            # the country event: 40% and 60%, like country 1's located
+            # deaths; cell 100 counts toward unit 10 (30 against 10)
+            (4, 100, 1, 10, 40),
+            (4, 101, 1, 11, 60),
+            # the admin-1 event: unit 10's located deaths are all in 100
+            (5, 100, 1, 10, 7),
+        ]
+
+    def test_spreading_needs_the_event_units_table(self, tmp_path: Path) -> None:
+        from conftest import make_ucdp_event, write_test_parquet
+
+        from datafactory_viewpoint.builders.ucdp_v1 import build_ucdp_v1
+
+        events = [make_ucdp_event(1, where_prec=5, priogrid_gid=100)]
+        cfg = ViewpointConfig(
+            consolidated_path=write_test_parquet(
+                tmp_path / "store.parquet", events,
+            ),
+            output_path=tmp_path / "vp" / "out.parquet",
+            ledger_path=tmp_path / "prov" / "ledger.jsonl",
+            spatial_distribution_strategy="proportional",
+            gaul0_crosswalk_path=_write_gaul_parquet(
+                tmp_path / "gaul0.parquet", {100: 1},
+            ),
+            gaul1_crosswalk_path=_write_gaul_parquet(
+                tmp_path / "gaul1.parquet", {100: 10},
+            ),
+        )
+        with pytest.raises(ValueError, match="unit_gaul0_code"):
+            build_ucdp_v1(cfg)
+        assert not cfg.output_path.exists()
 
 
 # ---- Green: temporal + spatial composition ----

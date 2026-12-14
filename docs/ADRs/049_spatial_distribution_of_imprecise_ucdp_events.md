@@ -467,14 +467,15 @@ is spread over the unit that labels its cell, which is a neighbour.
 ## Amendment 2026-12-14 (second): the weights follow the events, not the labels (ADR-058)
 
 Decided by Simon on 2026-12-14 (#767; ADR-058's second amendment of the same date has the
-measurement). It replaces the paragraphs **Unchanged** and **One more change follows** of the
-amendment above, and it changes §3.
+measurement). It changes §3. In the amendment above it replaces the last sentence of **§2 changes**
+("The event is then spread over the cells labelled with that unit, as before") and the paragraphs
+**Unchanged** and **One more change follows**.
 
 **§3 changes.** A unit's weights are no longer the well-located fatalities in the cells labelled
-with it. They are where the well-located fatalities of *its own events* fell: for an admin-1 unit,
-the cells; for a country, the cells and the admin-1 units of those events. `build_spatial_weight_map`
-reads each event's own unit from the two columns the builder attached. The cell crosswalks are read
-for one thing only, the uniform fallback of §3 for a unit with no well-located fatality.
+with it. They are where the well-located fatalities of *its own events* fell.
+`build_spatial_weight_map` reads each event's own unit from the two columns the builder attached.
+The cell crosswalks are read for one thing only, the uniform fallback of §3 for a unit with no
+well-located fatality.
 
 **§2, completed.** The target unit comes from the event's coordinates (the amendment above), and
 the cells come from the unit's own events. The label of a cell decides nothing unless the unit has
@@ -482,10 +483,12 @@ no well-located fatality at all.
 
 **Consequences for this ADR's own text.**
 
-- A share of a country-level event carries the admin-1 unit of the fatalities it follows. One cell
-  can therefore hold several shares of one event.
-- An event is left in its own cell only when its unit has neither a well-located fatality nor a
-  labelled cell. 328 imprecise events are, on the real store; before this, 2,805.
+- A cell receives one share of an event, so an event still counts once in each cell and month it
+  reaches. A share of a country-level event counts toward the admin-1 unit of the event's country
+  with the most well-located fatalities in the cell.
+- An event is left in its own cell only when it lies in no unit, or its unit has neither a
+  well-located fatality nor a labelled cell. On the real store 328 imprecise events have all their
+  rows in one cell (2,805 before); for most of them that cell holds all of their unit's
+  well-located fatalities, and it need not be the event's own cell.
 - §4 (composition with the temporal step), §5 (conservation) and the amendments of 2026-11-04 and
   2026-11-05 stand.
-

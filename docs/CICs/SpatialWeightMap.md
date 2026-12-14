@@ -2,8 +2,8 @@
 
 **Status:** Active
 **Owner:** Simon Polichinel von der Maase
-**Last reviewed:** 2026-11-12
-**Related ADRs:** ADR-003, ADR-011, ADR-014, ADR-039, ADR-049
+**Last reviewed:** 2026-12-14
+**Related ADRs:** ADR-003, ADR-011, ADR-014, ADR-039, ADR-049, ADR-058
 
 ---
 
@@ -36,15 +36,18 @@ by `build_spatial_weight_map`. Its temporal counterpart is `TemporalWeightMap`.
 
 ## 3. Responsibilities and Guarantees
 
-- Immutable: frozen dataclass, six mapping fields, no methods.
+- Immutable: frozen dataclass, seven mapping fields, no methods.
 - **The weights come from events, by each event's own unit (ADR-058).** `admin1_weights`
   maps an admin-1 unit to `{pgid: share}`: where the well-located deaths of events whose own
-  admin-1 unit it is fell. `country_weights` maps a country to `{(pgid, gaul1_code): share}`:
-  the cell each of its events' well-located deaths fell in, and the event's own admin-1 unit.
-  The label of a cell takes no part in either. A unit's deaths in a cell labelled with a
+  admin-1 unit it is fell. `country_weights` maps a country to `{pgid: share}` in the same
+  way. The label of a cell takes no part in either. A unit's deaths in a cell labelled with a
   neighbour count for the unit.
-- Within every unit present in `admin1_weights` or `country_weights`, the shares sum to 1.0
-  and each share is strictly positive.
+- `country_cell_admin1` maps a country to `{pgid: gaul1_code}` for every cell of its
+  `country_weights`: the admin-1 unit of that country with the most well-located deaths in
+  the cell, the lower code on a tie. A share of a country-level event landing in the cell
+  counts toward that unit.
+- Within every unit present in `admin1_weights` or `country_weights`, the shares sum to 1.0.
+  A share can be 0.0: a cell where the unit's only well-located events recorded no deaths.
 - A unit appears in `admin1_weights` / `country_weights` **only if** its well-located
   fatality total is strictly positive. A unit with no well-located deaths is absent, not
   present-with-zeros. This absence is the trigger for the uniform fallback described below.
@@ -71,8 +74,8 @@ than only in a docstring. For an event the consumer has decided to distribute:
    An event without the two columns is refused.
 3. That unit's entry in `country_weights` / `admin1_weights`. Present and non-empty →
    allocate proportionally: the event is spread like the well-located deaths of its own unit.
-   A share of a country-level event lands in a cell and counts toward the admin-1 unit of the
-   deaths it follows, so one cell can receive several shares of one event.
+   A cell receives one share. A share of a country-level event counts toward the cell's
+   entry in `country_cell_admin1`.
 4. **Absent or empty → allocate uniformly**, `1 / len(all_cells)` over every cell labelled
    with the unit, from `country_all_cells` / `admin1_all_cells`. A share of a country-level
    event then counts toward the admin-1 unit that labels its cell, read from `pgid_to_gaul1`;
@@ -145,7 +148,7 @@ signature of a wrong or truncated crosswalk.
 - A table containing **no** well-located events builds successfully and returns a map with
   empty `admin1_weights` and `country_weights`. Every subsequent allocation then takes the
   uniform fallback. Nothing raises and nothing warns; the only signal is the logged count of
-  polygons with weights being zero.
+  units with weights being zero.
 - The uniform fallback itself (§3, step 4) is not logged, not counted, and not recorded on
   the rows it produces. A build in which every allocation was uniform is not distinguishable
   from one in which every allocation was proportional, except by re-deriving the weights.
@@ -226,14 +229,15 @@ share = weight_map.admin1_weights.get(code, {}).get(pgid, 0.0)
   the fixture cannot disagree with the grid code it is testing against.
 - **Beige:** `TestProportionalBeige` covers the branches that conserve while doing something
   different — `test_zero_fatality_polygon_uniform` pins step 4, a single-cell polygon,
-  `where_prec == 3` at the trigger boundary, and a centroid in water passing through.
+  `where_prec == 3` at the trigger boundary, an event that lies in no unit passing through,
+  and an event whose unit labels no cell staying in its own cell.
 
 **The proportionality guarantee, and where it is actually guarded.** The substance of §3
 step 3 — that shares are proportional to *observed fatalities* rather than flat — breaks at
 two independent seams, and they were not equally covered. An independent mutation audit
 attacked the first; moving the same mutation to the second found the real gap.
 
-- **Seam one, the shares themselves.** Replacing `_compute_weights`'s `deaths / total` with a
+- **Seam one, the shares themselves.** Replacing `_shares`'s `deaths / total` with a
   flat `1.0 / n` is caught by `tests/test_spatial_distribution.py::TestWeightMapBeige::test_multiple_events_same_cell`,
   which asserts 0.6 and 0.4 on a two-cell polygon and has done since the original ADR-049
   implementation. Proportionality here has always been guarded in CI — incidentally, by a test
