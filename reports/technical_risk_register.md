@@ -1,9 +1,9 @@
 # Technical Risk Register
 
 **Date:** 2026-03-17 (updated 2026-07-27)
-**Last update:** 2026-12-11 — **C-380** and **C-381** registered from the reviews of the admin-1 table (#725, PR #742). Earlier changes: `reports/register_changelog.md`, newest first.
+**Last update:** 2026-12-14 — **C-382** registered (Tier 1, trigger fired): 289 border cells carry the wrong country because the join ranks single districts (#763, found from FAO's report on Burundi). C-353 cross-referenced. Earlier changes: `reports/register_changelog.md`, newest first.
 **Source:** 74 audits, reviews, and incidents — multi-expert engineering review, repo assimilation, falsification audits, test reviews, security sweeps, and production incidents. Full list in [`register_changelog.md`](register_changelog.md#where-the-findings-came-from). Add new sources there, not here (#404).
-**Status:** 381 concern IDs assigned (C-28 merged into C-31, C-107 merged into C-60, C-183 merged into C-44, C-44 merged into C-164, C-03 merged into C-176, C-70 merged into C-360, C-352 merged into C-355, C-349 merged into C-336): 321 resolved-or-demoted, 57 open concerns (**0 Tier 1**, 10 Tier 2, 22 Tier 3, 21 Tier 4, 4 deferred by design; 7 with fired trigger); 10 demoted to tech-debt backlog (5 on 2026-08-04, 5 on 2026-11-21), 8 open disagreements. 168 resolved concerns as full entries + 19 early-archive reference rows + 137 struck-through in active register (315 unique after dedup — 8 appear in both archive and active), plus 5 struck as detail sections with no summary row = 320 + 26 resolved disagreements in archive. 42 disagreement IDs total: 34 resolved, 8 open.
+**Status:** 382 concern IDs assigned (C-28 merged into C-31, C-107 merged into C-60, C-183 merged into C-44, C-44 merged into C-164, C-03 merged into C-176, C-70 merged into C-360, C-352 merged into C-355, C-349 merged into C-336): 321 resolved-or-demoted, 58 open concerns (**1 Tier 1**, 10 Tier 2, 22 Tier 3, 21 Tier 4, 4 deferred by design; 8 with fired trigger); 10 demoted to tech-debt backlog (5 on 2026-08-04, 5 on 2026-11-21), 8 open disagreements. 168 resolved concerns as full entries + 19 early-archive reference rows + 137 struck-through in active register (315 unique after dedup — 8 appear in both archive and active), plus 5 struck as detail sections with no summary row = 320 + 26 resolved disagreements in archive. 42 disagreement IDs total: 34 resolved, 8 open.
 **Archive:** Resolved concerns and disagreements are in `archive/technical_risk_register_resolved.md`.
 
 **Ranking criteria:** Impact if wrong x likelihood x detectability. Items marked **[DEFER]** are accepted risks or wait for a specific trigger condition. See ADR-020 for governance rationale.
@@ -212,6 +212,7 @@
 | C-379 | 3 | **The served country-month table is far below some countries' full totals, and has no rows for 53 country codes.** `write_country_month` (now `sum_unit_tables`, #725) sums only the `land_gaul` cells (ADR-055). Measured on 2025 data: 53 of 255 codes have no such cell (about 7.0 M people, 745 ACLED events, 0 UCDP); ACLED outside `land_gaul` is 93–100% for Greenland, Martinique, Viet Nam and French Guiana; 8 countries lose over 20% of population; UCDP at most 3%. Stated in the served `index.json`, but nothing stops a reader taking a row as the country's total | A consumer or outside reader uses `country_month.csv` as a country's total — compares it with ucdp.uu.se or acleddata.com, or reports an ACLED or population figure per country from it (#699) | Aggregation correctness |
 | C-380 | 3 | **A rollback leaves reference files that only the newer exporter writes served, stale and unlisted.** The reference export removes stale `region_*.csv` files only; any other file a newer exporter added stays. After a rollback past #725, `admin1_month.parquet` would stay served, absent from `index.json`, and after the next store its totals would disagree with `country_month.csv` (16181 against 32362 in the code review's probe). It now carries `contract_version` and `build_commit` in its Parquet metadata (#725), so a careful reader can detect it; nothing removes it | A deploy rolls back to a tag older than the release that adds `admin1_month.parquet` (server_quickref's rollback procedure), or any later release adds a served file and is then rolled back | Reference set |
 | C-381 | 4 | **The reference step needs GAUL's L1 attribute table, and the harvest does not restore it once its per-cell tables are cached.** `count_admin1_units_without_cells` reads `GAUL_2024_L1.dbf` under `data/raw/gaul_admin/shapefiles`; no other step reads L1. `harvest_gaul.py` returns before any download while the per-cell tables exist, so a deleted L1 folder (433 MB) fails every monthly run at the reference step until someone runs it with `--force`. It fails red, with that remedy in the message; the reference set then stays at the previous store while the grid is already new | Someone deletes the GAUL shapefiles to free disk on the server (the development machine ran out of disk during epic #720) | Pipeline operations |
+| C-382 | 1 | **289 border cells carry the wrong country, and 1,057 the wrong province and district: the area-majority join ranks single admin-2 polygons, not countries** (`_compute_cell_polygon_map` in `generate_area_majority_gaul.py`). A country with small districts loses border cells to a neighbour with large ones. Measured 2026-12-14 against GAUL 2024: Romania 93 cells where the rule gives 117, Croatia 27/42, Burundi 5/10 (delivered region). The same tables steer the spreading of imprecise UCDP events (about 79,000 deaths, 2.0%, change cell — an estimate) and V-Dem's country mapping. Served since 2026-06-05; found by FAO's integrator, not by us | **Fired** — every store since June 2026 carries it; #763. Before the fix is released: tell views-postprocessing, views-crafdapi (#433 there), views-models and views-faoapi, and settle who tells FAO (C-353's trigger) | Admin assignment |
 | ~~C-303~~ | ~~4~~ | ~~ADR-049 §Validation mandates 3 provenance counters; builder logs only 1~~ | Resolved 2026-06-28 (added `n_excluded_where_prec` and `n_passthrough_where_prec` to builder ledger entry) | ADR-049 provenance |
 | ~~C-304~~ | ~~4~~ | ~~ADR-049 §2 table says `adm_1` field lookup for where_prec 4/5; code uses pgid→gaul1 crosswalk~~ | Resolved 2026-06-28 (ADR-049 §2 table updated to document crosswalk approach) | ADR-049 documentation |
 | ~~C-305~~ | ~~4~~ | ~~ViewpointConfig default crosswalk paths point to `gaul_admin_area_majority/`; pipeline writes to `gaul_admin/`~~ | Resolved 2026-06-28 (config defaults changed to `gaul_admin/`) | ADR-049 pipeline alignment |
@@ -378,6 +379,43 @@ Items that should be resolved together:
 ---
 
 ## Tier 1 — Fix Immediately
+
+### C-382: 289 border cells carry the wrong country — the join ranks single districts, not countries — [OPEN, trigger fired]
+
+**Source:** Report from FAO's integrator of 2026-12-09 (Burundi has 5 cells in our delivery, 11 in the public VIEWS API), relayed 2026-12-14; measured the same day. Issue #763.
+
+**Trigger:** Fired. Every store built since area-majority went live (ADR-039, accepted 2026-06-05) carries it. For the correction itself C-353's trigger applies: before `data/raw/gaul_admin/*.parquet` changes, the consumers that pin or aggregate on these labels are told, and who tells FAO is settled.
+
+**Location:** `_compute_cell_polygon_map` and `main` in `scripts/generate_area_majority_gaul.py`. Downstream: `build_spatial_weight_map` (`src/datafactory_viewpoint/spatial_weights.py`), `_build_iso3_to_pgids` (the V-Dem viewpoint), the country and admin-1 tables in `scripts/export_reference_data.py`.
+
+**Tier 1.** Wrong published numbers with no error signal, for six months, in what is delivered to FAO and CRAF'd.
+
+**The defect.** Each cell is joined once, to the GAUL 2024 admin-2 polygon with the largest overlap, and takes that polygon's admin-1 unit and country. ADR-039's *Decision* and its pre-analysis plan state the rule as the country covering most of the cell; the plan's method step 4 says "the GAUL polygon with the largest intersection area", and the code followed step 4. A cell split between several small districts of one country and one large district of another goes to the second country.
+
+**Measured 2026-12-14** (GAUL 2024 level 2, 45,524 polygons, square degrees as the code ranks; the rule was reimplemented and reproduces the served assignment for all 5,216 cells touched by more than one country):
+
+| | All coded cells (95,572) | Delivered (`land_gaul`, 64,742) |
+|---|---|---|
+| Country differs from the country with the largest summed area | 289 | 287 |
+| Admin-1 differs under a nested correction | 1,057 | 1,053 |
+| of which inside the right country | 768 | 766 |
+| Countries losing at least one cell | 100 | 98 |
+
+Delivered cells, now → corrected: Romania 93 → 117, Croatia 27 → 42, Burundi 5 → 10, Lesotho 8 → 12. In 105 of the 289 the rightful country covers 60% or more of the cell; the largest share is 90.5%.
+
+**Values change too, not only labels.** Imprecise UCDP events (`where_prec >= 4`) are spread over the cells of the event's admin-1 unit or country, taken from these tables. Recomputing the weights with corrected labels on annual release 25.1 (384,918 events, 3,949,495 deaths, 1989–2024): about 79,000 deaths change cell (2.0%), from 30,774 events. An estimate: exact shares, no whole-number rounding, 2025–2026 not covered. V-Dem values follow the country label, so 287 delivered cells carry a neighbour's values.
+
+**Why nothing caught it.**
+- H3 of the pre-analysis plan accepted any count of changed cells between 100 and 2,000. A range on a count cannot tell a right rule from a wrong one.
+- Every fixture in `tests/test_area_majority.py` has one polygon per country, so both rules give the same answer in every test.
+- `verify_area_majority_projection.py` (C-353) compares two rankings of the same polygon-level rule. That is why C-353 could record "`gaul0_code` is identical in all nine" while 289 cells had the wrong country.
+- **It was written down and not measured.** ADR-039's amendment of 2026-12-07 describes this behaviour with a worked example and ends "How often this happens has not been measured." No issue or register entry followed.
+
+**What would close this:** the plan approved on 2026-12-14 (#763): an independent recomputation of each cell's country from the boundary file, seen to report 289 on today's tables and run in the monthly pipeline; the rule changed to country, then admin-1 within it, then district, in true area (which also closes C-353); a test built on the amendment's own 40% against 30% + 30% example; the exact count of deaths that change cell; consumers told before release.
+
+**Cross-refs:** C-353 (same join, different mechanism), C-372 (the previous defect found by an outside reader), C-374 (independent checks, one instance), C-379 (the country table's cell set), cluster "mechanisms that fail green".
+
+---
 
 ### ~~C-251: ACLED consolidator cross-file event duplication (2× overcounting)~~ — RESOLVED
 
@@ -4236,6 +4274,8 @@ Cross-ref: C-130 (zero-filled future months, the concern this attribute was adde
 | Cells above 55° | 100,800 | 18,601 |
 | **Border cells** (>1 candidate — only these can flip) | **3,591** | 3,581 |
 | **Flips** | **9** | **9** |
+
+**Read with C-382 (2026-12-14).** The sentence below, that `gaul0_code` is identical in all nine, is true of the projection question only. Both rankings compared here use the same polygon-level rule, so this measurement could not see that 289 cells have the wrong country for a different reason. C-382's correction ranks in true area and closes this entry with it.
 
 **Severity is bounded by which level moved.** Eight flips differ at `gaul2_code` only; gid 214278 also differs at `gaul1_code`. **`gaul0_code` is identical in all nine.** No cell changes country, so country-month aggregation, `land_gaul` membership and the 64,742-cell delivery boundary are untouched. What is wrong is the admin-2 (and in one case admin-1) label on nine cells out of 64,742.
 
