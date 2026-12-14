@@ -14,6 +14,7 @@ import functools
 import importlib
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -728,7 +729,7 @@ class TestZarrExport:
         read = load_dataset(
             region="global", output_format="country_month",
             features=[*extensive, "gaul0_code"],
-            data_dir=str(self._store(pipeline)),
+            data_dir=str(self._store(pipeline)), reference_dir=reference,
         )
         pd.testing.assert_frame_equal(
             served.astype(np.float32), read, check_dtype=False,
@@ -736,10 +737,65 @@ class TestZarrExport:
         on_land = load_dataset(
             region="land_gaul", output_format="country_month",
             features=[*extensive, "gaul0_code"],
-            data_dir=str(self._store(pipeline)),
+            data_dir=str(self._store(pipeline)), reference_dir=reference,
         )
-        # Not vacuous: the coded cell outside land holds events.
-        assert served.to_numpy().sum() > on_land.to_numpy().sum()
+        # Every extensive feature of this grid counts events, and an event
+        # counts for its country whatever the region (ADR-058): the country
+        # keeps its whole total though one of its cells with events is
+        # outside land. Summed over cells it would be lower.
+        pd.testing.assert_frame_equal(
+            served.astype(np.float32), on_land, check_dtype=False,
+        )
+        with pytest.warns(UserWarning, match="sums over grid cells"):
+            by_label_on_land = load_dataset(
+                region="land_gaul", output_format="country_month",
+                features=[*extensive, "gaul0_code"],
+                data_dir=pipeline["assembled"],
+            )
+        assert served.to_numpy().sum() > by_label_on_land.to_numpy().sum()
+
+    def test_the_reader_gives_a_country_its_own_events_not_its_cells(
+        self, pipeline: dict, by_events: Path,
+    ) -> None:
+        # ADR-058, #785. Cell B is labelled country 133 and holds 99 deaths
+        # of an event that lies in country 2. A reader that adds up cells by
+        # label gives country 133 those deaths: 106 in January, not 7.
+        from datafactory_query.dataset import load_dataset
+
+        read = load_dataset(
+            region="global", output_format="country_month",
+            features=[*UCDP_FEATURES, *ACLED_FEATURES, "gaul0_code"],
+            data_dir=str(self._store(pipeline)), reference_dir=by_events,
+        )
+        served = self._served_country_month(by_events)
+        assert read.loc[(self.JAN, 133), "ged_sb_best"] == 7
+        assert read.loc[(self.JUL, 133), "ged_sb_best"] == 11
+        # Every row the reader returns is the served table's row.
+        assert (read == served.loc[read.index, read.columns]).all().all()
+        # A country with events and no cell is in the served table only.
+        assert 2 not in read.index.get_level_values("country_id")
+        assert 2 in served.index.get_level_values("country_id")
+
+    def test_the_reader_refuses_a_store_without_its_reference_set(
+        self, pipeline: dict, reference: Path, by_events: Path,
+        tmp_path: Path,
+    ) -> None:
+        from datafactory_query.dataset import load_dataset
+
+        kw = {"region": "global", "output_format": "country_month",
+              "features": [*UCDP_FEATURES, "gaul0_code"],
+              "data_dir": str(self._store(pipeline))}
+        # Beside the store there is none: it never adds up labels instead.
+        with pytest.raises(FileNotFoundError, match="pass reference_dir"):
+            load_dataset(**kw)
+        # One made with another store is refused.
+        other = tmp_path / "reference"
+        shutil.copytree(by_events, other)
+        index = json.loads((other / "index.json").read_text())
+        index["build_commit"] = "0" * 40
+        (other / "index.json").write_text(json.dumps(index))
+        with pytest.raises(ValueError, match="made with another store"):
+            load_dataset(**kw, reference_dir=other)
 
     def test_reading_several_months_at_a_time_gives_the_same_table(
         self, pipeline: dict, reference: Path, tmp_path: Path,
@@ -844,7 +900,7 @@ class TestZarrExport:
             ds.close()
 
     def test_the_existing_reader_gives_the_same_answer_from_either_store(
-        self, pipeline: dict,
+        self, pipeline: dict, reference: Path,
     ) -> None:
         # #677: the coordinate must not change what the existing reader
         # returns. The npy directory has no month_id array, so equal output
@@ -855,8 +911,13 @@ class TestZarrExport:
 
         kw = {"region": "land", "start": 481, "end": 492}
         for fmt in ("dataframe", "country_month"):
+            # The npy directory publishes no contract version, so its
+            # country totals are sums over cells. The reference set used
+            # for the store here was made from the labels of its cells, so
+            # the two still agree.
             from_zarr = load_dataset(
-                output_format=fmt, data_dir=str(self._store(pipeline)), **kw,
+                output_format=fmt, data_dir=str(self._store(pipeline)),
+                reference_dir=reference, **kw,
             )
             from_npy = load_dataset(
                 output_format=fmt, data_dir=pipeline["assembled"], **kw,
