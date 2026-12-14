@@ -72,6 +72,11 @@ class ViewpointConfig:
         "data/raw/gaul_admin/gaul0_code.parquet"
     )
 
+    # The table of each coordinate's own GAUL country and admin-1 unit,
+    # written by scripts/generate_event_units.py (ADR-058). When set,
+    # every output row carries unit_gaul0_code and unit_gaul1_code.
+    event_units_path: Path | None = None
+
     # Pre-processing
     filter_stale_versions: bool = True
 

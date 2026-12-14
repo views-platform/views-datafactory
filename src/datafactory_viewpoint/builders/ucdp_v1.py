@@ -36,6 +36,11 @@ from datafactory_provenance import (
 )
 from datafactory_viewpoint.builders import register_builder
 from datafactory_viewpoint.declaration import with_declaration
+from datafactory_viewpoint.event_units import (
+    UNIT_COLUMNS,
+    attach_event_units,
+    load_event_units,
+)
 from datafactory_viewpoint.spatial_distribution import (
     get_spatial_distribution,
 )
@@ -420,6 +425,19 @@ def build_ucdp_v1(
             f"input ({n_input}) + stale ({n_stale})"
         )
 
+    # Each row's own GAUL country and admin-1 unit, by its coordinates
+    # (ADR-058). Attached before any per-event work, so every output row
+    # carries the two columns, spread rows included.
+    n_rows_without_unit: int | None = None
+    if config.event_units_path is not None:
+        table, n_rows_without_unit = attach_event_units(
+            table, load_event_units(config.event_units_path),
+        )
+        logger.info(
+            "Event units attached from %s (%d of %d rows without a unit)",
+            config.event_units_path, n_rows_without_unit, table.num_rows,
+        )
+
     # Look up strategies
     survivorship_fn = get_survivorship(config.survivorship_strategy)
     distribution_fn = get_distribution(config.distribution_strategy)
@@ -601,8 +619,13 @@ def build_ucdp_v1(
     )
 
     # Build output table from accumulated columns
+    # The unit codes keep the type they were attached with; every other
+    # column's type is inferred from its values, as before.
     pa_columns = {
-        col: pa.array(vals, from_pandas=True)
+        col: (
+            pa.array(vals, type=pa.int32()) if col in UNIT_COLUMNS
+            else pa.array(vals, from_pandas=True)
+        )
         for col, vals in output_columns.items()
     }
     output_table = pa.table(pa_columns)
@@ -681,6 +704,11 @@ def build_ucdp_v1(
         "n_excluded_where_prec": n_excluded_where_prec,
         "n_passthrough_where_prec": n_passthrough_where_prec,
         "n_filtered": n_filtered,
+        "event_units_digest": (
+            compute_file_digest(config.event_units_path)
+            if config.event_units_path is not None else None
+        ),
+        "n_input_rows_without_unit": n_rows_without_unit,
         "output_path": str(config.output_path),
         "output_digest": output_digest,
         "ledger_version": LEDGER_VERSION,

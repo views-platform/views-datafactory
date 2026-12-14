@@ -29,6 +29,10 @@ from datafactory_provenance import (
 )
 from datafactory_viewpoint.builders import register_builder
 from datafactory_viewpoint.declaration import with_declaration
+from datafactory_viewpoint.event_units import (
+    attach_event_units,
+    load_event_units,
+)
 from datafactory_viewpoint.viewpoint_result import ViewpointResult
 
 logger = logging.getLogger(__name__)
@@ -73,6 +77,11 @@ class AcledViewpointConfig:
     )
 
     event_type_filter: tuple[str, ...] | None = None
+
+    # The table of each coordinate's own GAUL country and admin-1 unit,
+    # written by scripts/generate_event_units.py (ADR-058). When set,
+    # every output row carries unit_gaul0_code and unit_gaul1_code.
+    event_units_path: Path | None = None
 
     version: str = "acled_v1"
 
@@ -202,6 +211,18 @@ def build_acled_v1(
         config.consolidated_path,
     )
 
+    # Each row's own GAUL country and admin-1 unit, by its coordinates
+    # (ADR-058).
+    n_rows_without_unit: int | None = None
+    if config.event_units_path is not None:
+        table, n_rows_without_unit = attach_event_units(
+            table, load_event_units(config.event_units_path),
+        )
+        logger.info(
+            "Event units attached from %s (%d of %d rows without a unit)",
+            config.event_units_path, n_rows_without_unit, table.num_rows,
+        )
+
     n_filtered = 0
 
     if config.event_type_filter is not None:
@@ -272,6 +293,11 @@ def build_acled_v1(
         "n_events_input": n_input,
         "n_events_output": n_output,
         "n_filtered": n_filtered,
+        "event_units_digest": (
+            compute_file_digest(config.event_units_path)
+            if config.event_units_path is not None else None
+        ),
+        "n_input_rows_without_unit": n_rows_without_unit,
         "output_path": str(config.output_path),
         "output_digest": output_digest,
         "ledger_version": LEDGER_VERSION,

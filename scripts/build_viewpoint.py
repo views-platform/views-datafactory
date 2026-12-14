@@ -50,6 +50,14 @@ def main() -> int:
         default=Path("provenance"),
         help="Provenance directory",
     )
+    parser.add_argument(
+        "--event-units",
+        type=Path,
+        default=None,
+        help="The coordinate -> GAUL unit table written by "
+        "generate_event_units.py for this store (ADR-058). With it, every "
+        "row carries unit_gaul0_code and unit_gaul1_code.",
+    )
     args = parser.parse_args()
 
     output = args.output or (
@@ -87,6 +95,7 @@ def main() -> int:
             / "viewpoint"
             / "ledger.jsonl"
         ),
+        event_units_path=args.event_units,
     )
 
     print(
