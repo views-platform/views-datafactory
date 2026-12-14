@@ -29,8 +29,8 @@ sets the label.
 
 ### What was found on 2026-12-14
 
-**The label does not follow its own rule (#763, C-382).** FAO's integrator reported Burundi with 5
-cells in our delivery and 11 in the public VIEWS API. ADR-039 states the rule as the country
+**The label does not follow its own rule (#763).** FAO's integrator reported Burundi with 5
+cells in our delivery and 11 in the source they compared it with. ADR-039 states the rule as the country
 covering most of the cell. The code gives each cell to the single largest district and inherits the
 country from it. Measured against GAUL 2024: 288 cells carry a different country than the one
 covering most of the cell (286 of the 64,742 delivered), and 771 more carry the wrong admin-1 unit
@@ -79,14 +79,6 @@ records the state at the time.
 only to a province or a country (1,187,006 deaths). ADR-049 spreads each over the cells that share
 the label of the event's own cell. With corrected labels about 79,000 deaths (2.0%) land in
 different cells (an estimate: exact shares, no whole-number rounding).
-
-### How the system this one replaces did it
-
-Checked on 2026-12-14 in the VIEWS GED loader (`ingester3_loaders`, `UCDP/GED_loader.ipynb`). It
-built two tables from the same events. `aggregate_to_cm` grouped every event by UCDP's own
-`country_id`. `aggregate_to_pg` grouped by UCDP's own cell id, after leaving out events located
-only to a province or a country (`where_prec` 4 and 6). No country number was ever a sum of cells.
-Summing cells by label is where this repository departed from it.
 
 ### Why nothing here caught it
 
@@ -165,8 +157,6 @@ border-cell limit; time-varying states.
   events, and the remainder is named above.
 - **GAUL stays the one country list (ADR-044).** The event is located in the same polygons the
   cells are. No second mapping is introduced.
-- **It restores what the replaced system did**, with one difference chosen on purpose (Alternative
-  2).
 
 ---
 
@@ -177,7 +167,7 @@ border-cell limit; time-varying states.
 The plan as first written on 2026-12-14. **Rejected:** it moves about 195,000 Rwandan deaths to
 Burundi and leaves 24,861 deaths under the United States.
 
-### Alternative 2: use the source's own country code, as the VIEWS loader did
+### Alternative 2: use the source's own country code
 
 Group events by UCDP's `country_id` and ACLED's country. **Rejected as the rule, kept as the
 outside check (clause 7).** UCDP codes Gleditsch–Ward states at the time of the event; ACLED uses
@@ -190,7 +180,7 @@ Palestine. As a check it is ideal: it is made by different people with a differe
 **Rejected.** 286 delivered cells contradict the documented rule, a partner has measured it, and
 the country totals above are wrong either way.
 
-### Alternative 4: leave imprecise events out of the cells, as the VIEWS loader did
+### Alternative 4: leave imprecise events out of the cells
 
 It would remove the label's influence on cell values. **Rejected here:** it reverses ADR-049 and
 ADR-053, which were decided on measurements of their own, and it is not needed to fix attribution.
@@ -313,9 +303,8 @@ tables it reports 288 and 771 and fails, as it must.
 
 ## References
 
-- #763; risk register C-382, C-353.
+- #763.
 - #592 (our country comes from coordinates, not from the source's country field), which this ADR
   answers.
 - ADR-039, ADR-040, ADR-043, ADR-044, ADR-048, ADR-049, ADR-055, ADR-057.
-- The VIEWS GED loader: `UppsalaConflictDataProgram/ingester3_loaders`, `UCDP/GED_loader.ipynb`.
 - Measurements of 2026-12-14 are recorded on #763.

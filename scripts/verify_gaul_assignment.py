@@ -7,7 +7,7 @@ the one covering most of the cell. From June to December 2026 the code
 did something else (the single largest district won, and the country was
 inherited from it), 289 cells carried the wrong country, and nothing
 noticed until FAO's integrator compared our delivery with another source
-(#763, C-382).
+(#763).
 
 This script is the check that was missing. It recomputes the answer by a
 different route and compares it with the generated tables:
@@ -297,7 +297,7 @@ def main() -> int:
         log.error(
             "FAIL: %d cells carry a country or admin-1 unit other than the "
             "one covering most of the cell. The generated tables must not "
-            "be published (ADR-039, C-382).", len(differing),
+            "be published (ADR-039, #763).", len(differing),
         )
         return 1
     log.info("PASS: every cell carries the country covering most of it, "
