@@ -2,8 +2,8 @@
 
 **Status:** Active
 **Owner:** Simon Polichinel von der Maase
-**Last reviewed:** 2026-08-02
-**Related ADRs:** ADR-050 (consumer contract), ADR-047 (temporal anchor), ADR-048 (feature aggregation types), ADR-018 (bounded staleness), ADR-026 (credentials), ADR-011 (fail-loud)
+**Last reviewed:** 2026-12-14
+**Related ADRs:** ADR-050 (consumer contract), ADR-047 (temporal anchor), ADR-048 (feature aggregation types), ADR-018 (bounded staleness), ADR-026 (credentials), ADR-011 (fail-loud), ADR-058 (events belong to the country of their coordinates)
 
 > **Why this contract was missing until now.** `load_dataset` is the primary consumer
 > entry point and the surface ADR-050 declares a public contract, yet the base-docs audit
@@ -55,6 +55,22 @@
    inferring from the feature name (ADR-048, ADR-003).
 5. **`gaul0_code` is auto-included** when `country_month` is requested with an explicit
    feature list, because the aggregation cannot be performed without it.
+6. **A country's event totals are counted from events, not summed over cells** (ADR-058).
+   For `country_month` on a store of `contract_version` 1.2.0 or later, the features the
+   store's reference set names as event columns (`index.json`, `event_columns.columns`)
+   are taken from its `country_month.csv`: each event counts for the country its own
+   coordinates lie in, whatever the label of its cell and whatever the region. The rows
+   stay those of the grid: every month and every country with a cell in the region. A
+   country with events and no cell is in the served table only. Features of cell sources
+   are still summed over the region's cells.
+7. **The reference set must belong to the store.** It is read from `reference_dir`, or
+   from `reference/` beside the store. `FileNotFoundError` if it cannot be read;
+   `ValueError` if its `contract_version` or `build_commit` differ from the store's, if it
+   names no event columns, or if a row of the output has no row in the table. It never
+   falls back to sums over cells for such a store.
+8. **An older store says what it gives.** For a store older than 1.2.0, or one that
+   publishes no contract version (a directory of npy files), the event features of
+   `country_month` are sums over cells by label, and a `UserWarning` says so.
 
 ---
 
@@ -67,6 +83,7 @@
 | `features` | Feature names; `None` means all. An unknown name raises `ValueError` listing what is available. |
 | `output_format` | Must be an `OutputFormat` value. |
 | `data_dir` | A `Path` to an npy directory, or a string path/URL ending `.zarr`. |
+| `reference_dir` | Where the store's reference set is, for `country_month`. Default: `reference/` beside the store, where the producer serves it. Read with the same credentials as the store. Added with ADR-058 (#785). |
 | `storage_options` | fsspec options for **remote** stores. Added v1.10.0 (#394) so a new data source can bring its own credentials instead of waiting on a netrc entry on our server. |
 | `month_id_epoch` | Defaults to 1980 (VIEWS convention). |
 

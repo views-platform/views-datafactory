@@ -249,8 +249,10 @@ Accepts multiple formats:
 
 **`"country_month"`** — for country-level models (e.g., shining_codex):
 - MultiIndex: `(month_id, country_id)` where `country_id` is `gaul0_code`
-- Columns: requested features (summed per country per month)
-- **Caveat:** Cells with `gaul0_code = -1` (coastal/island cells whose PRIO-GRID centroids fall outside GAUL polygons) are excluded. This drops ~4% of fatalities relative to PGM totals. See [Country-month aggregation caveat](#country-month-aggregation-caveat) below.
+- Rows: every month and every country with a cell in the region
+- Columns: the requested features. UCDP and ACLED features are the country's own totals: each event counts for the country its own coordinates lie in, whatever the label of its cell and whatever the region (ADR-058). The reader takes them from the store's `reference/country_month.csv` and checks that the table was made with the store it reads. Population and built-up area are summed over the region's cells of the country.
+- A store older than `contract_version` 1.2.0 has only sums over cells for the event features too, and the reader warns. See [Country-month aggregation caveat](#country-month-aggregation-caveat) below.
+- `reference_dir` says where the reference set is when it is not beside the store.
 
 ### `data_dir` parameter
 
@@ -343,7 +345,9 @@ The server at `http://204.168.219.108` serves the grid at `/grid.zarr`: **80 fea
 
 ## Country-month aggregation caveat
 
-When using `output_format="country_month"`, the factory sums grid-cell values by `(month_id, gaul0_code)`. Cells with `gaul0_code = -1` — land cells whose PRIO-GRID centroids fall outside any FAO GAUL polygon — are excluded because they cannot be attributed to a country.
+**This section describes a store older than `contract_version` 1.2.0, and the cell-derived features of any store.** From 1.2.0 on, the UCDP and ACLED features of the `country_month` output are counted from the events (ADR-058) and nothing below applies to them: an event in a cell without a country label still counts for its country, and an event in a border cell counts for the country it lies in.
+
+When using `output_format="country_month"` on an older store, the factory sums grid-cell values by `(month_id, gaul0_code)`. Cells with `gaul0_code = -1` — land cells whose PRIO-GRID centroids fall outside any FAO GAUL polygon — are excluded because they cannot be attributed to a country. A cell on a border counts wholly for the one country that labels it.
 
 In `africa_me_legacy`, 603 of 13,110 cells are unmapped (coastal cells, small islands). These cells carry real conflict events: ~45,600 state-based fatalities across 435 months, with single-month peaks up to 2,688. This means CM totals are systematically ~4% lower than PGM totals for the same region and time range.
 

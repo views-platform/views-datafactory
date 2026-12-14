@@ -392,3 +392,37 @@ today's viewpoint:
 This replaces the estimate of 79,000 deaths in *Context*, which was for corrected labels under the
 old weights. Item 3 of the first amendment narrows accordingly: an event stays in its own cell
 only when its unit has no precisely located death and no labelled cell.
+
+## Amendment 2026-12-14 (third): the reader gives the same country totals
+
+Decided by Simon on 2026-12-14 (#785), after every consumer answered how it gets country totals.
+
+**What was found.** No consumer reads the served country table. The country-level models get their
+country totals from this repository's own reader, `load_dataset(..., output_format="country_month")`,
+which added up grid cells by their `gaul0_code` label. Clause 4 corrected the served tables and left
+that reader as it was. After the label correction of clause 6 it would have shown 194,868 Rwandan
+deaths of 1994 under Burundi.
+
+**Clause 4 gains a sentence.** The reader's `country_month` output gives the same event totals as
+the served country table. For a store of `contract_version` 1.2.0 or later it takes the event
+columns from the table served beside the store, after checking that the table and the store were
+made together, and it fails when it cannot. It never adds up cells by label for such a store.
+
+**What stays.**
+
+- The rows of the reader's output are the countries with a cell in the requested region. A country
+  with events and no cell is in the served table only.
+- A regional request does not cut a country's event total: the country keeps every event that lies
+  in it. Features of cell sources are still summed over the region's cells.
+- For an older store the reader has only label sums, and warns.
+
+**What this cannot reach.** The fix is in the reader, so it reaches an environment only when that
+environment installs the release that carries it. An environment built earlier keeps adding up
+cells by label, and nothing in the store stops it. The consumers' requirement files decide that;
+the release notice says so. A consumer that adds up cells by label in its own code is not reached
+either.
+
+**ADR-054.** That decision froze this distribution. This is a correction of a wrong number in the
+frozen reader, not a new capability, and it moves the reader toward what ADR-054 wants: the numbers
+come from what is served, not from logic in the installed package.
+
