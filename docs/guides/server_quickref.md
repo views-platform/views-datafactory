@@ -293,8 +293,8 @@ Twelve files are written:
 | `region_gaul_coded.csv` | 95,578 | every cell GAUL gives a country, land or not, each with its `gaul0_code` (ADR-057) |
 | `region_africa_me_legacy.csv` | 13,110 | |
 | `region_africa_me_gaul.csv` | 13,105 | |
-| `country_month.csv` | 92,112 on the 2026-12-01 store (202 countries × 456 months, over `land_gaul`) | each extensive feature summed per country and month over the cells of its declared region, `gaul_coded` since #723 (ADR-057); more countries from the next run |
-| `admin1_month.parquet` | about 1.16 million expected (2,550 admin-1 units × 456 months), from the first run after #725 is deployed | each extensive feature summed per GAUL admin-1 unit and month over the same cells as `country_month.csv`; Parquet (zstd), about 11 MB; keyed by `month_id`, `gaul1_code` and `gaul0_code`, and the build refuses to publish it unless it sums to `country_month.csv` |
+| `country_month.csv` | 92,112 on the 2026-12-01 store (202 countries × 456 months, over `land_gaul`) | each extensive feature per country and month. Population and built-up area are summed over the cells of the declared region, `gaul_coded` since #723 (ADR-057). The UCDP and ACLED columns count each event for its own country (ADR-058, `contract_version` 1.2.0), and a country with events and no cell has a row |
+| `admin1_month.parquet` | about 1.16 million expected (2,550 admin-1 units × 456 months), from the first run after #725 is deployed | each extensive feature per GAUL admin-1 unit and month, made as `country_month.csv` is (cell sums, and events counted for their own unit); Parquet (zstd), about 11 MB; keyed by `month_id`, `gaul1_code` and `gaul0_code`, and the build refuses to publish it unless it sums to `country_month.csv` |
 | `index.json` | — | names the others, so a consumer can discover them |
 
 `global` is **not** written: it is every cell, 1 to 259,200. Since #669 one

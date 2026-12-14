@@ -16,14 +16,19 @@ not to be efficient. The country-month table is about 7 MB. The exception is
 the admin-1-month table: as CSV it would be about 85 MB, so it is Parquet
 (zstd), about 11 MB, which pandas, R's arrow and DuckDB read directly (#725).
 
-It also writes those two unit tables: the store's extensive features summed
-per month and per country (#679) or per GAUL admin-1 unit (#725), over the
-cells of the region each table declares in ``region_definitions/regions.toml``
-— today ``gaul_coded``, every cell GAUL gives a country (ADR-057). Which cells
-each served region and table holds is read from that file, never written
-here. Both tables add up the same cells, and the admin-1 totals are checked to
-sum to the country totals before anything is published (ADR-040, Invariant
-2). The sums are the producer's own (``sum_by_unit``), not the installed
+It also writes those two unit tables: the store's extensive features per
+month and per country (#679) or per GAUL admin-1 unit (#725). Features of a
+cell source (population, built-up area) are summed over the cells of the
+region each table declares in ``region_definitions/regions.toml`` — today
+``gaul_coded``, every cell GAUL gives a country (ADR-057). Which cells each
+served region and table holds is read from that file, never written here.
+The UCDP and ACLED features are not summed over cells: they are taken from
+the compiler's unit tables (``--ucdp-units``, ``--acled-units``), where each
+event counts for the country and admin-1 unit its own coordinates lie in
+(ADR-058), and both tables are compared with the event files
+(``--ucdp-viewpoint``, ``--acled-viewpoint``) before anything is published.
+The admin-1 totals are checked to sum to the country totals (ADR-040,
+Invariant 2). The sums are the producer's own (``sum_by_unit``), not the installed
 reader's, which ADR-054 §5 deletes (#722).
 
 It reads the region definitions from ``region_definitions/``, not from the
@@ -100,6 +105,18 @@ ADMIN1_FEATURE = "gaul1_code"
 # differently: by about one float32 step, 1.1e-7 relative (measured on 200,000
 # random values, 2026-12-11). Any real discrepancy is far larger.
 NESTING_RTOL = 1e-6
+# The event tables (ADR-058 clause 4): the compiler's unit_month.parquet for
+# each event source, the same features summed by each event's own country and
+# admin-1 unit. The served tables take their event columns from these, not
+# from the label sums over cells. Their key columns, as the compiler writes
+# them, and the store's name for the ACLED feature list. UCDP is the store's
+# base source and has no such list.
+EVENT_TABLE_KEYS = ("unit_gaul0_code", "unit_gaul1_code", "month_id")
+ACLED_SOURCE = "acled_features"
+DEFAULT_UCDP_UNITS = Path("data/compiled/unit_month.parquet")
+DEFAULT_ACLED_UNITS = Path("data/compiled/acled/unit_month.parquet")
+# How many of the largest per-country changes the run log lists per feature.
+CHANGES_LISTED = 5
 # Country values that are not sums (#727). V-Dem is broadcast per country
 # on the grid (build_vdem_v1, matched through GAUL's ISO3), so a country's
 # cells share one value, which is taken and checked. SHDI is GDL's own
@@ -485,9 +502,12 @@ def write_macro_regions(
     """Write which countries belong to each macro-region.
 
     A row whose gaul0_code is empty is a country the macro-region claims and
-    the grid does not have — The Gambia in africa, Luxembourg in europe. Those
-    rows are written rather than dropped, because the reader package drops them
-    silently and that is the behaviour this file exists to expose (#659, #660).
+    ``countries`` does not name: one with no cell and no event, so no row in
+    the country table. Those rows are written rather than dropped, because
+    the reader package drops them silently and that is the behaviour this
+    file exists to expose (#659, #660). A country with events and no cell
+    (The Gambia in africa) is named and has its code: its rows belong in its
+    region's sum.
     The country lists are read from ``macro_regions.json``.
     """
     regions: dict[str, list[str]] = json.loads(
@@ -512,7 +532,7 @@ def write_macro_regions(
     absent = int((table["gaul0_code"] == "").sum())
     print(
         f"  {'macro_regions.csv':<24} {len(table):>6} rows  "
-        f"{path.stat().st_size:>8} bytes  ({absent} with no cells)",
+        f"{path.stat().st_size:>8} bytes  ({absent} with no code)",
     )
     return len(table)
 
@@ -665,7 +685,9 @@ def describe_country_values(
                     f"V-Dem country codes with a year from {first_year} on "
                     "that no served country carries as ISO3: no country row "
                     "holds them. Most are states that ceased to exist (DDR, "
-                    "YMD) or small states without cells (LUX, SGP, GMB)."
+                    "YMD) or small states with no cell and no event. A small "
+                    "state with events and no cell has a row and is listed "
+                    "under countries_without_values instead."
                 ),
             },
             # With no V-Dem month in the table, no country lacks a value it
@@ -756,6 +778,9 @@ class UnitTables(NamedTuple):
     #: V-Dem per (month_id, country_id): the one value the country's cells
     #: share. Keys only when the store declares no V-Dem.
     vdem: pd.DataFrame
+    #: Every extensive feature summed per month_id over the whole grid, the
+    #: cells outside ``cells`` included. What the event tables must add up to.
+    world: pd.DataFrame
 
 
 def sum_unit_tables(store: Path, cells: set[int]) -> UnitTables:
@@ -810,7 +835,7 @@ def sum_unit_tables(store: Path, cells: set[int]) -> UnitTables:
         vdem = list((ds.attrs.get("source_features") or {}).get(VDEM_SOURCE) or [])
         pgids = ds["pgid"].values
         in_cells = np.isin(pgids, np.fromiter(cells, dtype=np.int64))
-        country_parts, admin1_parts, vdem_parts = [], [], []
+        country_parts, admin1_parts, vdem_parts, world_parts = [], [], [], []
         parents = None
         for start in range(0, ds.sizes["time"], MONTHS_PER_READ):
             part = ds.isel(time=slice(start, start + MONTHS_PER_READ))
@@ -822,6 +847,10 @@ def sum_unit_tables(store: Path, cells: set[int]) -> UnitTables:
                 [part[f].values for f in features], axis=-1,
             ).astype(np.float32, copy=False)
             month_ids = part["month_id"].values
+            world_parts.append(pd.DataFrame(
+                np.nansum(values, axis=(1, 2), dtype=np.float64),
+                index=pd.Index(month_ids, name="month_id"), columns=features,
+            ))
             country = part[COUNTRY_FEATURE].values
             admin1 = part[ADMIN1_FEATURE].values
             for parts, codes, key, feature in (
@@ -855,7 +884,268 @@ def sum_unit_tables(store: Path, cells: set[int]) -> UnitTables:
     admin1_table = admin1_table[keys + features]
     return UnitTables(
         country_table, admin1_table, pd.concat(vdem_parts).reset_index(),
+        pd.concat(world_parts),
     )
+
+
+class EventTables(NamedTuple):
+    """The event sources' own sums, as the reference tables use them."""
+
+    #: One row per (month_id, gaul0_code, gaul1_code) with an event, and one
+    #: column per event feature of either source. Rows for no unit left out.
+    rows: pd.DataFrame
+    #: The event features, in the order given.
+    features: list[str]
+    #: Per month_id and feature, everything the tables hold, the rows for no
+    #: unit included: what must equal the store's own totals.
+    totals: pd.DataFrame
+    #: Per feature, the total in rows for no unit.
+    without_unit: dict[str, float]
+    #: Per source, the table's own stamps and digest, for the index.
+    made_from: dict[str, dict[str, str]]
+
+
+def event_features(attrs: dict) -> tuple[list[str], list[str]]:
+    """The store's extensive features that count events: UCDP's and ACLED's.
+
+    An extensive feature is either listed under a cell source in the store's
+    ``source_features`` (population, built-up area) or it counts events. The
+    ACLED ones are those the store lists as such; the rest are UCDP's, the
+    store's base source.
+    """
+    names = list(attrs.get("feature_order") or [])
+    types = dict(zip(names, attrs.get("feature_agg_types") or [], strict=False))
+    listed = attrs.get("source_features") or {}
+    of_cells = {f for k, v in listed.items() if k != ACLED_SOURCE for f in v}
+    acled = set(listed.get(ACLED_SOURCE) or [])
+    events = [f for f in names if types.get(f) == "extensive" and f not in of_cells]
+    return (
+        [f for f in events if f not in acled], [f for f in events if f in acled],
+    )
+
+
+def read_event_table(
+    path: Path, source: str, features: list[str], months: set[int],
+    last_month: int | None,
+) -> tuple[pd.DataFrame, dict[str, str]]:
+    """One source's unit table, on the store's months and under its bound.
+
+    ``last_month`` is the source's last complete month as the store publishes
+    it: the grid holds zeros after it, so the table's later values are set
+    to zero too.
+
+    Raises:
+        ValueError: The file is missing or not a unit table of the compiler;
+            it does not hold exactly ``features``; it repeats a key; or it
+            has a month the store's time axis does not.
+    """
+    import pyarrow.parquet as pq
+
+    from datafactory_provenance import compute_file_digest
+
+    if not path.is_file():
+        raise ValueError(
+            f"the {source} event table {path} is missing. The country and "
+            "admin-1 tables count events from it (ADR-058); compile "
+            f"{source} with its unit table (compile_grid.py --unit-table, "
+            "run_acled_pipeline.py). A compile without it removes the file."
+        )
+    table = pq.read_table(path)
+    stamps = {
+        k.decode(): v.decode() for k, v in (table.schema.metadata or {}).items()
+        if k in (b"grid_digest", b"source_digest")
+    }
+    if tuple(table.column_names[:3]) != EVENT_TABLE_KEYS or "grid_digest" not in stamps:
+        raise ValueError(
+            f"{path} is not a unit table of the compiler: its first columns "
+            f"are {table.column_names[:3]}, not {list(EVENT_TABLE_KEYS)}, or "
+            "it carries no grid_digest"
+        )
+    found = table.column_names[3:]
+    if sorted(found) != sorted(features):
+        raise ValueError(
+            f"the {source} event table {path} holds {sorted(found)} where the "
+            f"store's {source} event features are {sorted(features)}; the "
+            "table and the store come from different compiles"
+        )
+    frame = table.to_pandas().rename(columns={
+        EVENT_TABLE_KEYS[0]: COUNTRY_FEATURE, EVENT_TABLE_KEYS[1]: ADMIN1_FEATURE,
+    })
+    keys = ["month_id", COUNTRY_FEATURE, ADMIN1_FEATURE]
+    if frame.duplicated(keys).any():
+        raise ValueError(f"{path} repeats a (month, country, admin-1) row")
+    off_axis = sorted(set(frame["month_id"].tolist()) - months)
+    if off_axis:
+        raise ValueError(
+            f"the {source} event table {path} has {len(off_axis)} month(s) "
+            f"the store's time axis lacks (first: {off_axis[:3]}); the table "
+            "and the store come from different compiles"
+        )
+    if last_month is not None:
+        frame.loc[frame["month_id"] > last_month, features] = 0.0
+    stamps["unit_table_digest"] = compute_file_digest(path)
+    return frame[keys + features], stamps
+
+
+def read_event_tables(
+    attrs: dict, months: list[int], ucdp: Path, acled: Path,
+) -> EventTables:
+    """Both sources' unit tables as one frame, with what they add up to.
+
+    Raises:
+        ValueError: Every refusal of ``read_event_table``.
+    """
+    ucdp_features, acled_features = event_features(attrs)
+    keys = ["month_id", COUNTRY_FEATURE, ADMIN1_FEATURE]
+    frames, made_from = [], {}
+    for source, path, features, last_month in (
+        ("ucdp", ucdp, ucdp_features, attrs.get("last_valid_month_id")),
+        ("acled", acled, acled_features, None),
+    ):
+        if not features:
+            continue
+        frame, made_from[source] = read_event_table(
+            path, source, features, set(months), last_month,
+        )
+        frames.append(frame.set_index(keys))
+    features = ucdp_features + acled_features
+    if not frames:
+        empty = pd.DataFrame(columns=keys).astype(int)
+        return EventTables(
+            empty, [], pd.DataFrame(index=pd.Index(months, name="month_id")),
+            {}, {},
+        )
+    both = pd.concat(frames, axis=1).fillna(0.0).reset_index()[keys + features]
+    # A row of zeros says nothing: a unit and month whose rows failed every
+    # feature's filter, or whose values lie after the source's bound. Kept,
+    # it would give a unit with no counted event a row and a name.
+    both = both[(both[features] != 0).any(axis=1)].reset_index(drop=True)
+    totals = both.groupby("month_id")[features].sum().reindex(
+        pd.Index(months, name="month_id"), fill_value=0.0,
+    )
+    no_unit = both[COUNTRY_FEATURE] == NO_UNIT_CODE
+    return EventTables(
+        both[~no_unit].reset_index(drop=True), features, totals,
+        {f: float(both.loc[no_unit, f].sum()) for f in features}, made_from,
+    )
+
+
+def check_event_totals(events: EventTables, world: pd.DataFrame) -> None:
+    """Refuse event tables that do not add up to the store.
+
+    For every month and event feature, everything the tables hold, the rows
+    for no unit included, must equal the store's own total over the whole
+    grid. A table from another compile, a month shifted, or a bound applied
+    to one and not the other does not.
+
+    Raises:
+        ValueError: Any month and feature differs beyond float32 rounding.
+    """
+    import numpy as np
+
+    if not events.features:
+        return
+    got = events.totals[events.features].to_numpy(np.float64)
+    want = world.loc[events.totals.index, events.features].to_numpy(np.float64)
+    off = ~np.isclose(got, want, rtol=NESTING_RTOL, atol=1e-9)
+    if off.any():
+        row, col = np.argwhere(off)[0]
+        raise ValueError(
+            f"{int(off.sum())} monthly total(s) of the event tables differ "
+            f"from the store's (first: month {events.totals.index[row]}, "
+            f"{events.features[col]}: tables {got[row, col]}, store "
+            f"{want[row, col]}); the tables and the store come from "
+            "different compiles, or a source's bound was applied to one only"
+        )
+
+
+def with_event_columns(
+    country: pd.DataFrame, admin1: pd.DataFrame, events: EventTables,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The two tables with their event columns counted from events.
+
+    The label sums of the event features are replaced by the event tables'
+    values: each event counts for the country and admin-1 unit its own
+    coordinates lie in (ADR-058). A country or unit with events and no cell
+    gets a row for every month; its other columns are empty, because nothing
+    was summed for it. A unit with cells and no event has zeros.
+
+    Raises:
+        ValueError: An admin-1 unit lies in one country by its cells and in
+            another by its events.
+    """
+    if not events.features:
+        return country, admin1
+    months = sorted(country["month_id"].unique().tolist())
+    rows = events.rows
+    parents = pd.concat([
+        admin1[[ADMIN1_FEATURE, COUNTRY_FEATURE]],
+        rows[[ADMIN1_FEATURE, COUNTRY_FEATURE]],
+    ]).drop_duplicates()
+    split = sorted(
+        parents.loc[parents[ADMIN1_FEATURE].duplicated(keep=False), ADMIN1_FEATURE]
+        .unique().tolist(),
+    )
+    if split:
+        raise ValueError(
+            f"{len(split)} admin-1 unit(s) lie in one country by their cells "
+            f"or one source's events and in another by another's (first: "
+            f"{split[:5]}); their rows would belong to no single country"
+        )
+    out = []
+    for table, key, code in (
+        (country, COUNTRY_KEY, COUNTRY_FEATURE),
+        (admin1, ADMIN1_FEATURE, ADMIN1_FEATURE),
+    ):
+        counted = rows.groupby(["month_id", code])[events.features].sum()
+        counted.index.names = ["month_id", key]
+        units = sorted(set(table[key].tolist()) | set(rows[code].tolist()))
+        index = pd.MultiIndex.from_product([months, units], names=["month_id", key])
+        new = table.set_index(["month_id", key]).reindex(index)
+        # In the type the columns had as sums over cells (the store's
+        # float32), so the served files keep their schema. Counts and deaths
+        # per unit and month are whole numbers far below 2**24.
+        new[events.features] = counted.reindex(index, fill_value=0.0).astype(
+            table[events.features].dtypes.to_dict(),
+        )
+        new = new.reset_index()
+        if key == ADMIN1_FEATURE:
+            new = new.drop(columns=[COUNTRY_FEATURE]).merge(
+                parents, on=ADMIN1_FEATURE, how="left", validate="many_to_one",
+            )
+        out.append(new[list(table.columns)])
+    return out[0], out[1]
+
+
+def describe_changes(
+    label: pd.DataFrame, counted: pd.DataFrame, events: EventTables,
+    name_of: dict[int, str],
+) -> list[str]:
+    """Label sums against event counts per country, for the run log.
+
+    For each event feature over all months: the two world totals, what the
+    tables hold for no unit, and the countries that change most.
+    """
+    if not events.features:
+        return []
+    old = label.groupby(COUNTRY_KEY)[events.features].sum()
+    new = counted.groupby(COUNTRY_KEY)[events.features].sum()
+    old = old.reindex(new.index, fill_value=0.0)
+    lines = ["  Event columns: label sums over cells -> the events' own units"]
+    for feature in events.features:
+        change = (new[feature] - old[feature])
+        lines.append(
+            f"    {feature}: {old[feature].sum():,.0f} -> {new[feature].sum():,.0f}"
+            f" (for no unit: {events.without_unit[feature]:,.0f}); "
+            f"{int((change != 0).sum())} of {len(change)} countries change"
+        )
+        largest = change.abs().sort_values(ascending=False).head(CHANGES_LISTED)
+        for code in largest[largest > 0].index:
+            lines.append(
+                f"      {name_of.get(int(code), str(code))}: "
+                f"{old.loc[code, feature]:,.0f} -> {new.loc[code, feature]:,.0f}"
+            )
+    return lines
 
 
 def country_constant_values(
@@ -1034,7 +1324,12 @@ def check_admin1_nests(
             f"missing or unexpected: {list(differ[:3])}); a dropped unit would "
             "be lost from its country's breakdown"
         )
-    summed = admin1.groupby(["month_id", COUNTRY_FEATURE], sort=True)[features].sum()
+    # A unit with events and no cell has empty cell-derived columns. It adds
+    # nothing to its country's sum; a country whose units are all empty is
+    # empty itself.
+    summed = admin1.groupby(["month_id", COUNTRY_FEATURE], sort=True)[features].sum(
+        min_count=1,
+    )
     summed.index.names = keys
     expected = country.set_index(keys).sort_index()[features]
     if not summed.index.equals(expected.index):
@@ -1046,7 +1341,7 @@ def check_admin1_nests(
         )
     got = summed.to_numpy(np.float64)
     want = expected.to_numpy(np.float64)
-    off = ~np.isclose(got, want, rtol=NESTING_RTOL, atol=0.0)
+    off = ~np.isclose(got, want, rtol=NESTING_RTOL, atol=0.0, equal_nan=True)
     if off.any():
         row, col = np.argwhere(off)[0]
         month, code = expected.index[row]
@@ -1096,20 +1391,20 @@ def write_parquet(table: pd.DataFrame, path: Path, from_store: dict) -> None:
     pq.write_table(arrow, path, compression="zstd")
 
 
-def count_admin1_units_without_cells(gaul_dir: Path, with_cells: set[int]) -> int:
-    """How many of GAUL's admin-1 units win no cell anywhere in the grid.
+GAUL_UNIT_FIELDS = ("gaul1_code", "gaul1_name", "gaul0_code", "gaul0_name", "iso3_code")
 
-    Each cell goes to the single admin-2 polygon with the largest share of
-    it (ADR-039). A unit whose districts hold the largest share of no cell
-    wins none, even one that covers most of a cell split over several of its
-    districts; its events are in a neighbouring unit's rows. ``with_cells``
-    are the units that win a cell, those ``gaul1_admin1.csv`` names. Counted against
-    GAUL's own list of units, the L1 attribute table, because the per-cell
-    tables name only the units that win a cell.
+
+def read_gaul_admin1_units(gaul_dir: Path) -> pd.DataFrame:
+    """GAUL's own list of admin-1 units: code, name, country and its ISO3.
+
+    The L1 attribute table. The per-cell tables name only the units that win
+    a cell; this one names every unit, so it says which win none, and it
+    names a unit that has events and no cell.
 
     Raises:
         ValueError: The attribute table is missing, found more than once,
-            unreadable, or has no ``gaul1_code`` field.
+            unreadable, lacks one of ``GAUL_UNIT_FIELDS``, or lists a unit
+            twice.
     """
     import struct
 
@@ -1126,7 +1421,16 @@ def count_admin1_units_without_cells(gaul_dir: Path, with_cells: set[int]) -> in
     path = found[0]
     try:
         with path.open("rb") as dbf, shapefile.Reader(dbf=dbf) as reader:
-            units = {int(r[0]) for r in reader.records(fields=[ADMIN1_FEATURE])}
+            units = pd.DataFrame(
+                [
+                    # By name: the records keep the file's field order.
+                    (int(r["gaul1_code"]), str(r["gaul1_name"]),
+                     int(r["gaul0_code"]), str(r["gaul0_name"]),
+                     str(r["iso3_code"]))
+                    for r in reader.records(fields=list(GAUL_UNIT_FIELDS))
+                ],
+                columns=[*GAUL_UNIT_FIELDS[:4], "iso3"],
+            )
     # A truncated or damaged table raises struct.error from pyshp's header
     # parsing, not a ShapefileException; an empty or non-numeric code gives
     # None (TypeError) and "inf" an OverflowError.
@@ -1139,9 +1443,97 @@ def count_admin1_units_without_cells(gaul_dir: Path, with_cells: set[int]) -> in
             "scripts/harvest_gaul.py --force"
         )
         raise ValueError(msg) from exc
-    if not units:
+    if units.empty:
         raise ValueError(f"{path} lists no admin-1 unit")
-    return len(units - with_cells)
+    if units[ADMIN1_FEATURE].duplicated().any():
+        raise ValueError(f"{path} lists an admin-1 unit twice")
+    return units
+
+
+def name_event_units(
+    countries: pd.DataFrame, admin1_units: pd.DataFrame, events: EventTables,
+    gaul_units: pd.DataFrame, with_cells: set[int],
+) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    """The two name tables with the units that have events and no cell.
+
+    Such a unit has rows in the served tables, so a consumer must find its
+    code. Its names come from GAUL's own unit list. Also checks every event
+    unit against that list: the unit must lie in the country the events say.
+    ``with_cells`` are the admin-1 units of the tables' cells; naming those
+    is the per-cell tables' job (``check_admin1_codes_are_named``).
+
+    Returns:
+        The country table, the admin-1 table, and what was added, for the
+        index.
+
+    Raises:
+        ValueError: An event's admin-1 unit lies in another country in
+            GAUL's list, or is in neither GAUL's list nor the name table.
+    """
+    pairs = events.rows[[ADMIN1_FEATURE, COUNTRY_FEATURE]].drop_duplicates()
+    listed = gaul_units.set_index(ADMIN1_FEATURE)
+    known = pairs.merge(
+        gaul_units[[ADMIN1_FEATURE, COUNTRY_FEATURE]], on=ADMIN1_FEATURE,
+        how="left", suffixes=("", "_gaul"),
+    )
+    wrong = known[
+        known[f"{COUNTRY_FEATURE}_gaul"].notna()
+        & (known[f"{COUNTRY_FEATURE}_gaul"] != known[COUNTRY_FEATURE])
+    ]
+    if not wrong.empty:
+        first = wrong.iloc[0]
+        raise ValueError(
+            f"{len(wrong)} admin-1 unit(s) with events lie in another country "
+            f"than GAUL's own list says (first: unit {int(first[ADMIN1_FEATURE])} "
+            f"under {int(first[COUNTRY_FEATURE])}, GAUL has "
+            f"{int(first[f'{COUNTRY_FEATURE}_gaul'])}); the event units and "
+            "the GAUL tables come from different GAUL data"
+        )
+    named = set(admin1_units[ADMIN1_FEATURE].astype(int))
+    new_units = sorted(set(pairs[ADMIN1_FEATURE].tolist()) - named - with_cells)
+    unnamed = [u for u in new_units if u not in listed.index]
+    if unnamed:
+        raise ValueError(
+            f"{len(unnamed)} admin-1 unit(s) with events are named neither "
+            f"by a cell nor in GAUL's own list (first: {unnamed[:5]})"
+        )
+    have = set(countries[COUNTRY_FEATURE].astype(int))
+    new_countries = sorted(set(pairs[COUNTRY_FEATURE].tolist()) - have)
+    of_country = listed.drop_duplicates(COUNTRY_FEATURE).set_index(COUNTRY_FEATURE)
+    unnamed = [c for c in new_countries if c not in of_country.index]
+    if unnamed:
+        raise ValueError(
+            f"{len(unnamed)} countr(ies) with events are named neither by a "
+            f"cell nor in GAUL's own list (first: {unnamed[:5]})"
+        )
+    more_units = pd.DataFrame({
+        ADMIN1_FEATURE: new_units,
+        "gaul1_name": [listed.loc[u, "gaul1_name"] for u in new_units],
+    })
+    more_countries = pd.DataFrame({
+        COUNTRY_FEATURE: new_countries,
+        "gaul0_name": [of_country.loc[c, "gaul0_name"] for c in new_countries],
+        "iso3": [of_country.loc[c, "iso3"] for c in new_countries],
+    })
+    added = {
+        "countries": {
+            int(c): str(of_country.loc[c, "gaul0_name"]) for c in new_countries
+        },
+        "admin1_units": len(new_units),
+    }
+    def with_rows(table: pd.DataFrame, more: pd.DataFrame, code: str) -> pd.DataFrame:
+        # An empty frame has no types: joining it on would turn the whole
+        # numbers of the code column into decimals in the served file.
+        if more.empty:
+            return table
+        out = pd.concat([table, more]).sort_values(code).reset_index(drop=True)
+        return out.astype({code: table[code].dtype})
+
+    return (
+        with_rows(countries, more_countries, COUNTRY_FEATURE),
+        with_rows(admin1_units, more_units, ADMIN1_FEATURE),
+        added,
+    )
 
 
 def cells_per_country(code_of: dict[int, int], cells: set[int]) -> dict[int, int]:
@@ -1230,6 +1622,7 @@ def build_index(
     admin1_without_cells: int,
     country_values: dict,
     agg_types: dict[str, str],
+    events: dict,
 ) -> dict:
     """Describe what was published, so a consumer can discover it.
 
@@ -1272,7 +1665,9 @@ def build_index(
             "rule": (
                 "Each region is a base set; base sets joined by one "
                 "operator, 'and' or 'or', never both; or a tracked cell list. "
-                "Each table names the region whose cells it adds up. Declared "
+                "Each table names the region whose cells its cell columns add "
+                "up (its event columns do not add up cells; see "
+                "event_columns). Declared "
                 "in region_definitions/regions.toml of the views-datafactory "
                 "repository (ADR-057)."
             ),
@@ -1298,8 +1693,10 @@ def build_index(
                 f"strict subset of land: the same cells minus those {no_country}."
             ),
             "which_to_use": (
-                f"region_{table_region}.csv if your totals must match "
-                "country_month.csv, which adds up its cells. land_gaul if "
+                f"region_{table_region}.csv if your totals must match the "
+                "cell columns of country_month.csv (population, built-up "
+                "area), which add up its cells. No set of cells gives the "
+                "table's event columns (see event_columns). land_gaul if "
                 "every cell must carry a country and only PRIO-GRID land "
                 "should count. land if you want all PRIO-GRID land and can "
                 f"tolerate {no_country} cells with no country."
@@ -1307,7 +1704,8 @@ def build_index(
             "one_country": (
                 f"the cells of one country: filter region_{table_region}.csv "
                 "on gaul0_code, with the code from gaul0_countries.csv; "
-                "these are the cells its country-month rows add up. Filter "
+                "these are the cells the cell columns of its country-month "
+                "rows add up. Filter "
                 "region_land_gaul.csv instead for its PRIO-GRID land cells "
                 "only. The code in either file is the grid's own gaul0_code "
                 "for the cell."
@@ -1317,8 +1715,10 @@ def build_index(
                 "macro_regions.csv lists for that region; its total is then "
                 "the sum of those countries' country_month.csv rows, in the "
                 "columns agg_types marks extensive. V-Dem and SHDI are not "
-                "sums and cannot be added up. A "
-                "country it lists with an empty code has no cells."
+                "sums and cannot be added up. A country it lists with a code "
+                "and no cell in the region file has events and no cell: its "
+                "rows count. A country it lists with an empty code has no "
+                "cells and no events, and no rows."
             ),
             "gaul_coded": (
                 f"the {written['region_gaul_coded.csv']:,} cells GAUL gives "
@@ -1347,14 +1747,16 @@ def build_index(
             "small_states_absent": {
                 "meaning": (
                     "A country too small to hold the largest share of any "
-                    "0.5-degree cell gets no cells, and no code. Filtering "
-                    "for it returns nothing, with no error. Its events are "
-                    "published under a neighbour."
+                    "0.5-degree cell gets no cells, and no code on the grid. "
+                    "Filtering the grid for it returns nothing, with no "
+                    "error, and on the grid its events lie in cells labelled "
+                    f"with a neighbour. In {COUNTRY_MONTH_FILE} its events "
+                    "are in its own row (see event_columns)."
                 ),
                 "known_cases": [
-                    "The Gambia (published as Senegal)",
-                    "Luxembourg (published as Germany)",
-                    "Singapore (published as Malaysia)",
+                    "The Gambia",
+                    "Luxembourg",
+                    "Singapore",
                     "Andorra, Liechtenstein, Monaco, San Marino, Holy See",
                     "Macao SAR (Hong Kong SAR does have cells)",
                 ],
@@ -1396,16 +1798,66 @@ def build_index(
         },
         # What the country table's V-Dem and SHDI columns cannot hold (#727).
         "country_values": country_values,
+        # How the two tables' event columns are made (ADR-058).
+        "event_columns": {
+            "columns": events["features"],
+            "meaning": (
+                f"In {COUNTRY_MONTH_FILE} and {ADMIN1_MONTH_FILE} these "
+                "columns are not sums over cells. Each event counts for the "
+                "GAUL 2024 country and admin-1 unit its own coordinates lie "
+                "in, whatever the label of its grid cell: a cell on a border "
+                "lies in two countries and carries one label. Adding up the "
+                "grid's cells by gaul0_code therefore gives other numbers "
+                "than these columns, and these are the ones to use for a "
+                "country or an admin-1 unit. An event that UCDP locates only "
+                "to a province or a country is spread over cells; each share "
+                "counts for the event's own country. A _count column is not "
+                "a count of distinct events: as on the grid, an event counts "
+                "once for each cell and month it reaches, so a spread event "
+                "counts many times in its country."
+            ),
+            "units_without_cells": {
+                **events["units_without_cells"],
+                "meaning": (
+                    "countries (code and name) and the number of admin-1 "
+                    "units that have events and win no cell. They have a row "
+                    "for every month in the tables and an entry in the name "
+                    "tables. Their columns summed over cells are empty, and "
+                    "so is V-Dem, which is read from a country's cells; SHDI "
+                    "is GDL's national value and is filled where GDL has one."
+                ),
+            },
+            "events_without_unit": {
+                "totals": events["without_unit"],
+                "meaning": (
+                    "per column, what lies in no GAUL unit within 0.25 "
+                    "degrees (at sea, or on land GAUL does not cover). It is "
+                    "on the grid and in no row of the two tables."
+                ),
+            },
+            "made_from": events["made_from"],
+            "checked_against_event_files": events["checked_against_event_files"],
+            "checks": (
+                "Before publishing, the export requires that for every month "
+                "and column the two tables' source totals equal the grid's, "
+                "and, for the sources named in checked_against_event_files, "
+                "that every value of both tables equals a plain sum over the "
+                "event file by the country, or the admin-1 unit, each row "
+                "carries."
+            ),
+        },
         "files": {
             "gaul0_countries.csv": {
                 "columns": ["gaul0_code", "gaul0_name", "iso3"],
                 "rows": written["gaul0_countries.csv"],
                 "describes": (
-                    "the gaul0_code feature in the grid. Of its "
-                    f"{n_units} units, {n_units_served} have cells in "
-                    f"region_{table_region}.csv and so rows in the "
-                    "country-month table; filtering that region for any of "
-                    "the others returns nothing, with no error."
+                    "the gaul0_code feature in the grid, and country_id in "
+                    f"{COUNTRY_MONTH_FILE}. Of its {n_units} units, "
+                    f"{n_units_served} have cells in "
+                    f"region_{table_region}.csv; filtering that region for "
+                    "any of the others returns nothing, with no error. A "
+                    "unit with events and no cell is listed too (see "
+                    "event_columns)."
                 ),
             },
             "gaul1_admin1.csv": {
@@ -1413,7 +1865,8 @@ def build_index(
                 "rows": written["gaul1_admin1.csv"],
                 "describes": (
                     f"the gaul1_code feature in the grid and in "
-                    f"{ADMIN1_MONTH_FILE}"
+                    f"{ADMIN1_MONTH_FILE}, units with events and no cell "
+                    "included"
                 ),
             },
             "gaul2_admin2.csv": {
@@ -1427,7 +1880,8 @@ def build_index(
                 "describes": (
                     "which countries belong to each macro-region. An empty "
                     "gaul0_code means the macro-region claims that country "
-                    "and the grid has no cells for it."
+                    "and it has no cells and no events, so no row in "
+                    f"{COUNTRY_MONTH_FILE}."
                 ),
             },
             COUNTRY_MONTH_FILE: {
@@ -1436,14 +1890,17 @@ def build_index(
                 "rows": written[COUNTRY_MONTH_FILE],
                 "region": table_region,
                 "describes": (
-                    "each extensive feature summed per country and month over "
+                    "each extensive feature per country and month. The event "
+                    "columns are counted from the events (see event_columns). "
+                    "The others are summed over "
                     f"the {table_cells:,} cells of region_{table_region}.csv "
                     f"({describe_region(definitions, table_region)}; ADR-057), "
-                    "and beside the sums each country's V-Dem and SHDI values, "
+                    "and are empty for a country with events and no cell. "
+                    "Beside them are each country's V-Dem and SHDI values, "
                     "which are not sums (see country_values). agg_types gives "
                     "each column's declared aggregation type. month_id is on "
-                    "the grid's month_id scale; country_id is the grid's "
-                    "gaul0_code. "
+                    "the grid's month_id scale; country_id is GAUL's country "
+                    "code, the grid's gaul0_code where the country has cells. "
                     + "Other intensive features cannot be summed and static "
                     "ones do not vary by month, so neither is in this table; "
                     "read them from the grid. Counts of events and "
@@ -1467,8 +1924,9 @@ def build_index(
                 ),
                 "region": admin1_region,
                 "describes": (
-                    "each extensive feature summed per GAUL admin-1 unit and "
-                    f"month over the same cells as {COUNTRY_MONTH_FILE}. "
+                    "each extensive feature per GAUL admin-1 unit and month, "
+                    f"made as in {COUNTRY_MONTH_FILE}: the event columns "
+                    "from the events, the others summed over the same cells. "
                     "gaul1_code is the grid's gaul1_code, named in "
                     "gaul1_admin1.csv; gaul0_code is the unit's country. "
                     "Adding up the rows of one month_id and gaul0_code gives "
@@ -1493,10 +1951,10 @@ def build_index(
                         "district of these units has the largest share of "
                         "any cell: most are small, and some cover most of a "
                         "cell but split it over several districts, each "
-                        "smaller than a neighbour's. They have no rows here "
-                        "and no entry in gaul1_admin1.csv; their events are "
-                        "in the rows of a neighbouring unit, possibly in "
-                        "another country."
+                        "smaller than a neighbour's. Those with events have "
+                        "rows here with only the event columns filled, and "
+                        "an entry in gaul1_admin1.csv (see event_columns); "
+                        "the others have neither."
                     ),
                 },
             },
@@ -1520,6 +1978,76 @@ def build_index(
             },
         },
     }
+
+
+def store_month_ids(store: Path) -> list[int]:
+    """The store's time axis as VIEWS month ids.
+
+    Raises:
+        ValueError: The store has no ``month_id`` coordinate.
+    """
+    import xarray as xr
+
+    with xr.open_zarr(str(store), consolidated=True) as ds:
+        if "month_id" not in ds.variables:
+            raise ValueError(f"the store at {store} has no month_id coordinate")
+        return [int(m) for m in ds["month_id"].values]
+
+
+def check_against_event_files(
+    served: Path, admin1: Path, ucdp_viewpoint: Path | None,
+    acled_viewpoint: Path | None, ucdp_last_month: int | None,
+    made_from: dict, columns: list[str],
+) -> list[str]:
+    """Compare both tables with the event files, before publishing.
+
+    The check is ``verify_country_table.py``, which adds up the event rows
+    by the country and by the admin-1 unit each carries and uses none of
+    the compile or this export (ADR-058 clause 7). ``made_from`` names the
+    sources the tables hold: an event file given for a source the store
+    does not have is not read.
+
+    Returns:
+        The sources compared. Empty when no event file was given.
+
+    Raises:
+        ValueError: Any served value differs from the events' own sum.
+    """
+    if "ucdp" not in made_from:
+        ucdp_viewpoint = None
+    if "acled" not in made_from:
+        acled_viewpoint = None
+    given = [
+        name for name, path in (("ucdp", ucdp_viewpoint), ("acled", acled_viewpoint))
+        if path is not None
+    ]
+    if not given:
+        print("  The tables were not compared with the event files: none was "
+              "given for a source they hold (--ucdp-viewpoint, "
+              "--acled-viewpoint)")
+        return []
+    # Loaded by its own path, beside this script: the export is also run
+    # with another working directory and through runpy.
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "verify_country_table",
+        Path(__file__).resolve().parent / "verify_country_table.py",
+    )
+    verify_country_table = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(verify_country_table)  # type: ignore[union-attr]
+
+    problems = verify_country_table.check(
+        served, ucdp_viewpoint, acled_viewpoint, ucdp_last_month, columns,
+        admin1_path=admin1,
+    )
+    if problems:
+        raise ValueError(
+            "the tables differ from the event files' own sums: "
+            + "; ".join(problems)
+        )
+    print(f"  Both tables equal the event files' own sums ({', '.join(given)})")
+    return given
 
 
 def main() -> int:
@@ -1563,6 +2091,25 @@ def main() -> int:
         help="the V-Dem harvest, for the units with no cells (default: the "
              "harvester's output path)",
     )
+    parser.add_argument(
+        "--ucdp-units", type=Path, default=DEFAULT_UCDP_UNITS,
+        help="UCDP's compiled unit table; the UCDP columns of the country and "
+             f"admin-1 tables are counted from it (default: {DEFAULT_UCDP_UNITS})",
+    )
+    parser.add_argument(
+        "--acled-units", type=Path, default=DEFAULT_ACLED_UNITS,
+        help="ACLED's compiled unit table, read when the store declares "
+             f"ACLED (default: {DEFAULT_ACLED_UNITS})",
+    )
+    parser.add_argument(
+        "--ucdp-viewpoint", type=Path, default=None,
+        help="the UCDP event file the store was compiled from; given, the "
+             "country table is compared with it before anything is published",
+    )
+    parser.add_argument(
+        "--acled-viewpoint", type=Path, default=None,
+        help="the same for ACLED",
+    )
     args = parser.parse_args()
 
     if not args.gaul_dir.is_dir():
@@ -1602,17 +2149,25 @@ def main() -> int:
             "gaul2_admin2.csv": build_admin_table(args.gaul_dir, 2),
         }
         check_disputed_units(tables["gaul0_countries.csv"])
+        # The units with a cell, as the per-cell tables name them. The
+        # count of units without cells is about these; the two served name
+        # tables then also get the units that have events and no cell.
+        admin1_with_cells = set(
+            tables["gaul1_admin1.csv"][ADMIN1_FEATURE].astype(int))
+        # Read before the unit sums, which take minutes on the full store,
+        # so a missing unit list or event table fails at once.
+        gaul_units = read_gaul_admin1_units(args.gaul_dir)
+        admin1_without_cells = len(
+            set(gaul_units[ADMIN1_FEATURE].tolist()) - admin1_with_cells)
+        attrs = store_attrs(args.store)
 
         written: dict[str, int] = {}
-        for filename, table in tables.items():
-            path = staging / filename
-            table.to_csv(path, index=False)
-            written[filename] = len(table)
-            print(f"  {filename:<24} {len(table):>6} rows  "
-                  f"{path.stat().st_size:>8} bytes")
 
         definitions = read_definitions(args.definitions_dir)
         code_of = codes_from_store(args.store)
+        events = read_event_tables(
+            attrs, store_month_ids(args.store), args.ucdp_units, args.acled_units,
+        )
         cells_of_region = resolve_regions(
             definitions, args.definitions_dir, {"gaul0_code": code_of},
         )
@@ -1636,9 +2191,6 @@ def main() -> int:
                 f"country in this store (first: {differ[:5]}); regenerate it "
                 "with scripts/generate_africa_me_gaul_region.py"
             )
-        written["macro_regions.csv"] = write_macro_regions(
-            staging, tables["gaul0_countries.csv"], args.definitions_dir,
-        )
 
         countries = tables["gaul0_countries.csv"]
         table_region = definitions.tables["country_month"]
@@ -1653,22 +2205,52 @@ def main() -> int:
             if carries_country(definitions, r)
         ))
         check_codes_are_named(cells_per_country(code_of, served_with_codes), countries)
-        # Units in the country table, not counting the -1 "no unit" row.
-        n_units = int((countries["gaul0_code"] != NO_UNIT_CODE).sum())
         # ADR-057: each table adds up the cells of its declared region, the
         # same region for both (read_definitions refuses otherwise).
-        # Read before the unit sums, which take minutes on the full store,
-        # so a missing GAUL unit list fails at once.
-        admin1_without_cells = count_admin1_units_without_cells(
-            args.gaul_dir,
-            set(tables["gaul1_admin1.csv"][ADMIN1_FEATURE].astype(int)),
-        )
         unit_of = codes_from_store(args.store, ADMIN1_FEATURE)
         admin1_units = {unit_of[g] for g in table_cells} - {NO_UNIT_CODE}
         unit_tables = sum_unit_tables(args.store, table_cells)
-        country_table, admin1_table = unit_tables.country, unit_tables.admin1
-        check_admin1_nests(admin1_table, country_table, admin1_units)
-        attrs = store_attrs(args.store)
+        check_admin1_nests(unit_tables.admin1, unit_tables.country, admin1_units)
+        # The cells' codes are checked. Now the units with events and no
+        # cell get their entries, and the three name tables are written.
+        (
+            tables["gaul0_countries.csv"], tables["gaul1_admin1.csv"],
+            units_without_cells,
+        ) = name_event_units(
+            countries, tables["gaul1_admin1.csv"], events, gaul_units,
+            admin1_units,
+        )
+        countries = tables["gaul0_countries.csv"]
+        for filename, table in tables.items():
+            path = staging / filename
+            table.to_csv(path, index=False)
+            written[filename] = len(table)
+            print(f"  {filename:<24} {len(table):>6} rows  "
+                  f"{path.stat().st_size:>8} bytes")
+        # After the naming: a country with events and no cell has rows in
+        # the country table, so a macro-region that claims it must give its
+        # code, or the region's sum of country rows would leave it out.
+        written["macro_regions.csv"] = write_macro_regions(
+            staging, countries, args.definitions_dir,
+        )
+        # Units in the country table, not counting the -1 "no unit" row.
+        n_units = int((countries["gaul0_code"] != NO_UNIT_CODE).sum())
+        # ADR-058: the event columns are counted from the events, not from
+        # the cells. The label sums stay in hand for the run log.
+        check_event_totals(events, unit_tables.world)
+        country_table, admin1_table = with_event_columns(
+            unit_tables.country, unit_tables.admin1, events,
+        )
+        check_admin1_nests(
+            admin1_table, country_table,
+            admin1_units | set(events.rows[ADMIN1_FEATURE].tolist()),
+        )
+        for line in describe_changes(
+            unit_tables.country, country_table, events,
+            dict(zip(countries[COUNTRY_FEATURE].astype(int),
+                     countries["gaul0_name"], strict=True)),
+        ):
+            print(line)
         country_table, vdem_features, shdi_features = add_country_values(
             country_table, unit_tables.vdem, attrs, countries, args.shdi_source,
         )
@@ -1682,6 +2264,11 @@ def main() -> int:
         check_admin1_codes_are_named(admin1_table, tables["gaul1_admin1.csv"])
         country_table.to_csv(staging / COUNTRY_MONTH_FILE, index=False)
         write_parquet(admin1_table, staging / ADMIN1_MONTH_FILE, from_store)
+        checked_against = check_against_event_files(
+            staging / COUNTRY_MONTH_FILE, staging / ADMIN1_MONTH_FILE,
+            args.ucdp_viewpoint, args.acled_viewpoint,
+            attrs.get("last_valid_month_id"), events.made_from, events.features,
+        )
         for filename, table in ((COUNTRY_MONTH_FILE, country_table),
                                 (ADMIN1_MONTH_FILE, admin1_table)):
             written[filename] = len(table)
@@ -1699,6 +2286,13 @@ def main() -> int:
             country_values=country_values,
             agg_types={c: declared_types[c] for c in country_table.columns
                        if c in declared_types},
+            events={
+                "features": events.features,
+                "made_from": events.made_from,
+                "without_unit": events.without_unit,
+                "units_without_cells": units_without_cells,
+                "checked_against_event_files": checked_against,
+            },
         )
         (staging / "index.json").write_text(json.dumps(index, indent=2) + "\n")
     except (ValueError, KeyError, OSError, RuntimeError, TypeError) as exc:
