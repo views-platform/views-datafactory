@@ -30,8 +30,10 @@ __all__ = [
 
 #: The two columns every event row carries: the country and the admin-1
 #: unit of the event's own coordinates. Every row an event is split or
-#: spread into carries the event's own two codes; nothing here changes
-#: them per row.
+#: spread into carries the event's own two codes, with one exception made
+#: by the spatial strategy: a share of a spread country-level event keeps
+#: the event's country and takes the admin-1 unit of the precisely located
+#: deaths it follows, which is the unit the share counts toward.
 UNIT_COLUMNS: tuple[str, str] = ("unit_gaul0_code", "unit_gaul1_code")
 
 #: The code of a row without a unit: no coordinate, or a coordinate that

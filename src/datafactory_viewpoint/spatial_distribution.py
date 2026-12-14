@@ -14,13 +14,17 @@ Mirrors temporal_distribution.py for the spatial dimension.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import TypeVar
 
 from datafactory_provenance.registry import Registry
 from datafactory_viewpoint.apportionment import apportion
+from datafactory_viewpoint.event_units import NO_UNIT, UNIT_COLUMNS
 from datafactory_viewpoint.spatial_weights import SpatialWeightMap
 
 logger = logging.getLogger(__name__)
+
+K = TypeVar("K")
 
 _registry: Registry[
     Callable[[dict, SpatialWeightMap], list[dict]]
@@ -49,9 +53,9 @@ def get_spatial_distribution(
 
 def _distribute_value(
     value: int,
-    weights: dict[int, float],
-) -> dict[int, int]:
-    """Distribute an integer value across cells by weight.
+    weights: Mapping[K, float],
+) -> dict[K, int]:
+    """Distribute an integer value across shares by weight.
 
     Delegates to the shared largest-remainder rounder so that
     conservation (ADR-040 Invariant 1) is proved in one place for every
@@ -73,14 +77,31 @@ def _distribute_value(
     return apportion(value, weights)
 
 
-def _get_polygon_weights(
+def _shares_of_the_events_unit(
     event: dict,
     weight_map: SpatialWeightMap,
-) -> tuple[dict[int, float] | None, list[int] | None, int | None]:
-    """Determine the target polygon and its weights for an event.
+) -> tuple[dict[tuple[int, int], float] | None, int | None]:
+    """Where an imprecise event's deaths go: {(cell, admin-1 unit): share}.
 
-    Returns (weights, all_cells, gaul_code) or (None, None, None)
-    if the polygon cannot be determined.
+    The event's own unit decides: the GAUL country (``where_prec`` 6 and
+    above) or admin-1 unit (4-5) its coordinates lie in, read from the
+    two unit columns the builder attached (ADR-058). It is not the unit
+    that labels the event's cell: a cell has one label and a border cell
+    lies in two countries.
+
+    The shares follow the precisely located deaths of that unit: the
+    cells they fell in and, for a country, the admin-1 units they belong
+    to. A unit with no precisely located death is spread evenly over the
+    cells labelled with it, each share counting toward the admin-1 unit
+    that labels its cell.
+
+    Returns (shares, unit code), or (None, None) when the event is not
+    to be spread: it has no cell, lies in no unit, or its unit has
+    neither precisely located deaths nor a labelled cell.
+
+    Raises:
+        KeyError: If the event does not carry the unit columns.
+        ValueError: If a cell of the fallback has no admin-1 label.
     """
     pgid = event.get("priogrid_gid")
     if pgid is None or pgid == 0:
@@ -88,37 +109,55 @@ def _get_polygon_weights(
             "Event %s has no priogrid_gid, passing through",
             event.get("id"),
         )
-        return None, None, None
+        return None, None
 
-    pgid_int = int(pgid)
-    where_prec = event.get("where_prec", 1)
-
-    if where_prec >= _COUNTRY_LEVEL:
-        gaul_code = weight_map.pgid_to_gaul0.get(pgid_int)
-        if gaul_code is None:
-            logger.warning(
-                "Event %s centroid pgid %d has no gaul0 code "
-                "(water/unassigned), passing through",
-                event.get("id"),
-                pgid_int,
-            )
-            return None, None, None
-        weights = weight_map.country_weights.get(gaul_code)
-        all_cells = weight_map.country_all_cells.get(gaul_code)
-        return weights, all_cells, gaul_code
-
-    gaul_code = weight_map.pgid_to_gaul1.get(pgid_int)
-    if gaul_code is None:
-        logger.warning(
-            "Event %s centroid pgid %d has no gaul1 code "
-            "(water/unassigned), passing through",
-            event.get("id"),
-            pgid_int,
+    country_level = event.get("where_prec", 1) >= _COUNTRY_LEVEL
+    column = UNIT_COLUMNS[0] if country_level else UNIT_COLUMNS[1]
+    if column not in event:
+        msg = (
+            f"Event {event.get('id')} has no {column}. Spatial distribution "
+            f"needs each event's own GAUL unit; build the viewpoint with an "
+            f"event-units table (ViewpointConfig.event_units_path)."
         )
-        return None, None, None
-    weights = weight_map.admin1_weights.get(gaul_code)
-    all_cells = weight_map.admin1_all_cells.get(gaul_code)
-    return weights, all_cells, gaul_code
+        logger.error(msg)
+        raise KeyError(msg)
+    unit = event[column]
+    if unit is None or unit == NO_UNIT:
+        logger.warning(
+            "Event %s lies in no GAUL unit, passing through",
+            event.get("id"),
+        )
+        return None, None
+
+    if country_level:
+        from_events = weight_map.country_weights.get(unit)
+        if from_events:
+            return dict(from_events), unit
+        cells = weight_map.country_all_cells.get(unit)
+        if not cells:
+            return None, None
+        shares: dict[tuple[int, int], float] = {}
+        for cell in cells:
+            admin1 = weight_map.pgid_to_gaul1.get(cell)
+            if admin1 is None:
+                msg = (
+                    f"Event {event.get('id')}: cell {cell} is labelled with "
+                    f"country {unit} and has no admin-1 label, so a share "
+                    f"landing there would count toward no admin-1 unit. "
+                    f"The two cell crosswalks disagree."
+                )
+                logger.error(msg)
+                raise ValueError(msg)
+            shares[(cell, admin1)] = 1.0 / len(cells)
+        return shares, unit
+
+    by_cell = weight_map.admin1_weights.get(unit)
+    if not by_cell:
+        cells = weight_map.admin1_all_cells.get(unit)
+        if not cells:
+            return None, None
+        by_cell = {cell: 1.0 / len(cells) for cell in cells}
+    return {(cell, unit): share for cell, share in by_cell.items()}, unit
 
 
 @_registry.decorator("proportional")
@@ -126,59 +165,56 @@ def proportional(
     event: dict,
     weight_map: SpatialWeightMap,
 ) -> list[dict]:
-    """Distribute imprecise events proportionally to well-located fatalities.
+    """Spread an imprecise event like its own unit's located deaths.
 
-    For events with where_prec >= 4: determines the target polygon
-    (admin-1 for 4/5, country for 6+), distributes best/low/high
-    proportionally across the polygon's cells using the precomputed
-    weight map. Conserves totals exactly via floor+remainder.
+    For events with where_prec >= 4: the event's own unit (admin-1 for
+    4/5, country for 6+) decides, and best/low/high are distributed in
+    the proportions of ``_shares_of_the_events_unit``. Conserves totals
+    exactly via the shared largest-remainder rounder.
 
-    For where_prec <= 3 or when the polygon cannot be determined:
-    returns the event unchanged.
+    Every share keeps the event's country. A share of a country-level
+    event takes the admin-1 unit it counts toward, which lies in that
+    country; a share of an admin-1 event keeps the event's own. One cell
+    can receive several shares of one country-level event, one per
+    admin-1 unit of the country with deaths in it.
+
+    For where_prec <= 3, or when the event is not to be spread: returns
+    the event unchanged, in its own cell with its own codes.
     """
     where_prec = event.get("where_prec", 1)
     if where_prec < _SPATIAL_THRESHOLD:
         return [event]
 
-    weights, all_cells, gaul_code = _get_polygon_weights(
-        event, weight_map,
-    )
-    if weights is None and all_cells is None:
+    shares, unit = _shares_of_the_events_unit(event, weight_map)
+    if shares is None:
         return [event]
-
-    if weights is None or len(weights) == 0:
-        if all_cells and len(all_cells) > 0:
-            weights = {
-                pgid: 1.0 / len(all_cells) for pgid in all_cells
-            }
-        else:
-            return [event]
 
     best = int(event.get("best") or 0)
     low = int(event.get("low") or 0)
     high = int(event.get("high") or 0)
 
-    best_alloc = _distribute_value(best, weights)
-    low_alloc = _distribute_value(low, weights)
-    high_alloc = _distribute_value(high, weights)
+    best_alloc = _distribute_value(best, shares)
+    low_alloc = _distribute_value(low, shares)
+    high_alloc = _distribute_value(high, shares)
 
     original_pgid = event.get("priogrid_gid")
-    n_cells = len(weights)
+    n_shares = len(shares)
 
     rows: list[dict] = []
-    for pgid in sorted(weights.keys()):
-        row = {
+    for key in sorted(shares):
+        cell, admin1 = key
+        rows.append({
             **event,
-            "priogrid_gid": pgid,
-            "best": best_alloc[pgid],
-            "low": low_alloc[pgid],
-            "high": high_alloc[pgid],
+            "priogrid_gid": cell,
+            UNIT_COLUMNS[1]: admin1,
+            "best": best_alloc[key],
+            "low": low_alloc[key],
+            "high": high_alloc[key],
             "_spatial_distributed": True,
             "_spatial_source_pgid": original_pgid,
-            "_spatial_polygon_code": gaul_code,
-            "_spatial_n_cells": n_cells,
-        }
-        rows.append(row)
+            "_spatial_polygon_code": unit,
+            "_spatial_n_cells": n_shares,
+        })
 
     return rows
 

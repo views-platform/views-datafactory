@@ -37,17 +37,24 @@ by `build_spatial_weight_map`. Its temporal counterpart is `TemporalWeightMap`.
 ## 3. Responsibilities and Guarantees
 
 - Immutable: frozen dataclass, six mapping fields, no methods.
-- Within every polygon present in `admin1_weights` or `country_weights`, the shares sum to
-  1.0 and each share is strictly positive.
-- A polygon appears in `admin1_weights` / `country_weights` **only if** its well-located
-  fatality total is strictly positive. A polygon with no well-located deaths is absent, not
+- **The weights come from events, by each event's own unit (ADR-058).** `admin1_weights`
+  maps an admin-1 unit to `{pgid: share}`: where the well-located deaths of events whose own
+  admin-1 unit it is fell. `country_weights` maps a country to `{(pgid, gaul1_code): share}`:
+  the cell each of its events' well-located deaths fell in, and the event's own admin-1 unit.
+  The label of a cell takes no part in either. A unit's deaths in a cell labelled with a
+  neighbour count for the unit.
+- Within every unit present in `admin1_weights` or `country_weights`, the shares sum to 1.0
+  and each share is strictly positive.
+- A unit appears in `admin1_weights` / `country_weights` **only if** its well-located
+  fatality total is strictly positive. A unit with no well-located deaths is absent, not
   present-with-zeros. This absence is the trigger for the uniform fallback described below.
-- `pgid_to_gaul1` / `pgid_to_gaul0` map **every** cell the crosswalk assigns to a polygon.
-  Cells whose crosswalk value is `-1` — water and unassigned — are absent from both, and an
-  event whose centroid lands on one is passed through unallocated.
-- `admin1_all_cells` / `country_all_cells` list **every** cell of each polygon, ascending,
-  independent of whether any fatalities were observed there. They are the exact inverse of
-  the two `pgid_to_*` maps.
+  A unit that labels no cell can be present.
+- `pgid_to_gaul1` / `pgid_to_gaul0` map **every** cell the crosswalk labels. Cells whose
+  crosswalk value is `-1` — water and unassigned — are absent from both. They are read for
+  the uniform fallback only.
+- `admin1_all_cells` / `country_all_cells` list **every** cell labelled with each unit,
+  ascending, independent of whether any fatalities were observed there. They are the exact
+  inverse of the two `pgid_to_*` maps.
 - "Well located" means `where_prec <= 3`. The threshold lives in `spatial_weights` as a
   module constant, and it is deliberately *looser* than `TemporalWeightMap`'s pool.
 
@@ -57,13 +64,21 @@ The fields encode a two-stage decision that is decision-relevant and belongs her
 than only in a docstring. For an event the consumer has decided to distribute:
 
 1. Polygon level from `where_prec` — country for `>= 6`, admin-1 for 4 and 5.
-2. The polygon's code from `pgid_to_gaul0` / `pgid_to_gaul1`, keyed on the event's own
-   centroid cell. **No code → the event is passed through unchanged**, with a warning.
-3. That polygon's entry in `country_weights` / `admin1_weights`. Present and non-empty →
-   allocate proportionally to observed fatalities.
-4. **Absent or empty → allocate uniformly**, `1 / len(all_cells)` over every cell of the
-   polygon, from `country_all_cells` / `admin1_all_cells`.
-5. No cells either → pass through unchanged.
+2. The polygon's code is the event's **own unit**: the `unit_gaul0_code` or
+   `unit_gaul1_code` the builder attached from the event's coordinates (ADR-058). It is not
+   looked up from the label of the event's cell; a border cell lies in two countries and has
+   one label. **No unit (`-1`) → the event is passed through unchanged**, with a warning.
+   An event without the two columns is refused.
+3. That unit's entry in `country_weights` / `admin1_weights`. Present and non-empty →
+   allocate proportionally: the event is spread like the well-located deaths of its own unit.
+   A share of a country-level event lands in a cell and counts toward the admin-1 unit of the
+   deaths it follows, so one cell can receive several shares of one event.
+4. **Absent or empty → allocate uniformly**, `1 / len(all_cells)` over every cell labelled
+   with the unit, from `country_all_cells` / `admin1_all_cells`. A share of a country-level
+   event then counts toward the admin-1 unit that labels its cell, read from `pgid_to_gaul1`;
+   a cell without an admin-1 label stops the build.
+5. No cells either → pass through unchanged. This is a unit with no well-located death and
+   too small to label any cell: the event stays in the cell its coordinates are in.
 
 Step 4 is why the `*_all_cells` fields exist, and it is the branch most likely to be
 misread: an event allocated uniformly is spread across the whole polygon and conserves its
@@ -86,8 +101,10 @@ a stated gap, not a guarantee — see §6.
 - The table is assumed to be **already stale-version filtered**, so the indicator is built
   from the same events the viewpoint will emit. Passing an unfiltered table silently
   over-weights cells that appear in several source versions.
-- The table must carry `where_prec`, `priogrid_gid` and `best`. A row whose `priogrid_gid`
-  is null contributes nothing; a null `best` counts as zero.
+- The table must carry `where_prec`, `priogrid_gid`, `best`, and the two unit columns
+  `unit_gaul0_code` and `unit_gaul1_code` that `attach_event_units` writes. A table without
+  the unit columns is refused. A row whose `priogrid_gid` is null, or whose event lies in no
+  unit (`-1`), contributes nothing; a null `best` counts as zero.
 - Each crosswalk parquet must carry `gid` and `value` columns. `value == -1` and null both
   mean unassigned and are dropped.
 - The crosswalk is assumed to be complete over the PRIO-GRID — 259,200 rows — and
@@ -166,7 +183,7 @@ rows = proportional(event, weight_map)
 
 ```python
 # Reading the two branches apart, which the output does not record for you:
-code = weight_map.pgid_to_gaul1[event["priogrid_gid"]]
+code = event["unit_gaul1_code"]
 was_proportional = bool(weight_map.admin1_weights.get(code))
 ```
 

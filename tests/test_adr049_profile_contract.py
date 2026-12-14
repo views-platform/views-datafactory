@@ -297,9 +297,15 @@ class TestAdr049GoldenCriterion:
                 "type_of_violence",
                 "_source_type",
                 "_source_version",
+                "latitude",
+                "longitude",
             ],
         )
-        return build_spatial_weight_map(table, GAUL1, GAUL0)
+        from conftest import attach_real_event_units
+
+        return build_spatial_weight_map(
+            attach_real_event_units(table), GAUL1, GAUL0,
+        )
 
     @pytest.fixture(scope="class")
     def tigray_event(self) -> dict:
@@ -312,15 +318,19 @@ class TestAdr049GoldenCriterion:
                 "high",
                 "where_prec",
                 "priogrid_gid",
+                "latitude",
+                "longitude",
             ],
         )
+        from conftest import with_real_event_units
+
         mask = pc.equal(table["id"], TIGRAY_EVENT_ID)
         rows = table.filter(mask).to_pylist()
         if not rows:
             pytest.skip(
                 f"event {TIGRAY_EVENT_ID} absent from this store build"
             )
-        return rows[0]
+        return with_real_event_units(rows[0])
 
     def test_event_is_still_the_one_adr_049_described(
         self, tigray_event: dict

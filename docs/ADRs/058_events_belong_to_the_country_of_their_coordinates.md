@@ -340,3 +340,44 @@ Also settled in planning: an event without coordinates has no unit; a point exac
 boundary goes to the lower code; the two columns on every row are named `unit_gaul0_code` and
 `unit_gaul1_code`, because for a share of a spread country-level event the admin-1 code is the unit
 the share counts toward, not the event's own.
+
+## Amendment 2026-12-14 (second): an imprecise event is spread like its own unit's located deaths
+
+Decided by Simon on 2026-12-14, after clause 3 was built as written and measured (#767).
+
+**What clause 3 said.** An imprecise event is spread over the cells *labelled* with its own unit,
+with the weights of ADR-049 §3 unchanged. Those weights were keyed by label too: a unit's weights
+were the precisely located deaths in the cells labelled with it.
+
+**What the measurement showed.** UCDP records 392 events with 22,508 deaths to the Gaza Strip as a
+whole. One cell is labelled Gaza Strip, so all of them went to that cell. The precisely located
+deaths of events in the Gaza Strip lie in three cells: 23,493 in a cell labelled Israel, 20,828 in
+the labelled cell, 1,046 in a third. In general, 19.6% of precisely located deaths (577,411 of
+2,939,313) lie in a cell labelled with another admin-1 unit than their own, and 147 admin-1 units
+have precisely located deaths and no labelled cell. Clause 3 took the unit from the event and then
+handed the answer back to the labels.
+
+**Clause 3 now reads.** A UCDP event located only to a province (`where_prec` 4–5) or a country (6
+and above) is spread like the precisely located deaths of its own unit: over the cells those
+deaths fell in, in proportion to them. For a country, each share also takes the admin-1 unit of
+the deaths it follows, so one cell can receive several shares of one event, and every share lies
+in the event's country. The label of a cell takes no part. Only a unit with no precisely located
+death at all falls back to the cells labelled with it, spread evenly; a unit with neither stays in
+the event's own cell.
+
+**Measured on the real store** (415,991 events, 4,258,880 deaths, the production profile), against
+today's viewpoint:
+
+- Every event keeps its own total; deaths, low and high estimates are conserved exactly.
+- The Gaza-wide deaths are split 11,450 / 10,408 / 480 over the three cells.
+- 251,677 deaths (5.9%) land in a different cell-month than today, from 27,803 events.
+- 328 imprecise events stay in one cell; today 2,805 do.
+- 5.6% of imprecise deaths land in a cell labelled with another country than the event's own.
+  For precisely located deaths that share is 6.3%; under today's rule it is 3.5% for imprecise
+  ones. The imprecise deaths now sit at borders about as often as the located ones do.
+- No admin-1 code appears under two countries, and no event has rows in two countries.
+
+This replaces the estimate of 79,000 deaths in *Context*, which was for corrected labels under the
+old weights. Item 3 of the first amendment narrows accordingly: an event stays in its own cell
+only when its unit has no precisely located death and no labelled cell.
+

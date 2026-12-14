@@ -429,6 +429,19 @@ def build_ucdp_v1(
     # (ADR-058). Attached before any per-event work, so every output row
     # carries the two columns, spread rows included.
     n_rows_without_unit: int | None = None
+    if (
+        config.spatial_distribution_strategy != "passthrough"
+        and config.event_units_path is None
+    ):
+        err_msg = (
+            f"Spatial distribution strategy "
+            f"'{config.spatial_distribution_strategy}' spreads an imprecise "
+            f"event over its own GAUL unit and needs the event-units table; "
+            f"set event_units_path (scripts/generate_event_units.py writes "
+            f"it)"
+        )
+        logger.error(err_msg)
+        raise ValueError(err_msg)
     if config.event_units_path is not None:
         table, n_rows_without_unit = attach_event_units(
             table, load_event_units(config.event_units_path),

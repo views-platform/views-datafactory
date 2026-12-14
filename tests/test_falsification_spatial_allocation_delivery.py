@@ -83,7 +83,7 @@ def _weight_map(tmp_path: Path) -> object:
     events_path = tmp_path / "well_located.parquet"
     _GEN.write_synthetic_ucdp_events(events_path)
     return build_spatial_weight_map(
-        pq.read_table(events_path),
+        _GEN.with_synthetic_units(pq.read_table(events_path)),
         gaul["gaul1_code"],
         gaul["gaul0_code"],
     )
@@ -91,7 +91,7 @@ def _weight_map(tmp_path: Path) -> object:
 
 def _summary_event(month: str = "2021-12-01") -> dict:
     lat, lon = _centroid(SOURCE_PGID)
-    return {
+    event = {
         "id": _GEN.SUMMARY_EVENT_ID,
         "where_prec": 5,
         "date_prec": 5,
@@ -112,6 +112,8 @@ def _summary_event(month: str = "2021-12-01") -> dict:
         "date_month": month,
         "type_of_violence": 1,
     }
+    # as the builder hands it to the spatial strategy: with its own units
+    return _GEN.event_with_units(event)
 
 
 def _compile(rows: list[dict], tmp_path: Path, **cfg_kwargs) -> np.ndarray:

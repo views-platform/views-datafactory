@@ -463,3 +463,29 @@ cells than they would under labels that follow ADR-039's rule (an estimate on GE
 **One more change follows.** An event whose own unit labels no cell (a province or a country too
 small to win one) is not spread; it stays in the cell its coordinates are in. Today such an event
 is spread over the unit that labels its cell, which is a neighbour.
+
+## Amendment 2026-12-14 (second): the weights follow the events, not the labels (ADR-058)
+
+Decided by Simon on 2026-12-14 (#767; ADR-058's second amendment of the same date has the
+measurement). It replaces the paragraphs **Unchanged** and **One more change follows** of the
+amendment above, and it changes §3.
+
+**§3 changes.** A unit's weights are no longer the well-located fatalities in the cells labelled
+with it. They are where the well-located fatalities of *its own events* fell: for an admin-1 unit,
+the cells; for a country, the cells and the admin-1 units of those events. `build_spatial_weight_map`
+reads each event's own unit from the two columns the builder attached. The cell crosswalks are read
+for one thing only, the uniform fallback of §3 for a unit with no well-located fatality.
+
+**§2, completed.** The target unit comes from the event's coordinates (the amendment above), and
+the cells come from the unit's own events. The label of a cell decides nothing unless the unit has
+no well-located fatality at all.
+
+**Consequences for this ADR's own text.**
+
+- A share of a country-level event carries the admin-1 unit of the fatalities it follows. One cell
+  can therefore hold several shares of one event.
+- An event is left in its own cell only when its unit has neither a well-located fatality nor a
+  labelled cell. 328 imprecise events are, on the real store; before this, 2,805.
+- §4 (composition with the temporal step), §5 (conservation) and the amendments of 2026-11-04 and
+  2026-11-05 stand.
+

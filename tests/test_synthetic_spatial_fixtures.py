@@ -59,7 +59,8 @@ def _event(rows: list[dict], event_id: int) -> dict:
     assert len(matches) == 1, (
         f"expected exactly one event {event_id}, got {len(matches)}"
     )
-    return matches[0]
+    # as the builder hands it to the spatial strategy: with its own units
+    return _GEN.event_with_units(matches[0])
 
 
 class TestSyntheticGaulCrosswalksGreen:
@@ -188,7 +189,9 @@ class TestSyntheticUcdpEventsGreen:
         self, fixtures: dict,
     ) -> None:
         """Else every temporal allocation falls through to uniform."""
-        table = pq.read_table(fixtures["events_path"])
+        table = _GEN.with_synthetic_units(
+            pq.read_table(fixtures["events_path"]),
+        )
         weights = build_temporal_weight_map(table)
         assert weights.n_pool_events == len(
             _GEN.WELL_LOCATED_FATALITIES
@@ -199,7 +202,9 @@ class TestTheAllocatorRunsOnSyntheticFixturesGreen:
     """The production allocator, on invented geography."""
 
     def test_the_weight_map_builds(self, fixtures: dict) -> None:
-        table = pq.read_table(fixtures["events_path"])
+        table = _GEN.with_synthetic_units(
+            pq.read_table(fixtures["events_path"]),
+        )
         weights = build_spatial_weight_map(
             table, fixtures["gaul1"], fixtures["gaul0"],
         )
@@ -210,7 +215,9 @@ class TestTheAllocatorRunsOnSyntheticFixturesGreen:
         self, fixtures: dict,
     ) -> None:
         """Issue #550's acceptance criterion, stated directly."""
-        table = pq.read_table(fixtures["events_path"])
+        table = _GEN.with_synthetic_units(
+            pq.read_table(fixtures["events_path"]),
+        )
         weights = build_spatial_weight_map(
             table, fixtures["gaul1"], fixtures["gaul0"],
         )
@@ -230,7 +237,9 @@ class TestTheAllocatorRunsOnSyntheticFixturesGreen:
     def test_allocation_conserves_the_event_total(
         self, fixtures: dict,
     ) -> None:
-        table = pq.read_table(fixtures["events_path"])
+        table = _GEN.with_synthetic_units(
+            pq.read_table(fixtures["events_path"]),
+        )
         weights = build_spatial_weight_map(
             table, fixtures["gaul1"], fixtures["gaul0"],
         )
@@ -247,7 +256,9 @@ class TestTheAllocatorRunsOnSyntheticFixturesGreen:
         fixture could not tell admin-1 from country placement, a test
         asserting the correct level would pass either way.
         """
-        table = pq.read_table(fixtures["events_path"])
+        table = _GEN.with_synthetic_units(
+            pq.read_table(fixtures["events_path"]),
+        )
         weights = build_spatial_weight_map(
             table, fixtures["gaul1"], fixtures["gaul0"],
         )
@@ -287,7 +298,7 @@ class TestFixturesNeedNoRealDataRed:
         gaul = _GEN.write_synthetic_gaul(work / "gaul_admin")
         events_path = work / "events.parquet"
         rows = _GEN.write_synthetic_ucdp_events(events_path)
-        table = pq.read_table(events_path)
+        table = _GEN.with_synthetic_units(pq.read_table(events_path))
 
         weights = build_spatial_weight_map(
             table, gaul["gaul1_code"], gaul["gaul0_code"],
