@@ -336,11 +336,13 @@ VIEWPOINT_PARQUET="data/viewpoint/${VIEWPOINT_PROFILE}.parquet"
 # Each event's own GAUL country and admin-1 unit, from its coordinates
 # (ADR-058): compute the table, check it from GAUL's level-1 file, build the
 # viewpoint on it, then compare the events' countries with UCDP's own.
-# The bound: 3.0% of events differ by their own coordinates, 9.1% by the
+# The bound: 2.86% of events differ by their own coordinates, 9.0% by the
 # label of their grid cell (measured 2026-12-14); the label rule fails it.
+# 0.012% of events have no unit; such an event is in no country's total.
 UCDP_EVENT_UNITS="data/crosswalks/event_units_ucdp.parquet"
 GAUL_SUPPLEMENT="data/raw/gaul_admin/supplement_azores.geojson"
 UCDP_MAX_COUNTRY_DISAGREEMENT="0.06"
+UCDP_MAX_WITHOUT_UNIT="0.001"
 
 # Step 3: Build viewpoint
 CURRENT_STEP="3/14: Build viewpoint"
@@ -354,7 +356,8 @@ uv run python scripts/build_viewpoint.py --profile "$VIEWPOINT_PROFILE" \
     --event-units "$UCDP_EVENT_UNITS"
 uv run python scripts/verify_event_countries.py \
     --viewpoint "$VIEWPOINT_PARQUET" --id-field id \
-    --max-disagreement "$UCDP_MAX_COUNTRY_DISAGREEMENT"
+    --max-disagreement "$UCDP_MAX_COUNTRY_DISAGREEMENT" \
+    --max-without-unit "$UCDP_MAX_WITHOUT_UNIT"
 echo
 
 # Step 4: Compile UCDP grid

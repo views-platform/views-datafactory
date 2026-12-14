@@ -18,6 +18,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from datafactory_provenance import compute_file_digest
 from datafactory_viewpoint.builders.acled_v1 import (
     AcledViewpointConfig,
     build_acled_v1,
@@ -105,6 +106,19 @@ class TestTheLookup:
 
         assert out.column("unit_gaul0_code").to_pylist() == [101, 202]
 
+    def test_a_coordinate_the_table_gives_no_unit_is_found_not_refused(
+        self,
+    ) -> None:
+        # At sea: the table holds the coordinate, with no unit. That is an
+        # answer. Only a coordinate the table does not hold stops the build.
+        table = pa.table({"latitude": [1.0, 3.0], "longitude": [5.0, 60.0]})
+        units = {(1.0, 5.0): COUNTRY_A, (3.0, 60.0): (NO_UNIT, NO_UNIT)}
+
+        out, n_without = attach_event_units(table, units)
+
+        assert out.column("unit_gaul0_code").to_pylist() == [101, NO_UNIT]
+        assert n_without == 1
+
     def test_it_will_not_overwrite_the_columns(self) -> None:
         table = pa.table({
             "latitude": [1.0], "longitude": [5.0], "unit_gaul0_code": [7],
@@ -120,15 +134,32 @@ class TestReadingTheTable:
         with pytest.raises(FileNotFoundError, match="generate_event_units"):
             load_event_units(tmp_path / "nothing.parquet")
 
-    def test_a_coordinate_listed_twice_is_refused(self, tmp_path: Path) -> None:
+    def test_a_coordinate_with_two_different_units_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
         path = tmp_path / "units.parquet"
         pq.write_table(pa.table({
             "latitude": [1.0, 1.0], "longitude": [5.0, 5.0],
             "unit_gaul0_code": pa.array([101, 202], type=pa.int32()),
             "unit_gaul1_code": pa.array([1010, 2020], type=pa.int32()),
         }), path)
-        with pytest.raises(ValueError, match="more than once"):
+        with pytest.raises(ValueError, match="two different units"):
             load_event_units(path)
+
+    def test_zero_and_minus_zero_are_one_place(self, tmp_path: Path) -> None:
+        # The table keeps 0.0 and -0.0 as two rows; a lookup sees one key.
+        path = tmp_path / "units.parquet"
+        pq.write_table(pa.table({
+            "latitude": [0.0, -0.0], "longitude": [5.0, 5.0],
+            "unit_gaul0_code": pa.array([101, 101], type=pa.int32()),
+            "unit_gaul1_code": pa.array([1010, 1010], type=pa.int32()),
+        }), path)
+
+        units = load_event_units(path)
+
+        table = pa.table({"latitude": [-0.0, 0.0], "longitude": [5.0, 5.0]})
+        out, _ = attach_event_units(table, units)
+        assert out.column("unit_gaul0_code").to_pylist() == [101, 101]
 
     def test_a_row_without_a_code_is_refused(self, tmp_path: Path) -> None:
         path = tmp_path / "units.parquet"
@@ -176,19 +207,12 @@ def _ucdp_config(tmp_path: Path, store: Path, units: Path | None, **kwargs):
 
 
 class TestTheUcdpBuilder:
-    def test_the_unit_comes_from_the_table_not_from_the_cell(
+    def test_two_events_in_one_cell_keep_their_own_countries(
         self, tmp_path: Path,
     ) -> None:
-        # Both events fall in one cell. The cell-label crosswalk gives the
-        # whole cell to country B. The table says one of them is in A.
+        # One grid cell, two events, two countries. A unit taken from the
+        # cell would have to give both the same answer.
         cell = 150000
-        gaul_dir = tmp_path / "gaul"
-        gaul_dir.mkdir()
-        for name, code in (("gaul0_code", COUNTRY_B[0]), ("gaul1_code", COUNTRY_B[1])):
-            pq.write_table(
-                pa.table({"gid": [cell], "value": [code]}),
-                gaul_dir / f"{name}.parquet",
-            )
         store = _write_ucdp_store(tmp_path / "store.parquet", [
             _ucdp_event(1, 4.10, 31.10, priogrid_gid=cell),
             _ucdp_event(2, 4.40, 31.40, priogrid_gid=cell),
@@ -196,21 +220,48 @@ class TestTheUcdpBuilder:
         units = _write_units(tmp_path / "units.parquet", {
             (4.10, 31.10): COUNTRY_A, (4.40, 31.40): COUNTRY_B,
         })
-        config = _ucdp_config(
-            tmp_path, store, units,
-            gaul0_crosswalk_path=gaul_dir / "gaul0_code.parquet",
-            gaul1_crosswalk_path=gaul_dir / "gaul1_code.parquet",
-        )
+        config = _ucdp_config(tmp_path, store, units)
 
         build_ucdp_v1(config)
 
         rows = pq.read_table(config.output_path).sort_by("id")
         assert rows.column("priogrid_gid").to_pylist() == [cell, cell]
-        assert _units_of(config.output_path) is not None
+        assert sorted(_units_of(config.output_path)) == [COUNTRY_A, COUNTRY_B]
         assert list(zip(
             rows.column("unit_gaul0_code").to_pylist(),
             rows.column("unit_gaul1_code").to_pylist(), strict=True,
         )) == [COUNTRY_A, COUNTRY_B]
+
+    @pytest.mark.parametrize("annual_is_in", ["A", "B"])
+    def test_the_surviving_version_of_an_event_keeps_its_own_unit(
+        self, tmp_path: Path, annual_is_in: str,
+    ) -> None:
+        # Two versions of one event at two coordinates, in two countries.
+        # The annual release survives; its coordinate decides.
+        coordinate = {"A": (4.10, 31.10), "B": (7.70, 30.30)}
+        other = "B" if annual_is_in == "A" else "A"
+        store = _write_ucdp_store(tmp_path / "store.parquet", [
+            _ucdp_event(1, *coordinate[other],
+                        _source_type="candidate", _source_version="23.0.6"),
+            _ucdp_event(1, *coordinate[annual_is_in]),
+            _ucdp_event(2, *coordinate[other]),
+        ])
+        units = _write_units(tmp_path / "units.parquet", {
+            coordinate["A"]: COUNTRY_A, coordinate["B"]: COUNTRY_B,
+        })
+        config = _ucdp_config(tmp_path, store, units,
+                              filter_stale_versions=False)
+
+        build_ucdp_v1(config)
+
+        rows = pq.read_table(config.output_path).sort_by("id")
+        assert rows.column("id").to_pylist() == [1, 2]
+        assert rows.column("latitude").to_pylist()[0] == coordinate[annual_is_in][0]
+        want = {"A": COUNTRY_A, "B": COUNTRY_B}
+        assert list(zip(
+            rows.column("unit_gaul0_code").to_pylist(),
+            rows.column("unit_gaul1_code").to_pylist(), strict=True,
+        )) == [want[annual_is_in], want[other]]
 
     def test_every_row_of_an_event_split_over_months_carries_them(
         self, tmp_path: Path,
@@ -273,7 +324,8 @@ class TestTheUcdpBuilder:
         assert rows.column("unit_gaul0_code").to_pylist() == [101, NO_UNIT]
         entry = json.loads(config.ledger_path.read_text().splitlines()[-1])
         assert entry["n_input_rows_without_unit"] == 1
-        assert entry["event_units_digest"]
+        assert entry["event_units_digest"] == compute_file_digest(units)
+        assert entry["event_units_digest"] != compute_file_digest(store)
 
     def test_a_table_made_from_another_store_stops_the_build(
         self, tmp_path: Path,
@@ -351,7 +403,8 @@ class TestTheAcledBuilder:
         assert _units_of(config.output_path) == [COUNTRY_A, COUNTRY_B, none]
         entry = json.loads(config.ledger_path.read_text().splitlines()[-1])
         assert entry["n_input_rows_without_unit"] == 1
-        assert entry["event_units_digest"]
+        assert entry["event_units_digest"] == compute_file_digest(units)
+        assert entry["event_units_digest"] != compute_file_digest(store)
 
     def test_a_table_made_from_another_store_stops_the_build(
         self, tmp_path: Path,

@@ -4,8 +4,8 @@
 Every row of a UCDP or ACLED viewpoint carries `unit_gaul0_code`, the GAUL
 country its coordinates lie in (ADR-058). The source also names a country
 for each event, coded by people from the report of the event, with no
-polygon involved. This script compares the two. It is the one check of
-the event countries that shares nothing with how they were computed.
+polygon involved. This script compares the two. The source's country
+field is the one input here that was not made by this pipeline.
 
 The two country lists differ (GAUL codes, source names), so no crosswalk
 is used. For each country name of the source, the GAUL country most of its
@@ -15,17 +15,24 @@ own GAUL country is not its source country's home.
 Some disagreement is real and expected: states that changed (events in
 what is now South Sudan are coded Sudan before 2011), and areas GAUL codes
 as their own units (Jammu and Kashmir, Palestine). Measured on 2026-12-14
-on UCDP GED 25.1: 3.0% of events by their own coordinates, against 9.1%
-when the country is the label of the event's grid cell. The bound given
-on the command line sits between the two, so the label rule fails it.
+on the production viewpoints: 2.86% of UCDP events and 1.04% of ACLED
+events by their own coordinates, against 9.0% and 7.2% when the country is
+the label of the event's grid cell. The bound given on the command line
+sits between the two, so the label rule fails it.
 
 Because the home is taken from the data, a table that is wrong the same
 way everywhere would agree with itself. So the run also fails when:
 
 - too many events have no unit;
 - "no unit" is the home of a source country with enough events to tell;
-- the homes of the source countries collapse onto few GAUL countries;
-- one event has rows in two countries.
+- the homes of the source countries collapse onto fewer GAUL countries;
+- one event has rows in two countries, or a row without a code.
+
+What this cannot see: a clean relabelling, where every event of one
+source country is given another country's code and nothing else moves.
+The homes stay distinct and nothing disagrees. A wrong lookup scatters
+events inside countries and fails; an exchange of two whole countries
+would pass.
 
 Reads only. Exits 1 on any failure.
 
@@ -60,8 +67,9 @@ MIN_EVENTS_TO_JUDGE = 20
 
 #: At least this share of the judged source countries must have a home of
 #: their own. GAUL has more units than either source has countries, so
-#: homes are shared only where a source splits what GAUL joins.
-MIN_DISTINCT_HOMES = 0.8
+#: homes are shared only where a source splits what GAUL joins. Measured
+#: on 2026-12-14: 99 of 99 for UCDP, 198 of 199 for ACLED.
+MIN_DISTINCT_HOMES = 0.95
 
 #: At most this share of events may have no unit. Measured on 2026-12-14:
 #: 0.01% of UCDP events and 0.06% of ACLED events.
@@ -104,6 +112,7 @@ def judge(
         "without_unit": without_unit / total,
         "judged_source_countries": len(judged),
         "distinct_homes": len({home[s] for s in judged}),
+        "home": home,
         "most_disagreeing": sorted(
             ((s, disagree[s], sum(by_source[s].values())) for s in by_source),
             key=lambda item: -item[1],
@@ -203,6 +212,11 @@ def main(argv: list[str] | None = None) -> int:
         args.viewpoint,
         columns=[args.id_field, args.country_field, UNIT_COLUMN],
     )
+    without_code = table.column(UNIT_COLUMN).null_count
+    if without_code:
+        log.error("FAIL: %d rows have no code in %s. Every row carries a "
+                  "country code, or -1.", without_code, UNIT_COLUMN)
+        return 1
     events = table.group_by(args.id_field).aggregate([
         (UNIT_COLUMN, "min"), (UNIT_COLUMN, "max"), (args.country_field, "min"),
     ])

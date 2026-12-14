@@ -28,9 +28,10 @@ __all__ = [
     "load_event_units",
 ]
 
-#: The two columns every event row carries. For a share of a spatially
-#: spread country-level event the admin-1 code is the unit the share
-#: counts toward; otherwise both are the event's own.
+#: The two columns every event row carries: the country and the admin-1
+#: unit of the event's own coordinates. Every row an event is split or
+#: spread into carries the event's own two codes; nothing here changes
+#: them per row.
 UNIT_COLUMNS: tuple[str, str] = ("unit_gaul0_code", "unit_gaul1_code")
 
 #: The code of a row without a unit: no coordinate, or a coordinate that
@@ -46,8 +47,8 @@ def load_event_units(path: Path) -> dict[Coordinate, Unit]:
 
     Raises:
         FileNotFoundError: If the table does not exist.
-        ValueError: If a coordinate appears on two rows, or a code is
-            missing.
+        ValueError: If a coordinate has two different units, or a code
+            is missing.
     """
     if not path.exists():
         msg = (
@@ -74,15 +75,17 @@ def load_event_units(path: Path) -> dict[Coordinate, Unit]:
         msg = f"Event-units table {path} has a row without a code"
         logger.error(msg)
         raise ValueError(msg)
-    units = dict(zip(keys, codes, strict=True))
-    if len(units) != len(keys):
-        msg = (
-            f"Event-units table {path} lists {len(keys) - len(units)} "
-            f"coordinates more than once; a lookup could not tell which "
-            f"row is meant"
-        )
-        logger.error(msg)
-        raise ValueError(msg)
+    units: dict[Coordinate, Unit] = {}
+    for key, unit in zip(keys, codes, strict=True):
+        # 0.0 and -0.0 are two rows of the table and one key here; that is
+        # one place, and harmless when both rows name the same unit.
+        if units.setdefault(key, unit) != unit:
+            msg = (
+                f"Event-units table {path} gives the coordinate {key} two "
+                f"different units; a lookup could not tell which is meant"
+            )
+            logger.error(msg)
+            raise ValueError(msg)
     return units
 
 
