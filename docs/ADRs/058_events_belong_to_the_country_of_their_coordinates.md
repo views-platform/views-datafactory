@@ -39,8 +39,9 @@ it gives 42, Burundi 5 where it gives 10.
 
 **Correcting the label alone makes the country totals worse.** One cell on the Rwanda–Burundi
 border is 50.6% Burundi and 49.4% Rwanda by area. It holds 192,690 deaths in events UCDP records as
-Rwanda, 190,770 of them from 1994. Under the documented rule that cell is Burundi's. A label
-correction alone would move about 195,000 Rwandan deaths into Burundi's row.
+Rwanda, 190,770 of them from 1994. Under the documented rule that cell is Burundi's, and so is its
+neighbour. A label correction alone would move the 194,868 Rwandan deaths in the two cells into
+Burundi's row.
 
 **The country totals are already wrong, at any border, under either rule.** Measured on UCDP GED
 25.1 (384,918 events, 3,949,495 deaths, 1989–2024), comparing the country of the cell's label with
@@ -129,7 +130,9 @@ recorded deaths by cell label has been told, with numbers, what changes for it.
 **7. Each rule gets one check that does not share its mechanism, run in the monthly pipeline.**
 
 - Labels: `verify_gaul_assignment.py` recomputes each cell's country and admin-1 unit from GAUL's
-  level-1 file, where production reads level 2. Any difference fails the run.
+  level-1 file, where production reads level 2. Any difference fails the run, except a cell where
+  the table holds the runner-up and the two files put the units within one part in ten thousand
+  of the cell of each other.
 - Event units: the same recomputation from the level-1 file, for each event's point.
 - Country totals: the share of events whose unit differs from the source's own country field is
   computed every run. The run fails above a declared bound that separates this rule (3.0% for UCDP,
@@ -198,8 +201,8 @@ when a war does.
 
 - Country and admin-1 totals of recorded events agree with the sources' own coding to within named
   historical cases.
-- Countries too small to win a cell get their own events: The Gambia, Bhutan and the Maldives have
-  recorded deaths and no row today.
+- A country too small to win a cell gets its own events: The Gambia has recorded deaths and no row
+  today. Bhutan and the Maldives have rows today that show none of their recorded deaths.
 - The label rule and the code agree, and a check that fails on today's tables guards it.
 - One fewer hidden dependency: a cell value no longer changes because a neighbouring cell's label
   did, except through the declared spreading rule.
@@ -312,7 +315,8 @@ tables it reports 288 and 771 and fails, as it must.
 ## Amendment 2026-12-14: four corrections from planning the implementation
 
 Made the day the ADR was accepted, after the code was mapped and the plan reviewed (#775). The
-decision does not change.
+seven clauses stand. Items 1, 2 and 4 correct or sharpen the text; item 3 and the last paragraph
+settle details the clauses left open.
 
 1. **Rows, not events.** *Consequences* says every event is in exactly one country row. A spread or
    temporally split event has several rows, and the `count` features count rows, in the tables as

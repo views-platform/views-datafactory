@@ -249,8 +249,8 @@ unit inside the right country.
 1. The country is the one whose districts together cover the most of the cell.
 2. The admin-1 unit is the one covering the most of the cell among that country's units.
 3. The district is the one covering the most of the cell among that unit's districts.
-4. Area is ground area, measured in an equal-area projection, not square degrees. This also settles
-   #387.
+4. Area is ground area, measured in an equal-area projection, not square degrees. This is the
+   correction #471 asks for.
 5. An exact tie goes to the lower GAUL code, as *Resolved Questions* has always said. The code broke
    ties by position in the file.
 

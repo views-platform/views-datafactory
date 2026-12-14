@@ -458,5 +458,8 @@ Measured on 2026-12-14: with the labels as served, about 2.0% of recorded deaths
 cells than they would under labels that follow ADR-039's rule (an estimate on GED 25.1).
 
 **Unchanged.** §3 (weights from well-located deaths), §4 (composition with the temporal step), §5
-(conservation) and the amendments of 2026-11-04 and 2026-11-05. An event whose unit has no labelled
-cell passes through to its own cell, as before.
+(conservation) and the amendments of 2026-11-04 and 2026-11-05.
+
+**One more change follows.** An event whose own unit labels no cell (a province or a country too
+small to win one) is not spread; it stays in the cell its coordinates are in. Today such an event
+is spread over the unit that labels its cell, which is a neighbour.

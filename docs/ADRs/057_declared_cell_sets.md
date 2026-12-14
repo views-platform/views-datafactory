@@ -222,6 +222,6 @@ features from events.
 - Features of event sources (UCDP, ACLED) are no longer sums over those cells. They are sums over
   events by the event's own unit. A unit with events and no cell has a row; its cell-derived
   columns are empty.
-- "Every level comes from the admin-2 join" in the amendment of 2026-12-11 changes with ADR-039's
+- *References* says of ADR-039 that "every level comes from the admin-2 join". That changes with ADR-039's
   amendment of 2026-12-14: a cell's country is chosen first, then its admin-1 unit, then its
   district. The build still refuses an admin-1 unit with cells in two countries.

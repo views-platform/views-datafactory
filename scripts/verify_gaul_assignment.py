@@ -5,7 +5,7 @@
 one district per PRIO-GRID cell. ADR-039 states the rule for the country:
 the one covering most of the cell. From June to December 2026 the code
 did something else (the single largest district won, and the country was
-inherited from it), 289 cells carried the wrong country, and nothing
+inherited from it), 288 cells carried the wrong country, and nothing
 noticed until FAO's integrator compared our delivery with another source
 (#763).
 
@@ -24,11 +24,17 @@ different route and compares it with the generated tables:
 The ranking is deliberately not imported from the generator: a change
 there must not silently change what it is checked against.
 
-Two cells can be too close to call: the two files do not trace a shared
-border identically, so when two countries each hold half a cell the
-routes can disagree by the width of a line. Such a cell is reported, not
-failed, when the winner's lead is under `--too-close` of the cell. Every
-other difference fails the run.
+A cell can be too close to call: the two files do not trace a shared
+border identically, so when two units each hold half a cell the routes
+can disagree by the width of a line. Such a cell is reported, not failed,
+only when the table holds the recomputation's runner-up and the winner's
+lead over it is under `--too-close` of the cell. Every other difference
+fails the run, and so does an input that codes no cell at all.
+
+Not checked: the district. GAUL has no second file below level 2 to
+recompute it from. The loaders and the supplement polygons are shared
+with the generator, so the cells assigned from the supplement are not
+checked by a different route.
 
 Reads only. Exits 1 on any difference that is not too close to call.
 
@@ -89,14 +95,16 @@ def _true_area(sliver) -> float:
     return sliver.area * math.cos(math.radians(sliver.centroid.y))
 
 
-def country_and_admin1(
-    cell, polys: list, units: list[tuple[int, int]], indices: list[int],
-) -> tuple[int, int, float, float]:
-    """The country covering most of the cell, and its largest admin-1 unit.
+Ranked = list[tuple[int, float]]
 
-    Returns (country, admin1, country_lead, admin1_lead). A lead is the
-    winner's true area minus the runner-up's, as a share of the cell.
-    (-1, -1, 0, 0) when nothing covers the cell.
+
+def rank_cell(
+    cell, polys: list, units: list[tuple[int, int]], indices: list[int],
+) -> tuple[Ranked, dict[int, Ranked]]:
+    """True area per country, and per admin-1 unit inside each country.
+
+    Both are ranked largest first; an exact tie goes to the lower code.
+    Areas are shares of the cell. Empty when nothing covers the cell.
     """
     by_country: Counter[int] = Counter()
     by_admin1: dict[int, Counter[int]] = {}
@@ -107,55 +115,146 @@ def country_and_admin1(
         country, admin1 = units[idx]
         by_country[country] += area
         by_admin1.setdefault(country, Counter())[admin1] += area
-    if not by_country:
-        return -1, -1, 0.0, 0.0
-
     cell_area = _true_area(cell)
 
-    def lead(ranked: list[tuple[int, float]]) -> float:
-        second = ranked[1][1] if len(ranked) > 1 else 0.0
-        return (ranked[0][1] - second) / cell_area
+    def ranked(areas: Counter[int]) -> Ranked:
+        return sorted(
+            ((code, area / cell_area) for code, area in areas.items()),
+            key=lambda item: (-item[1], item[0]),
+        )
 
-    countries = by_country.most_common()
-    country = countries[0][0]
-    admin1s = by_admin1[country].most_common()
-    return country, admin1s[0][0], lead(countries), lead(admin1s)
+    return ranked(by_country), {c: ranked(a) for c, a in by_admin1.items()}
+
+
+def _verdict(have: int, ranking: Ranked, too_close: float) -> tuple[str, float]:
+    """Compare one generated code with a ranking: agrees, too_close or differs.
+
+    Too close means only this: the table holds the runner-up, and the
+    winner leads it by less than ``too_close`` of the cell. A code that is
+    not in the ranking at all, or a ranking with nothing in it, differs.
+    """
+    if not ranking:
+        return ("agrees" if have == -1 else "differs"), 0.0
+    winner, winner_share = ranking[0]
+    if have == winner:
+        return "agrees", 0.0
+    if len(ranking) > 1 and have == ranking[1][0]:
+        lead = winner_share - ranking[1][1]
+        return ("too_close" if lead < too_close else "differs"), lead
+    lead = winner_share - (ranking[1][1] if len(ranking) > 1 else 0.0)
+    return "differs", lead
+
+
+def judge_cell(
+    have: tuple[int, int],
+    countries: Ranked,
+    admin1s: dict[int, Ranked],
+    too_close: float,
+) -> dict | None:
+    """None when the generated pair stands; otherwise what differs and how.
+
+    The admin-1 unit is judged inside the country the table holds, so a
+    cell whose country is too close to call still has its admin-1 unit
+    checked.
+    """
+    country_verdict, country_lead = _verdict(have[0], countries, too_close)
+    recomputed_country = countries[0][0] if countries else -1
+    if country_verdict == "differs":
+        recomputed_admin1 = (
+            admin1s[recomputed_country][0][0] if countries else -1
+        )
+        return {
+            "level": "country", "status": "differs", "lead": country_lead,
+            "recomputed": {"gaul0_code": recomputed_country,
+                           "gaul1_code": recomputed_admin1},
+        }
+    within = admin1s.get(have[0], [])
+    admin1_verdict, admin1_lead = _verdict(have[1], within, too_close)
+    recomputed = {
+        "gaul0_code": recomputed_country,
+        "gaul1_code": within[0][0] if within else -1,
+    }
+    if admin1_verdict == "differs":
+        return {"level": "admin1", "status": "differs", "lead": admin1_lead,
+                "recomputed": recomputed}
+    if country_verdict == "too_close":
+        return {"level": "country", "status": "too_close",
+                "lead": country_lead, "recomputed": recomputed}
+    if admin1_verdict == "too_close":
+        return {"level": "admin1", "status": "too_close",
+                "lead": admin1_lead, "recomputed": recomputed}
+    return None
 
 
 def _self_test() -> int:
-    """Prove the check can see the defect it exists for.
+    """Prove the check can see the defect it exists for, and can fail.
 
-    ADR-039's amendment of 2026-12-07 gave the example: a cell that is 40%
-    one unit of country A and 30% + 30% two units of country B. The rule
+    The drill cell follows the example in ADR-039's amendment of
+    2026-12-07: 40% one unit of country A, and two units of country B that
+    are each smaller (35% and 25%) and together larger. The rule
     "largest single unit" gives A. The country covering most of the cell
-    is B. If this function does not answer B, a clean result from the
-    script means nothing.
+    is B. If the ranking does not answer B, a clean result from the script
+    means nothing.
+
+    The second half drills the comparison, where a check can pass for the
+    wrong reason: a table value that is not the runner-up, a cell nothing
+    covers, and a near-tie must each come out as the docstring says.
     """
     cell = shapely_box(0.0, 0.0, 0.5, 0.5)
     polys = [
-        shapely_box(0.0, 0.0, 0.20, 0.5),   # country 1, unit 10: 40%
-        shapely_box(0.20, 0.0, 0.35, 0.5),  # country 2, unit 20: 30%
-        shapely_box(0.35, 0.0, 0.50, 0.5),  # country 2, unit 21: 30%
+        shapely_box(0.0, 0.0, 0.20, 0.5),    # country 1, unit 10: 40%
+        shapely_box(0.20, 0.0, 0.375, 0.5),  # country 2, unit 20: 35%
+        shapely_box(0.375, 0.0, 0.50, 0.5),  # country 2, unit 21: 25%
     ]
     units = [(1, 10), (2, 20), (2, 21)]
-    country, admin1, c_lead, _ = country_and_admin1(cell, polys, units, [0, 1, 2])
+    countries, admin1s = rank_cell(cell, polys, units, [0, 1, 2])
     largest_single = max(
         range(3), key=lambda i: cell.intersection(polys[i]).area,
     )
     log.info(
-        "self-test: country by summed area = %d (lead %.2f); "
-        "country of the largest single unit = %d",
-        country, c_lead, units[largest_single][0],
+        "self-test: country by summed area = %d; country of the largest "
+        "single unit = %d", countries[0][0], units[largest_single][0],
     )
-    if country != 2 or admin1 not in (20, 21) or units[largest_single][0] != 1:
-        log.error(
-            "SELF-TEST FAILED: the check does not separate 'country "
-            "covering most of the cell' from 'country of the largest "
-            "single unit'. A clean result from it would be meaningless."
-        )
+    failures = []
+    if countries[0][0] != 2 or units[largest_single][0] != 1:
+        failures.append("the ranking does not separate 'country covering "
+                        "most of the cell' from 'country of the largest "
+                        "single unit'")
+
+    near_tie: Ranked = [(1, 0.50002), (2, 0.49998)]
+    near_units = {1: [(10, 0.50002)], 2: [(20, 0.49998)]}
+    cases = [
+        ("the old rule's answer on the drill cell",
+         judge_cell((1, 10), countries, admin1s, 1e-4), "differs"),
+        ("the right answer on the drill cell",
+         judge_cell((2, 20), countries, admin1s, 1e-4), None),
+        ("a near-tie with the runner-up in the table",
+         judge_cell((2, 20), near_tie, near_units, 1e-4), "too_close"),
+        ("a near-tie with a third country in the table",
+         judge_cell((3, 30), near_tie, near_units, 1e-4), "differs"),
+        ("a near-tie with a third country that is in the cell",
+         judge_cell((3, 30),
+                    [(1, 0.49996), (2, 0.49994), (3, 0.0001)],
+                    {1: [(10, 0.49996)], 2: [(20, 0.49994)],
+                     3: [(30, 0.0001)]}, 1e-4), "differs"),
+        ("a coded cell that nothing covers",
+         judge_cell((1, 10), [], {}, 1e-4), "differs"),
+        ("an uncoded cell that nothing covers",
+         judge_cell((-1, -1), [], {}, 1e-4), None),
+        ("the right country with a unit of another country",
+         judge_cell((2, 10), countries, admin1s, 1e-4), "differs"),
+    ]
+    for name, got, want in cases:
+        status = got["status"] if got else None
+        if status != want:
+            failures.append(f"{name}: got {status}, want {want}")
+    if failures:
+        for failure in failures:
+            log.error("SELF-TEST FAILED: %s", failure)
+        log.error("A clean result from this script would be meaningless.")
         return 1
-    log.info("SELF-TEST PASSED: the two rules differ on the drill cell, "
-             "and the check answers with the summed-area country.")
+    log.info("SELF-TEST PASSED: the ranking answers with the summed-area "
+             "country, and the comparison fails where it must.")
     return 0
 
 
@@ -230,25 +329,29 @@ def main() -> int:
     for gid, lon, lat in cells:
         cell = shapely_box(lon - 0.25, lat - 0.25, lon + 0.25, lat + 0.25)
         idx = [int(i) for i in tree.query(cell, predicate="intersects")]
-        country, admin1, c_lead, a_lead = country_and_admin1(
-            cell, polys, units, idx,
-        )
+        countries, admin1s = rank_cell(cell, polys, units, idx)
         have = (generated["gaul0_code"].get(gid, -1),
                 generated["gaul1_code"].get(gid, -1))
-        if country != -1:
+        if countries:
             coded += 1
-        if (country, admin1) == have:
+        finding = judge_cell(have, countries, admin1s, args.too_close)
+        if finding is None:
             continue
-        country_differs = country != have[0]
         row = {
             "gid": gid, "lon": lon, "lat": lat,
             "delivered": gid in delivered,
-            "level": "country" if country_differs else "admin1",
             "generated": {"gaul0_code": have[0], "gaul1_code": have[1]},
-            "recomputed": {"gaul0_code": country, "gaul1_code": admin1},
-            "lead": c_lead if country_differs else a_lead,
+            **finding,
         }
-        (too_close if row["lead"] < args.too_close else differing).append(row)
+        (too_close if row["status"] == "too_close" else differing).append(row)
+
+    if coded == 0:
+        log.error(
+            "FAIL: the recomputation gave no cell a country (%d cells, %d "
+            "polygons). The inputs are empty or do not overlap; nothing "
+            "was checked.", len(cells), len(polys),
+        )
+        return 1
 
     def count(rows: list[dict], level: str, *, delivered_only: bool) -> int:
         return sum(

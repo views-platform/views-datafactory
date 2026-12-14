@@ -409,8 +409,9 @@ states that changed and units GAUL codes separately.
 - *Grid-to-administrative-unit reconciliation* (`sum over pgids assigned to country X = CM`) holds
   for features derived from cells. For features of event sources it no longer holds and is not
   checked: the country table is not the sum of its cells there.
-- **Invariant 1 gains one equation for event features:** every event is in exactly one country row,
-  or in the reported count of events without a country. World totals in the grid and in the tables
+- **Invariant 1 gains one equation for event features:** every row of the event table (an event, or
+  one share of a spread or temporally split event) is in exactly one country row, or among the
+  reported rows without a country. The `count` features count rows, in the tables as in the grid. World totals in the grid and in the tables
   are equal up to that count.
 - **Invariant 2 is unchanged.** The admin-1 table still sums exactly to the country table, for
   event features and cell-derived features alike.
