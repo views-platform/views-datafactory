@@ -308,3 +308,31 @@ tables it reports 288 and 771 and fails, as it must.
   answers.
 - ADR-039, ADR-040, ADR-043, ADR-044, ADR-048, ADR-049, ADR-055, ADR-057.
 - Measurements of 2026-12-14 are recorded on #763.
+
+## Amendment 2026-12-14: four corrections from planning the implementation
+
+Made the day the ADR was accepted, after the code was mapped and the plan reviewed (#775). The
+decision does not change.
+
+1. **Rows, not events.** *Consequences* says every event is in exactly one country row. A spread or
+   temporally split event has several rows, and the `count` features count rows, in the tables as
+   in the grid. The accounting is per row: every row is in exactly one country row, or among the
+   rows without a country.
+2. **Where the pieces live.** *Implementation Notes* put the location function in the viewpoint
+   builders and carried the tables through assembly. Instead: a script computes a lookup table from
+   coordinates to units, as the cell labels are computed, and the builders read it, so no boundary
+   file is read inside the installed packages. The compile step writes the tables and the reference
+   export reads them directly, checks that they belong to the store it is exporting, and applies
+   the store's published month bounds.
+3. **A unit too small to have a cell.** An imprecise event whose own admin-1 unit or country labels
+   no cell is not spread. It stays in the cell its coordinates are in. Today it is spread over a
+   neighbouring unit.
+4. **Old provinces.** UCDP codes an event in a province that has since changed at the seat of the
+   old province, with the borders of the time. Its admin-1 unit here is the GAUL 2024 unit
+   containing that point. This is the admin-1 form of clause 5 and is not checked against any
+   outside source.
+
+Also settled in planning: an event without coordinates has no unit; a point exactly on a shared
+boundary goes to the lower code; the two columns on every row are named `unit_gaul0_code` and
+`unit_gaul1_code`, because for a share of a spread country-level event the admin-1 code is the unit
+the share counts toward, not the event's own.
