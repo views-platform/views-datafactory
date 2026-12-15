@@ -22,7 +22,9 @@ import io
 import json
 import logging
 import warnings
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -72,6 +74,10 @@ class ServedCounts(NamedTuple):
     columns: dict[str, np.ndarray]
     #: Where they were read from, for messages.
     location: str
+    #: GAUL code and name of each country that has events and no cell on
+    #: the grid, as the reference set lists them. Such a country has a row
+    #: in the served table and can have none in the reader's output.
+    without_cells: Mapping[int, str] = MappingProxyType({})
 
 
 def reference_location(
@@ -289,6 +295,79 @@ def served_event_counts(
         table.column("country_id").to_numpy().astype(np.int64),
         columns,
         shown,
+        _countries_without_cells(index, shown),
+    )
+
+
+def _countries_without_cells(index: dict, shown: str) -> dict[int, str]:
+    """The countries the index lists as having events and no cell.
+
+    Raises:
+        ValueError: The index lists them in another form than code to name.
+    """
+    units = (index.get("event_columns") or {}).get("units_without_cells")
+    listed = (units or {}).get("countries") if isinstance(units, dict) else None
+    if listed is None:
+        return {}
+    try:
+        return {int(code): str(name) for code, name in dict(listed).items()}
+    except (TypeError, ValueError):
+        msg = (
+            f"{INDEX_FILE} at {shown} does not list its countries without "
+            "cells as code to name (event_columns.units_without_cells."
+            "countries)."
+        )
+        raise ValueError(msg) from None
+
+
+def warn_of_countries_without_cells(
+    table: pd.DataFrame, served: ServedCounts, month_id_epoch: int,
+    stacklevel: int = 3,
+) -> None:
+    """Say which countries with events ``table`` leaves out, and their totals.
+
+    ``table`` has a row for each country with a cell in the requested
+    region. A country with events and no cell on the grid can have no row,
+    so its events are in no row the caller gets, where they used to be in a
+    neighbour's (#797). Rows are not added for them: a row without cells
+    has no value in the columns summed over cells, and a caller that fills
+    empty values with zero would read that as an observation.
+
+    Warns once, naming the countries that have a non-zero value in an event
+    column of ``table`` in the months of ``table``, with their sum per
+    column. Says nothing when there is none.
+    """
+    columns = [c for c in table.columns if c in served.columns]
+    if not columns or len(table) == 0 or not served.without_cells:
+        return
+    shift = (month_id_epoch - VIEWS_EPOCH_YEAR) * 12
+    months = np.unique(
+        table.index.get_level_values("month_id").to_numpy().astype(np.int64),
+    ) + shift
+    theirs = np.isin(served.month_ids, months) & np.isin(
+        served.country_ids, np.fromiter(served.without_cells, dtype=np.int64),
+    )
+    values = np.column_stack([served.columns[c][theirs] for c in columns])
+    codes = served.country_ids[theirs]
+    left_out = sorted({int(c) for c in codes[(values != 0).any(axis=1)]})
+    if not left_out:
+        return
+    names = [f"{served.without_cells[c]} (code {c})" for c in left_out]
+    shown = "; ".join(names[:10]) + (
+        f"; and {len(names) - 10} more" if len(names) > 10 else ""
+    )
+    totals = ", ".join(
+        f"{values[np.isin(codes, left_out), i].sum():,.0f} {column}"
+        for i, column in enumerate(columns)
+    )
+    one = len(left_out) == 1
+    warnings.warn(
+        f"{len(left_out)} {'country' if one else 'countries'} with events "
+        f"in the months read {'has' if one else 'have'} no cell on the grid "
+        f"and so no row here: {shown}. Together they hold {totals}. Rows are "
+        f"returned for countries with a cell in the region; these "
+        f"countries' totals are in {COUNTRY_TABLE} at {served.location}.",
+        stacklevel=stacklevel,
     )
 
 

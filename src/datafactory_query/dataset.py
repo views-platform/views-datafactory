@@ -339,9 +339,14 @@ def load_dataset(
             )
         if served_counts is None:
             return by_label
-        from datafactory_query.event_counts import with_event_counts
+        from datafactory_query.event_counts import (
+            warn_of_countries_without_cells,
+            with_event_counts,
+        )
 
-        return with_event_counts(by_label, served_counts, month_id_epoch)
+        counted = with_event_counts(by_label, served_counts, month_id_epoch)
+        warn_of_countries_without_cells(counted, served_counts, month_id_epoch)
+        return counted
 
     # output_format == "dataframe"
     return grid_to_dataframe(

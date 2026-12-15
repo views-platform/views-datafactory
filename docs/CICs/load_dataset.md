@@ -133,6 +133,7 @@ into a `FileNotFoundError`.
 | `country_month`: the store's metadata or reference set unreadable | `FileNotFoundError` naming the file and the HTTP status when known; `PermissionError` on 401. The underlying error is not chained, because it repeats the URL with its credentials — loud |
 | `country_month`: reference set of another store, or without event columns | `ValueError` — loud |
 | `country_month` on a store older than 1.2.0 or an npy directory | `UserWarning`; event features are sums over cells by label — **loud but not fatal** |
+| `country_month`: a country with events in the months and event features read has no cell on the grid | `UserWarning` naming the countries (code and name) and their totals per event feature; no row is added for them — **loud but not fatal** |
 | Remote store unreachable / 401 | Underlying transport error, with credentials redacted from the message (`datafactory_http.retry`) |
 
 The two warning cases are deliberately not exceptions: a consumer may legitimately want a

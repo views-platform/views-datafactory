@@ -38,8 +38,11 @@ class OutputFormat(StrEnum):
       ``(month_id, priogrid_id)`` MultiIndex, one column per
       feature.
     - ``COUNTRY_MONTH``: a ``pandas.DataFrame`` with a
-      ``(month_id, country_id)`` MultiIndex — grid cells summed
-      per country for declared-extensive features (ADR-048).
+      ``(month_id, country_id)`` MultiIndex, one row per country with
+      a cell in the region, for declared-extensive features
+      (ADR-048). UCDP and ACLED features are each country's own
+      event totals, read from the store's reference set (ADR-058);
+      the others are summed over the country's cells.
     """
 
     FEATURE_FRAME = "feature_frame"
