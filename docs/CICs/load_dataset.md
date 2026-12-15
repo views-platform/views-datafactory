@@ -133,11 +133,15 @@ into a `FileNotFoundError`.
 | `country_month`: the store's metadata or reference set unreadable | `FileNotFoundError` naming the file and the HTTP status when known; `PermissionError` on 401. The underlying error is not chained, because it repeats the URL with its credentials — loud |
 | `country_month`: reference set of another store, or without event columns | `ValueError` — loud |
 | `country_month` on a store older than 1.2.0 or an npy directory | `UserWarning`; event features are sums over cells by label — **loud but not fatal** |
-| `country_month`: a country with events in the months and event features read has no cell on the grid | `UserWarning` naming the countries (code and name) and their totals per event feature; no row is added for them — **loud but not fatal** |
+| `country_month` for a whole-world region (`global`, `land`, `land_gaul`): countries with events in the months and event features read have no cell on the grid | `UserWarning` naming them (code and name; the first ten, then how many more) with one total per event feature for all of them together; no row is added — **loud but not fatal**. For a smaller region nothing is said |
+| `country_month`: the reference set lists its countries without cells in another form than code to name | `ValueError` — loud |
 | Remote store unreachable / 401 | Underlying transport error, with credentials redacted from the message (`datafactory_http.retry`) |
 
-The two warning cases are deliberately not exceptions: a consumer may legitimately want a
-window that overhangs coverage. What is forbidden is *silence* (ADR-011).
+The warning cases are deliberately not exceptions: a consumer may legitimately want a
+window that overhangs coverage, an older store, or the world's rows without the countries
+that have no cell. What is forbidden is *silence* (ADR-011). A caller that turns warnings
+into errors gets an exception from each of them; all but the older-store warning are
+raised after the grid has been read.
 
 ---
 

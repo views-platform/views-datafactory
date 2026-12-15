@@ -310,7 +310,9 @@ def _countries_without_cells(index: dict, shown: str) -> dict[int, str]:
     if listed is None:
         return {}
     try:
-        return {int(code): str(name) for code, name in dict(listed).items()}
+        if not isinstance(listed, dict):
+            raise TypeError
+        return {int(code): str(name) for code, name in listed.items()}
     except (TypeError, ValueError):
         msg = (
             f"{INDEX_FILE} at {shown} does not list its countries without "
@@ -334,8 +336,13 @@ def warn_of_countries_without_cells(
     empty values with zero would read that as an observation.
 
     Warns once, naming the countries that have a non-zero value in an event
-    column of ``table`` in the months of ``table``, with their sum per
-    column. Says nothing when there is none.
+    column of ``table`` in the months of ``table`` (the first ten by code,
+    then how many more), with one sum per column over all of them together.
+    Says nothing when there is none. A listed country that does have a row
+    in ``table`` is not named: its events are in that row.
+
+    The caller decides whether the question makes sense for its region:
+    ``load_dataset`` asks only for a region that covers the whole world.
     """
     columns = [c for c in table.columns if c in served.columns]
     if not columns or len(table) == 0 or not served.without_cells:
@@ -346,6 +353,10 @@ def warn_of_countries_without_cells(
     ) + shift
     theirs = np.isin(served.month_ids, months) & np.isin(
         served.country_ids, np.fromiter(served.without_cells, dtype=np.int64),
+    )
+    theirs &= ~np.isin(
+        served.country_ids,
+        table.index.get_level_values("country_id").to_numpy().astype(np.int64),
     )
     values = np.column_stack([served.columns[c][theirs] for c in columns])
     codes = served.country_ids[theirs]

@@ -40,9 +40,11 @@ class OutputFormat(StrEnum):
     - ``COUNTRY_MONTH``: a ``pandas.DataFrame`` with a
       ``(month_id, country_id)`` MultiIndex, one row per country with
       a cell in the region, for declared-extensive features
-      (ADR-048). UCDP and ACLED features are each country's own
-      event totals, read from the store's reference set (ADR-058);
-      the others are summed over the country's cells.
+      (ADR-048). On a store of contract 1.2.0 or later, UCDP and
+      ACLED features are each country's own event totals, read from
+      the store's reference set (ADR-058); on an older store they
+      are sums over cells, with a warning. The other features are
+      summed over the country's cells.
     """
 
     FEATURE_FRAME = "feature_frame"

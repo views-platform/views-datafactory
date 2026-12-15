@@ -105,10 +105,28 @@ class TestWhichCountriesAreNamed:
         )
         assert "Together they hold 1 ged_sb_best, 0 acled_count." in message
 
-    def test_a_column_summed_over_cells_is_not_looked_at(self) -> None:
-        frame = _frame([JAN]).assign(pop_count=np.float32(5))
-        (message,) = _messages(frame, _served())
-        assert "pop_count" not in message
+    def test_a_country_with_cells_outside_the_region_is_not_named(self) -> None:
+        """It has events and no row here, but it is not without a cell: it
+        is missing because of the region. Only the listed ones are named."""
+        served = _served()
+        elsewhere = ServedCounts(
+            np.append(served.month_ids, JAN), np.append(served.country_ids, 5),
+            {c: np.append(v, 3.0) for c, v in served.columns.items()},
+            served.location, served.without_cells,
+        )
+        (message,) = _messages(_frame([JAN, FEB]), elsewhere)
+        assert "code 5" not in message
+        assert "Together they hold 1 ged_sb_best." in message
+
+    def test_a_listed_country_that_has_a_row_is_not_named(self) -> None:
+        """Its events are in that row; "no row here" would be false."""
+        index = pd.MultiIndex.from_product(
+            [[JAN], [1, 2, 9]], names=["month_id", "country_id"],
+        )
+        frame = pd.DataFrame(
+            {"ged_sb_best": np.zeros(3, dtype=np.float32)}, index=index,
+        )
+        assert _messages(frame, _served()) == []
 
     def test_months_on_another_epoch_are_matched(self) -> None:
         frame = _frame([2020 * 12 + 1])
@@ -164,7 +182,10 @@ class TestTheListComesFromTheReferenceSet:
         assert served is not None
         assert dict(served.without_cells) == {}
 
-    @pytest.mark.parametrize("countries", [{"nine": "Smallland"}, ["9"], "9"])
+    @pytest.mark.parametrize("countries", [
+        {"nine": "Smallland"}, ["9"], "9", [], ["19", "28"],
+        [["9", "Smallland"]], 9,
+    ])
     def test_a_list_in_another_form_is_refused(
         self, tmp_path: Path, countries: object,
     ) -> None:
@@ -216,3 +237,54 @@ class TestLoadDatasetSaysItAndAddsNoRow:
             warnings.simplefilter("always")
             load_dataset(region="global", output_format=fmt, data_dir=str(store))
         assert not [w for w in caught if "no cell on the grid" in str(w.message)]
+
+    def test_months_on_another_epoch_still_find_them(self, store: Path) -> None:
+        with pytest.warns(UserWarning, match=r"Smallland \(code 9\)"):
+            load_dataset(
+                region="global", output_format="country_month",
+                data_dir=str(store), month_id_epoch=0,
+            )
+
+
+class TestOnlyARegionThatCoversTheWorld:
+    """In a request for one country or one macro region every country
+    outside it is missing too. Naming the few without a cell would say
+    nothing, and it would say it on nearly every call."""
+
+    @pytest.fixture
+    def store(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        _reference(tmp_path / "reference")
+        # The small store's four cells stand for whatever region is asked.
+        monkeypatch.setattr(
+            "datafactory_query.dataset.load_region_pgids",
+            lambda region, **kwargs: {1, 2, 3, 4},
+        )
+        return _tiny_store(tmp_path / "grid.zarr")
+
+    def _said(self, store: Path, region: str) -> list[str]:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            out = load_dataset(
+                region=region, output_format="country_month", data_dir=str(store),
+            )
+        assert out["ged_sb_best"].tolist() == [7, 5, 0, 2]
+        return [
+            str(w.message) for w in caught
+            if "no cell on the grid" in str(w.message)
+        ]
+
+    @pytest.mark.parametrize("region", ["global", "land", "land_gaul"])
+    def test_a_whole_world_region_is_told(self, store: Path, region: str) -> None:
+        (message,) = self._said(store, region)
+        assert "Smallland (code 9)" in message
+
+    @pytest.mark.parametrize(
+        "region", ["africa", "Ethiopia", "africa_me_legacy", "europe"],
+    )
+    def test_a_smaller_region_is_not(self, store: Path, region: str) -> None:
+        assert self._said(store, region) == []
+
+    def test_the_whole_world_regions_are_these_three(self) -> None:
+        from datafactory_query.regions import WHOLE_WORLD_REGIONS
+
+        assert WHOLE_WORLD_REGIONS == ("global", "land", "land_gaul")
