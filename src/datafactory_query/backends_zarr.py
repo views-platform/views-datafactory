@@ -129,20 +129,22 @@ def _resolve_storage_options(
 def _refused_credentials(exc: BaseException) -> bool:
     """True when the HTTP library reports status 401 for ``exc``.
 
-    The status is read from the error, or from the error that caused it.
-    It is never read from the error's text: the text repeats the store's
-    URL, and a port such as 40193 or a path such as ``/v401/`` holds the
-    digits too, so every failure at such an address read as refused
-    credentials (#789).
+    The status is read from the error, or from the error it was raised
+    from. It is never read from the error's text: the text repeats the
+    store's URL, and a port such as 40193 or a path such as ``/v401/``
+    holds the digits too, so every failure at such an address read as
+    refused credentials (#789).
+
+    Only ``__cause__`` is followed, never ``__context__``. The context is
+    whatever error was being handled when this one was raised: a caller
+    that falls back to a second store while handling the first store's
+    refusal would have that refusal in the context of every error from the
+    second store.
     """
-    seen: BaseException | None = exc
-    for _ in range(4):
-        if seen is None:
-            return False
-        if getattr(seen, "status", None) == 401:
-            return True
-        seen = seen.__cause__ or seen.__context__
-    return False
+    return any(
+        getattr(error, "status", None) == 401
+        for error in (exc, exc.__cause__)
+    )
 
 
 def _load_grid_from_zarr(

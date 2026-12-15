@@ -61,6 +61,28 @@ def test_another_status_under_a_path_holding_401_is_not(
     assert not isinstance(caught.value, PermissionError), caught.value
 
 
+def test_another_store_tried_while_handling_a_refusal_is_judged_alone(
+    server,
+) -> None:
+    """A caller falls back to a mirror when the first store refuses it. The
+    mirror's own failure is not a refusal, although the first store's 401
+    is the error being handled when it is raised."""
+    handler, base = server
+    handler.status = 401
+    with pytest.raises(Exception) as caught:  # noqa: PT011
+        try:
+            _load_grid_from_zarr(f"{base}/grid.zarr", storage_options={})
+        except PermissionError:
+            handler.status = 500
+            _load_grid_from_zarr(f"{base}/mirror.zarr", storage_options={})
+    assert not isinstance(caught.value, PermissionError), caught.value
+    assert getattr(caught.value, "status", None) == 500
+
+
+# The next two already held before #789: zarr turns a 404 and a refused
+# connection into "group not found", which never went through the text
+# rule. They are here so that the whole behaviour at such an address is
+# written in one place.
 def test_a_missing_store_under_a_path_holding_401_is_a_missing_store(
     server,
 ) -> None:
@@ -70,12 +92,11 @@ def test_a_missing_store_under_a_path_holding_401_is_a_missing_store(
         _load_grid_from_zarr(f"{base}/v401/grid.zarr", storage_options={})
 
 
-def test_nothing_listening_under_a_path_holding_401_is_not_a_refusal() -> None:
+def test_nothing_listening_under_a_path_holding_401_is_a_missing_store() -> None:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    with pytest.raises(FileNotFoundError) as caught:
+    with pytest.raises(FileNotFoundError, match="not found or invalid"):
         _load_grid_from_zarr(
             f"http://127.0.0.1:{port}/v401/grid.zarr", storage_options={},
         )
-    assert not isinstance(caught.value, PermissionError), caught.value

@@ -1892,6 +1892,22 @@ class TestZarrAuthErrorMapping:
         ):
             _load_grid_from_zarr("http://fake/grid.zarr")
 
+    def test_a_refusal_being_handled_when_the_error_is_raised_is_not_its_cause(
+        self,
+    ) -> None:
+        """``__context__`` is the error under way, not the reason."""
+        from unittest.mock import patch
+
+        from datafactory_query.backends_zarr import _load_grid_from_zarr
+
+        unrelated = OSError("connection reset")
+        unrelated.__context__ = _http_error(401)
+        with (
+            patch("xarray.open_zarr", side_effect=unrelated),
+            pytest.raises(FileNotFoundError, match="Cannot open zarr store"),
+        ):
+            _load_grid_from_zarr("http://fake/grid.zarr")
+
     def test_a_status_401_in_the_text_alone_is_not_a_refusal(self) -> None:
         """What the old rule did: it read the text."""
         from unittest.mock import patch
