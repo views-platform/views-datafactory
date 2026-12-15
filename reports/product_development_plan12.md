@@ -9,6 +9,13 @@
 
 ## v1.24 Addendum (2026-12-15)
 
+**v1.24.1 (2026-12-16), one fix.** The first run of v1.24.0 on the server stopped in the ACLED
+step: the new country check took ACLED's four areas at sea (Atlantic Ocean, Indian Ocean,
+Mediterranean Sea, Pacific Ocean) for countries without a unit. The check now sets named areas
+at sea aside; a name not on the list still stops the run (#828). The laptop's ACLED data, on
+which the check had been measured, holds none of the four names. The corrected check was run
+on the server's own event file before this release. Nothing under `src/` changes.
+
 **v1.24.0 (events are counted where they happened).** Epic #775, ADR-058, found as #763. Published
 to PyPI before the server is redeployed, so that no consumer environment keeps an older reader when
 the corrected labels are served.

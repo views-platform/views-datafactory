@@ -62,7 +62,10 @@ class TestTheJudgement:
         counts[("country 7", ver.NO_UNIT)] = 25
         failures, _ = ver.judge(counts, max_disagreement=0.06,
                                 max_without_unit=0.5)
-        assert failures == ["most events of ['country 7'] have no unit at all"]
+        assert len(failures) == 1
+        assert failures[0].startswith(
+            "most events of ['country 7'] have no unit at all. ",
+        )
 
     def test_a_source_country_with_a_handful_of_events_is_not_judged(self) -> None:
         counts = _world(0.0)
@@ -85,7 +88,10 @@ class TestTheJudgement:
         counts = _world(0.0)
         counts[("an island", ver.NO_UNIT)] = ver.MIN_EVENTS_TO_JUDGE
         failures, _ = ver.judge(counts, max_disagreement=0.06)
-        assert failures == ["most events of ['an island'] have no unit at all"]
+        assert len(failures) == 1
+        assert failures[0].startswith(
+            "most events of ['an island'] have no unit at all. ",
+        )
         assert ver.MIN_EVENTS_TO_JUDGE == 20
 
     def test_no_unit_can_be_a_home_and_then_it_fails(self) -> None:
@@ -95,7 +101,10 @@ class TestTheJudgement:
         failures, stats = ver.judge(counts, max_disagreement=0.06,
                                     max_without_unit=0.5)
         assert stats["home"]["country 7"] == ver.NO_UNIT
-        assert failures == ["most events of ['country 7'] have no unit at all"]
+        assert len(failures) == 1
+        assert failures[0].startswith(
+            "most events of ['country 7'] have no unit at all. ",
+        )
 
     def test_an_event_without_a_unit_counts_as_outside_its_home(self) -> None:
         counts = _world(0.0)
@@ -134,6 +143,108 @@ class TestTheJudgement:
         assert ver.judge(shared(2), max_disagreement=0.06)[0] == []
         failures, _ = ver.judge(shared(3), max_disagreement=0.06)
         assert any("GAUL countries between them" in f for f in failures)
+
+
+def _with_oceans(counts: dict) -> dict:
+    """The server's ACLED data of 2026-12-15, in kind: areas at sea whose
+    events mostly have no unit, and a few on a coast (#828)."""
+    out = dict(counts)
+    out[("Pacific Ocean", ver.NO_UNIT)] = 1028
+    out[("Pacific Ocean", 100)] = 217
+    out[("Indian Ocean", ver.NO_UNIT)] = 791
+    out[("Indian Ocean", 101)] = 208
+    return out
+
+
+OCEANS = frozenset({"Pacific Ocean", "Indian Ocean"})
+
+
+class TestAreasAtSea:
+    """A source's country field can name areas that are not countries.
+    Their events lie in no GAUL unit, and that is right."""
+
+    def test_unnamed_they_stop_the_run_and_the_message_says_what_to_check(
+        self,
+    ) -> None:
+        failures, _ = ver.judge(
+            _with_oceans(_world(0.01)), max_disagreement=0.06,
+            max_without_unit=1.0,
+        )
+        assert len(failures) == 1
+        assert "['Indian Ocean', 'Pacific Ocean'] have no unit at all" in failures[0]
+        assert "--areas-at-sea" in failures[0]
+
+    def test_named_they_are_not_judged(self) -> None:
+        failures, stats = ver.judge(
+            _with_oceans(_world(0.01)), max_disagreement=0.06,
+            areas_at_sea=OCEANS,
+        )
+        assert failures == []
+        assert stats["at_sea"] == {
+            "Indian Ocean": (999, 791), "Pacific Ocean": (1245, 1028),
+        }
+
+    def test_their_events_count_in_no_share(self) -> None:
+        # The same numbers as the world without them: not in the events,
+        # not without a unit, not outside a home, not among the homes.
+        _, plain = ver.judge(_world(0.01), max_disagreement=0.06)
+        _, stats = ver.judge(
+            _with_oceans(_world(0.01)), max_disagreement=0.06,
+            areas_at_sea=OCEANS,
+        )
+        for key in ("events", "disagreement", "without_unit",
+                    "judged_source_countries", "distinct_homes"):
+            assert stats[key] == plain[key], key
+        assert stats["without_unit"] == 0
+
+    def test_many_events_at_sea_do_not_reach_the_bound_on_events_without_a_unit(
+        self,
+    ) -> None:
+        counts = _world(0.0)                      # 40,000 events
+        counts[("Pacific Ocean", ver.NO_UNIT)] = 5000
+        assert ver.judge(
+            counts, max_disagreement=0.06, areas_at_sea=OCEANS,
+        )[0] == []
+        failures, _ = ver.judge(counts, max_disagreement=0.06)
+        assert len(failures) == 2                 # no home, and over the bound
+
+    def test_only_the_named_areas_are_set_aside(self) -> None:
+        counts = _with_oceans(_world(0.01))
+        counts[("Red Sea", ver.NO_UNIT)] = 300
+        failures, _ = ver.judge(
+            counts, max_disagreement=0.06, max_without_unit=1.0,
+            areas_at_sea=OCEANS,
+        )
+        assert len(failures) == 1 and "['Red Sea'] have no unit" in failures[0]
+
+    def test_a_country_cannot_be_named_as_an_area_at_sea(self) -> None:
+        # The list must not become a way to stop the check from looking at
+        # a country: "country 3" has all its events in a GAUL unit.
+        failures, _ = ver.judge(
+            _world(0.01), max_disagreement=0.06,
+            areas_at_sea=frozenset({"country 3"}),
+        )
+        assert failures == [
+            "['country 3'] are named as areas at sea, but most of their "
+            "events lie in a GAUL unit",
+        ]
+
+    def test_half_at_sea_is_at_sea(self) -> None:
+        counts = _world(0.0)
+        counts[("Pacific Ocean", ver.NO_UNIT)] = 50
+        counts[("Pacific Ocean", 100)] = 50
+        assert ver.judge(
+            counts, max_disagreement=0.06, areas_at_sea=OCEANS,
+        )[0] == []
+
+    def test_a_named_area_with_a_handful_of_events_is_not_judged_either(
+        self,
+    ) -> None:
+        counts = _world(0.0)
+        counts[("Pacific Ocean", 100)] = 19
+        assert ver.judge(
+            counts, max_disagreement=0.06, areas_at_sea=OCEANS,
+        )[0] == []
 
 
 def _write_viewpoint(path: Path, rows: list[tuple[int, str | None, int]]) -> Path:
@@ -224,6 +335,18 @@ class TestOnAViewpoint:
                 [r[2] for r in rows] + [None], type=pa.int32()),
         }), path)
         assert ver.main(["--viewpoint", str(path), "--max-disagreement", "0.06"]) == 1
+
+    def test_the_areas_at_sea_can_be_named(self, tmp_path: Path) -> None:
+        rows = _events(0.0)                     # 3,000 events
+        rows += [(10**6 + k, "Pacific Ocean", ver.NO_UNIT) for k in range(40)]
+        path = _write_viewpoint(tmp_path / "vp.parquet", rows)
+        check = ["--viewpoint", str(path), "--max-disagreement", "0.06"]
+        assert ver.main(check) == 1
+        assert ver.main([*check, "--areas-at-sea", "Pacific Ocean"]) == 0
+        assert ver.main(
+            [*check, "--areas-at-sea", "Atlantic Ocean", "Pacific Ocean"],
+        ) == 0
+        assert ver.main([*check, "--areas-at-sea", "Atlantic Ocean"]) == 1
 
     def test_the_bound_on_events_without_a_unit_can_be_set(
         self, tmp_path: Path,
@@ -369,9 +492,17 @@ class TestTheAcledStep:
         assert calls[3][1] == [
             "--viewpoint", "viewpoint.parquet", "--id-field", "event_id_cnty",
             "--max-disagreement", "0.04", "--max-without-unit", "0.003",
+            "--areas-at-sea", "Atlantic Ocean", "Indian Ocean",
+            "Mediterranean Sea", "Pacific Ocean",
         ]
         assert pipeline.ACLED_MAX_COUNTRY_DISAGREEMENT == 0.04
         assert pipeline.ACLED_MAX_WITHOUT_UNIT == 0.003
+        # ACLED's areas at sea, as the server's data of 2026-12-15 has them
+        # (#828). The check does not judge them.
+        assert pipeline.ACLED_AREAS_AT_SEA == (
+            "Atlantic Ocean", "Indian Ocean", "Mediterranean Sea",
+            "Pacific Ocean",
+        )
 
     @pytest.mark.parametrize(("failing", "reached"), [
         ("generate", ["generate"]),
