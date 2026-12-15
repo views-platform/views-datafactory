@@ -26,13 +26,26 @@ STEPS = ("harvest", "consolidate", "viewpoint", "compile")
 
 #: The largest share of ACLED events that may lie in another GAUL country
 #: than their own country's home (verify_event_countries.py). Measured on
-#: 2026-12-14: 1.04% by the event's coordinates, 7.2% by the label of its
-#: grid cell. The bound sits between, so the label rule fails it.
+#: 2026-12-14 on the laptop's ACLED data, fetched in May 2026: 1.04% by the
+#: event's coordinates, 7.2% by the label of its grid cell. The bound sits
+#: between, so the label rule fails it.
 ACLED_MAX_COUNTRY_DISAGREEMENT = 0.04
 
 #: The largest share of ACLED events that may have no unit. Measured on
-#: 2026-12-14: 0.059%. An event without a unit is in no country's total.
+#: 2026-12-14 on the same data: 0.059%. An event without a unit is in no
+#: country's total. Events of the areas at sea below are not counted here.
 ACLED_MAX_WITHOUT_UNIT = 0.003
+
+#: Values of ACLED's ``country`` field that are areas at sea, not
+#: countries. Their events lie in no GAUL unit, which is right, so the
+#: country check does not judge them. The server's ACLED data of
+#: 2026-12-15 holds these four; the laptop's data of May 2026 held none,
+#: and the first server run of v1.24.0 stopped on them (#828). A new such
+#: name stops the run until it is added here, so that a real country
+#: without a unit cannot pass as one.
+ACLED_AREAS_AT_SEA = (
+    "Atlantic Ocean", "Indian Ocean", "Mediterranean Sea", "Pacific Ocean",
+)
 
 
 def _must_pass(name: str, exit_code: int) -> None:
@@ -83,6 +96,7 @@ def build_viewpoint_with_units(
         "--id-field", "event_id_cnty",
         "--max-disagreement", str(ACLED_MAX_COUNTRY_DISAGREEMENT),
         "--max-without-unit", str(ACLED_MAX_WITHOUT_UNIT),
+        "--areas-at-sea", *ACLED_AREAS_AT_SEA,
     ]))
     return result.n_events_output
 
