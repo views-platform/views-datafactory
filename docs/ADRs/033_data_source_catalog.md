@@ -428,23 +428,34 @@ round: first what we need to know, then what can be known, then what we do.
 
 - **What a delivery is.** Does the provider publish named releases, or one body of data that
   changes? What tells one delivery from another?
+- **What it covers and what it leaves out.** Which places, periods and kinds of record, where the
+  gaps are, and whether the coverage changes.
 - **When data arrives.** How long after the period it describes, on what rhythm, and with which
   interruptions.
 - **When a period is complete.** How we can tell that a month, or a year, has been delivered in
   full.
+- **How "not yet reported" differs from "nothing happened".** Whether the source marks a period it
+  has not covered yet, or whether both look the same.
 - **Whether published data changes.** Does the provider revise or remove what it has published,
   how far back, for how long, and how would we learn of it?
 - **When data is final, if it ever is.**
-- **What a fetch can be checked against.** A total, a count, a second copy: anything from outside
-  our own code.
+- **What a fetch, and what we publish from it, can be checked against.** A total, a count, a
+  second copy, the provider's own figures per country or year: anything from outside our own code.
 - **What the provider expects of us.** Terms of access, limits, and anything it has asked of us.
-- **What can change without notice.** Names, formats, schedules, and how we would notice.
+- **What can change without notice.** Names, formats, schedules, and what a value means or how it
+  is coded; and how we would notice.
 
-What a record and a value mean (definitions, units, precision) is needed too. The card's other
-sections hold it already.
+What a record and a value mean (definitions, units, and how precisely a record is placed in time
+and space) is needed too. The card's other sections hold it already.
 
 A source may need more than this list. Such a need is added to its card as a question, and to this
 list when a second source turns out to share it.
+
+**Who was asked.** The sessions of three consumers (views-postprocessing, the FAO API and the
+CRAF'd API) were shown the first eight on 2026-12-15 and each answered that the list is acceptable.
+Their additions are in it: coverage and its gaps, "not yet reported" against "nothing happened",
+checking what we publish and not only what we fetch, and a change of meaning under an unchanged
+name.
 
 **What this does not do.** It does not link a card's rows to this list by number or name. The
 list is short enough to hold in the head while reading a card. It does not ask for the other
