@@ -212,8 +212,8 @@ before any step runs.
 **ACLED API courtesy:** The ACLED harvester fetches data year-by-year.
 On monthly cron runs only the current year is fetched (~80 pages).
 Once a year the previous year is fetched one more time, so that all of
-December is in it (#814): by the first run on or after 21 January, which
-is the scheduled run. A run before that day keeps the year as it is. The
+December is in it (#814): by the first run on or after 20 January, in
+practice the scheduled run of the 21st. A run before that day keeps the year as it is. The
 extra fetch is about as large as a December run (~80 pages), on top of
 the few pages of the new year.
 A first harvest on a new server, or after a data wipe, has to fetch every
