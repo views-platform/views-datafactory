@@ -382,6 +382,11 @@ class TestFetchAcledGreen:
         assert e2["version"] == "2025_2025"
         assert e1["outcome"] == "success"
         assert e2["outcome"] == "success"
+        # The harvest names ACLED's id field to the id check (#821). Five
+        # distinct ids: no warning. Before, every fetch carried "Duplicate
+        # event IDs: 4 duplicates in 5 events".
+        assert e1["warnings"] == []
+        assert e2["warnings"] == []
 
     def test_skips_cached_years(
         self, tmp_path: Path,

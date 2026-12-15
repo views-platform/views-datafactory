@@ -71,6 +71,7 @@ def validate_events(
     field_types: dict[str, tuple[type, ...]],
     *,
     digest_fields: tuple[str, ...] = ("id", "best"),
+    id_field: str = "id",
 ) -> ValidationResult:
     """Validate raw events against a schema contract.
 
@@ -83,6 +84,8 @@ def validate_events(
         required_fields: Field names that must be present.
         field_types: Mapping of field name to acceptable types.
         digest_fields: Fields to include in the content digest.
+        id_field: The field holding an event's id in this source. UCDP calls
+            it ``id``; ACLED calls it ``event_id_cnty``.
 
     Returns:
         ValidationResult; caller decides whether to halt or continue.
@@ -115,10 +118,17 @@ def validate_events(
 
     # Check ID uniqueness (skip if ids are unhashable — type errors
     # will be caught by the per-event type check below)
-    ids = [ev.get("id") for ev in events]
+    ids = [ev.get(id_field) for ev in events]
     try:
         unique_ids = set(ids)
-        if len(unique_ids) != len(ids):
+        if unique_ids == {None}:
+            # Not "every event is a duplicate": the field named as the id is
+            # in no event, so nothing was checked. Until #821 this was the
+            # case for every ACLED fetch, and it was reported as duplicates.
+            warnings.append(
+                f"Cannot check ID uniqueness: no event has the field {id_field!r}"
+            )
+        elif len(unique_ids) != len(ids):
             n_dupes = len(ids) - len(unique_ids)
             warnings.append(
                 f"Duplicate event IDs: {n_dupes} duplicates in {len(ids)} events"

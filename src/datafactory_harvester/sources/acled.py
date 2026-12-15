@@ -874,6 +874,7 @@ def _fetch_single_year(
         REQUIRED_FIELDS,
         FIELD_TYPES,
         digest_fields=DIGEST_FIELDS,
+        id_field="event_id_cnty",
     )
 
     min_date, max_date = date_range(

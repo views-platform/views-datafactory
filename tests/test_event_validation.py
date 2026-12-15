@@ -144,3 +144,70 @@ class TestCompareSnapshotsCharacterization:
         result = compare_snapshots(old_path, new_events)
         assert result.n_revised == 1
         assert result.total_revision_magnitude > 0
+
+
+# ---------------------------------------------------------------------------
+# The id check reads the source's own id field (#821)
+# ---------------------------------------------------------------------------
+
+ACLED_REQUIRED: set[str] = {"event_id_cnty", "event_date", "fatalities"}
+ACLED_TYPES: dict[str, tuple[type, ...]] = {
+    "event_id_cnty": (str,),
+    "fatalities": (int,),
+}
+
+
+def _acled_events(ids: list[str]) -> list[dict]:
+    """Events shaped as ACLED's: the id is ``event_id_cnty``; no ``id``."""
+    return [
+        {"event_id_cnty": i, "event_date": "2026-01-02", "fatalities": 1}
+        for i in ids
+    ]
+
+
+def _validate_acled(ids: list[str], **kwargs: str) -> ValidationResult:
+    return validate_events(
+        _acled_events(ids),
+        ACLED_REQUIRED,
+        ACLED_TYPES,
+        digest_fields=("event_id_cnty", "fatalities"),
+        **kwargs,
+    )
+
+
+class TestIdFieldOfTheSource:
+    """Until #821 the check read ``id`` for every source. ACLED has no such
+    field, so every fetch was reported as all duplicates but one, and a real
+    repeated id could not be seen."""
+
+    def test_distinct_ids_give_no_warning(self) -> None:
+        result = _validate_acled(
+            ["SOM1", "SOM2", "SOM3"], id_field="event_id_cnty",
+        )
+        assert result.warnings == []
+
+    def test_a_repeated_id_is_counted(self) -> None:
+        result = _validate_acled(
+            ["SOM1", "SOM2", "SOM2", "SOM3"], id_field="event_id_cnty",
+        )
+        assert result.warnings == [
+            "Duplicate event IDs: 1 duplicates in 4 events",
+        ]
+
+    def test_a_field_no_event_has_is_named_not_counted_as_duplicates(
+        self,
+    ) -> None:
+        """The state before #821: the default ``id`` on ACLED's events."""
+        result = _validate_acled(["SOM1", "SOM2", "SOM3"])
+        assert result.warnings == [
+            "Cannot check ID uniqueness: no event has the field 'id'",
+        ]
+
+    def test_the_default_still_reads_id(self) -> None:
+        """UCDP's events, which the three UCDP harvesters pass unnamed."""
+        events = _make_events(3)
+        events[2]["id"] = events[0]["id"]
+        result = validate_events(events, REQUIRED, FIELD_TYPES)
+        assert result.warnings == [
+            "Duplicate event IDs: 1 duplicates in 3 events",
+        ]
