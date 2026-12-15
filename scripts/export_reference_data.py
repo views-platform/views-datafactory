@@ -930,13 +930,56 @@ VALID_MONTH_FIELDS = (
 )
 UCDP_SOURCE = "ucdp"
 
+#: What a source's last valid month is. The field has one name for every
+#: source and one meaning for each: only UCDP's is a declared complete month
+#: (ADR-052, amendment of 2026-12-13). A reader that cuts a column at its
+#: source's month must know which kind of month it is cutting at, so each
+#: source's entry carries its sentence.
+LAST_VALID_MONTH_IS = {
+    UCDP_SOURCE: (
+        "the last complete month, declared from UCDP's own update names. "
+        "The table's UCDP columns are zero after it."
+    ),
+    "acled": (
+        "the last month holding any ACLED event. No complete month is "
+        "declared for ACLED: this month can be one ACLED has reported only "
+        "in part, and then its counts are too low. The table's ACLED "
+        "columns are zero after it."
+    ),
+    "vdem": (
+        "the last month V-Dem observed. After it the table holds each "
+        "country's last values for as long as country_values.vdem.held "
+        "says, with their age in vdem_age_months."
+    ),
+    "shdi": (
+        "the last month of the last year GDL published. The table's SHDI "
+        "columns are empty after it."
+    ),
+    "ghspop": (
+        "the last month of the grid. Values after the provider's last "
+        "observed epoch are interpolated toward its projected epochs, "
+        "not observed."
+    ),
+    "ghsbuilts": (
+        "the last month of the grid. Values after the provider's last "
+        "observed epoch are interpolated toward its projected epochs, "
+        "not observed."
+    ),
+}
+#: Published for a source this exporter has no sentence for, so that a bound
+#: is never read as a complete month by default.
+LAST_VALID_MONTH_NOT_DESCRIBED = (
+    "not described by this exporter: do not read it as a complete month."
+)
+
 
 def valid_months(attrs: dict) -> dict:
     """The store's valid-month fields, copied as they are.
 
     ``last_valid_month_id`` is the base source's (UCDP's) last complete
     month; the two dicts hold one entry per other source. A field the store
-    does not publish is left out, not invented.
+    does not publish is left out, not invented; a month of 0 and an empty
+    dict are what the store says and are kept.
     """
     return {k: attrs[k] for k in VALID_MONTH_FIELDS if attrs.get(k) is not None}
 
@@ -950,6 +993,8 @@ def table_sources(columns: list[str], attrs: dict) -> dict[str, dict]:
     ``source_features`` lists every source but the base one, and the base
     source's are the event features that are not ACLED's (``event_features``).
     The months are the store's; a month the store does not state is left out.
+    A last valid month comes with what it is for that source
+    (``LAST_VALID_MONTH_IS``): it is a complete month for UCDP only.
     """
     ucdp, _acled = event_features(attrs)
     features = {UCDP_SOURCE: ucdp}
@@ -972,6 +1017,9 @@ def table_sources(columns: list[str], attrs: dict) -> dict[str, dict]:
             entry["first_valid_month_id"] = first
         if last is not None:
             entry["last_valid_month_id"] = last
+            entry["last_valid_month_is"] = LAST_VALID_MONTH_IS.get(
+                source, LAST_VALID_MONTH_NOT_DESCRIBED,
+            )
         sources[source] = entry
     return sources
 
@@ -1708,16 +1756,18 @@ def build_index(
         # file: a reader of the tables alone must not serve the zeros after
         # a source's last valid month as observations.
         **months,
-        "valid_months_meaning": (
-            "last_valid_month_id is the last complete month of UCDP, the "
-            "store's base source. last_valid_month_ids and "
-            "first_valid_month_ids hold one entry per other source. They are "
-            "copied from the store this set was made with. In "
-            f"{COUNTRY_MONTH_FILE} and {ADMIN1_MONTH_FILE} a count column "
-            "holds zeros after its source's last valid month and before its "
-            "first: those zeros were not observed. Each table's entry under "
-            "files lists, per source, its columns and these months (sources)."
-        ),
+        **({"valid_months_meaning": (
+            "Copied from the store this set was made with. "
+            "last_valid_month_id is UCDP's; last_valid_month_ids and "
+            "first_valid_month_ids hold one entry per other source. A last "
+            "valid month is not the same kind of month for every source: "
+            "only UCDP's is a declared complete month. Each table's entry "
+            "under files lists, per source, its columns, these months and "
+            "what the last one is (sources, last_valid_month_is). In "
+            f"{COUNTRY_MONTH_FILE} and {ADMIN1_MONTH_FILE} a UCDP or ACLED "
+            "column holds zeros after its source's last valid month and "
+            "before its first: those zeros were not observed."
+        )} if months else {}),
         "description": (
             "Reference tables for interpreting the VIEWS data factory grid. "
             f"Every file here is CSV with a header row, except "
