@@ -18,6 +18,7 @@ from datafactory_provenance.digests_and_ledgers import (
     file_lock,
     last_digest,
     last_digest_for_version,
+    last_fetch_time_for_version,
 )
 from datafactory_provenance.health import (
     FRESHNESS_SLO_HOURS,
@@ -77,6 +78,7 @@ __all__ = [
     "last_digest",
     "pipeline_lock",
     "last_digest_for_version",
+    "last_fetch_time_for_version",
     "read_last_entries",
     "report_ledger",
     "ucdp_bound_digest",

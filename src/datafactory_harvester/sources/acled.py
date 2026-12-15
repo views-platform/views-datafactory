@@ -55,6 +55,7 @@ from datafactory_provenance import (
     append_ledger_entry,
     compute_content_digest,
     last_digest_for_version,
+    last_fetch_time_for_version,
 )
 
 logger = logging.getLogger(__name__)
@@ -596,13 +597,49 @@ def _recompute_content_digest(snap_path: Path) -> str | None:
     )
 
 
-def _year_is_cached(year: int, config: AcledConfig) -> bool:
-    """Check if a year's snapshot exists with a matching ledger digest.
+#: A past year is fetched once more, by the first run at least this many
+#: days after the year ended.
+#:
+#: ACLED's weekly file covers Saturday to Friday of the week before and is
+#: published on the following Monday and Tuesday, by region ("When are ACLED
+#: data updated?", read 2026-12-15). The file holding 31 December is out for
+#: every region between 4 and 10 January, depending on the weekday; 20 days
+#: leave between 10 and 16 days after that for a release that is late or
+#: skipped over the holidays. This is read from ACLED's published schedule.
+#: It is an assumption, not a promise by ACLED (#815).
+#:
+#: 20 days after 31 December is 21 January, the day of the scheduled run:
+#: that run is the first that fetches the year again.
+DAYS_UNTIL_A_YEAR_IS_DELIVERED = 20
 
-    The current year is never considered cached because ACLED publishes
-    new events biweekly — the local snapshot is always stale.
+
+def _year_is_cached(
+    year: int, config: AcledConfig, now: datetime.datetime | None = None,
+) -> bool:
+    """Whether a year need not be fetched in this run.
+
+    Never the current year: ACLED publishes new events every week. A past
+    year when its snapshot exists and matches its ledger digest, with one
+    exception: a year whose last fetch was before ACLED had delivered all
+    of it (``DAYS_UNTIL_A_YEAR_IS_DELIVERED`` after its end) is fetched
+    once more, by the first run on or after that day. Without this the year
+    froze as the last run of December left it, and the rest of December was
+    never fetched (#814).
+
+    A run before that day keeps the year: fetching it then would not hold
+    all of December either, and the same year would be fetched again later.
+    So each year costs ACLED's service exactly one further fetch. Past
+    years are otherwise left alone, which ACLED asked for in May 2026, when
+    every run fetched every year.
+
+    A year whose fetch time the ledger does not hold stays cached, with a
+    warning. Fetching every such year again is the load ACLED objected to.
+
+    ``now`` is for tests; a run uses the clock.
     """
-    if year >= datetime.datetime.now(tz=datetime.UTC).year:
+    if now is None:
+        now = datetime.datetime.now(tz=datetime.UTC)
+    if year >= now.year:
         return False
     version = f"{year}_{year}"
     snap_path = config.data_dir / f"acled_{year}_{year}.parquet"
@@ -623,7 +660,34 @@ def _year_is_cached(year: int, config: AcledConfig) -> bool:
             year, previous, actual,
         )
         return False
-    return True
+    fetched = last_fetch_time_for_version(config.ledger_path, version)
+    if fetched is None:
+        logger.warning(
+            "Year %d: the ledger does not say when it was fetched, so it "
+            "cannot be told whether ACLED had delivered all of it. Kept as "
+            "it is; fetch it again by hand (--force) if in doubt.",
+            year,
+        )
+        return True
+    delivered = datetime.datetime(
+        year + 1, 1, 1, tzinfo=datetime.UTC,
+    ) + datetime.timedelta(days=DAYS_UNTIL_A_YEAR_IS_DELIVERED)
+    if fetched >= delivered:
+        return True
+    if now < delivered:
+        logger.info(
+            "Year %d was last fetched on %s, before ACLED had delivered "
+            "all of it. It is kept for now and fetched once more by the "
+            "first run from %s",
+            year, fetched.date(), delivered.date(),
+        )
+        return True
+    logger.info(
+        "Year %d was last fetched on %s, before ACLED had delivered all "
+        "of it (from %s); fetching it once more",
+        year, fetched.date(), delivered.date(),
+    )
+    return False
 
 
 def _append_failed_fetch_entry(
