@@ -205,6 +205,7 @@ def _digest(events: list[dict]) -> str:
         REQUIRED_FIELDS,
         FIELD_TYPES,
         digest_fields=DIGEST_FIELDS,
+        id_field="event_id_cnty",
     ).content_digest
 
 
