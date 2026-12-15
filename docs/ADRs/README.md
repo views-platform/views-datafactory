@@ -142,7 +142,7 @@ These ADRs form the architectural constitution of the repository.
   Exposes `data/status.html` at a public URL via a Caddy path exemption, bypassing auth for the status page only.
 
 - **ADR-039** -- Area-Majority GAUL Assignment with Precomputed Table — amended 2026-12-14 by ADR-058
-  Replaces centroid-based GAUL assignment with area-majority spatial join. Precomputed lookup table (259,200 cells) eliminates coastal misassignment. **Amended 2026-12-07**: every GAUL level comes from one admin-2 join; nesting holds today but is guarded only by a logged warning.
+  Replaces centroid-based GAUL assignment with area-majority spatial join. Precomputed lookup table (259,200 cells) eliminates coastal misassignment. **Amended 2026-12-07 and 2026-12-14**: a cell's country is the one covering most of the cell, then its admin-1 unit within that country, then its district, by ground area (ADR-058 clause 1).
 
 - **ADR-040** -- Count Conservation and Hierarchical Reconciliation — amended 2026-12-14 by ADR-058
   Guarantees event counts are conserved through the assembly pipeline and that admin-level aggregations reconcile with grid-level totals.

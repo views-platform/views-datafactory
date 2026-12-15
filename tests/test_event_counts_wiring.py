@@ -211,6 +211,19 @@ def test_a_server_error_on_the_stores_metadata_is_refused(
             served_event_counts(f"http://{host}/grid.zarr", None, {})
 
 
+def test_a_missing_file_under_a_url_that_holds_the_digits_401(
+    served_over_http,
+) -> None:
+    # A port such as 40193, or a path such as /v401/: the digits are in
+    # the message of every error from that server. A missing reference
+    # set there is still a missing file, not refused credentials.
+    handler, host = served_over_http
+    with pytest.raises(FileNotFoundError, match="pass reference_dir"):
+        served_event_counts(
+            f"http://{host}/grid.zarr", f"http://{host}/v401/reference", {}
+        )
+
+
 def test_refused_credentials_are_a_permission_error(served_over_http) -> None:
     handler, host = served_over_http
     handler.need = "Basic never"

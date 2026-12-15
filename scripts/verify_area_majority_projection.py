@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Does square-degree ranking pick a different GAUL polygon than true area?
 
+**Historical.** This measured the generator as it was until 2026-12-15. It
+found the cells where square degrees and ground area disagree (#471), and
+the generator now ranks by ground area, country first (ADR-039 as amended,
+ADR-058 clause 1). The text below describes the old ranking. The check of
+the current labels is ``verify_gaul_assignment.py``.
+
 `generate_area_majority_gaul.py` builds each PRIO-GRID cell as a 0.5-degree
 box in raw EPSG:4326 and ranks candidate polygons by
 `cell.intersection(poly).area`. That is **square degrees, not area**. At

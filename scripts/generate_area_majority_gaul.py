@@ -6,10 +6,12 @@ Usage:
     uv run python scripts/generate_area_majority_gaul.py --data-dir data/raw/gaul_admin
     uv run python scripts/generate_area_majority_gaul.py --dry-run
 
-Replaces centroid-in-polygon with area-majority spatial join:
-for each 0.5° PRIO-GRID cell, assigns the GAUL polygon with the
-largest intersection area. Recovers 9,481 coastal cells globally
-whose centroids fall in water (C-149, ADR-039).
+For each 0.5° PRIO-GRID cell: the GAUL country covering most of the
+cell, then the admin-1 unit covering most of it within that country,
+then that unit's district covering most of it (ADR-039 as amended on
+2026-12-14, ADR-058 clause 1). Areas are measured on the sphere. A cell
+is labelled whenever any GAUL polygon covers part of it, which labels
+the 9,481 coastal cells whose centroids fall in water.
 
 Produces seven Parquet files with (gid, value) schema:
     gaul0_code.parquet  — GAUL country code (int32)
@@ -42,6 +44,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import shapefile as shp
+import shapely
 from shapely import make_valid
 from shapely.geometry import box as shapely_box
 from shapely.geometry import shape
@@ -62,18 +65,84 @@ _INT32 = pa.int32()
 _UTF8 = pa.utf8()
 
 
+#: Two areas that agree to this many significant digits are a tie, decided
+#: by the lower code. The areas themselves are exact to about 15 digits;
+#: sums of the same pieces in another order differ in the last few.
+_TIE_DIGITS = 10
+
+
+def _ring_area(coords: np.ndarray) -> float:
+    """The area a ring encloses on the sphere, up to one constant factor.
+
+    The line integral of sin(latitude) d(longitude) around the ring, with
+    each edge taken as the straight line in degrees that GAUL's polygons
+    and the cell's box are made of. Exact for such edges: no projection
+    and no cutting into segments. ``np.sinc`` gives the mean of sin along
+    an edge, sin(mid) * sin(half) / half, and is 1 for an edge along a
+    parallel.
+    """
+    lat = np.radians(coords[:, 1])
+    half = 0.5 * np.diff(lat)
+    mean_sin = np.sin(0.5 * (lat[1:] + lat[:-1])) * np.sinc(half / np.pi)
+    return abs(float(np.sum(np.diff(coords[:, 0]) * mean_sin)))
+
+
+def _ground_area(piece) -> float:  # noqa: ANN001
+    """The piece's area on the sphere, up to one constant factor.
+
+    Square degrees are not area: a degree of longitude is shorter the
+    further from the equator, so within one cell a northern piece counts
+    for more than it covers (#471). Lines and points, which an
+    intersection can return beside polygons, have none.
+    """
+    total = 0.0
+    for part in shapely.get_parts(piece):
+        if part.geom_type == "Polygon" and not part.is_empty:
+            total += _ring_area(np.asarray(part.exterior.coords))
+            total -= sum(_ring_area(np.asarray(h.coords)) for h in part.interiors)
+        elif part.geom_type in ("MultiPolygon", "GeometryCollection"):
+            total += _ground_area(part)
+    return total
+
+
+def _largest(areas: dict):  # noqa: ANN202
+    """The key with the largest area; the lower key on a tie."""
+    return min(areas, key=lambda k: (-float(f"{areas[k]:.{_TIE_DIGITS}g}"), k))
+
+
 def _compute_cell_polygon_map(
     cells: list[tuple[int, float, float]],
     gaul_polys: list,
+    units: list[tuple[int, int, int]] | None = None,
 ) -> dict[int, int]:
-    """Map each cell to the polygon index with the largest intersection area.
+    """Map each cell to one district polygon: its country first.
+
+    ADR-039 as amended on 2026-12-14, ADR-058 clause 1. A cell's country is
+    the one covering most of the cell, adding up all of that country's
+    districts in it. Its admin-1 unit is the one covering most of the cell
+    within that country, and its district the one covering most of it
+    within that unit, adding up a district given as several polygons. Areas
+    are ground areas (``_ground_area``); a tie goes to the lower code. The
+    polygon returned is the district's largest piece in the cell.
+
+    Taking the single largest district and inheriting its country, as this
+    function did before, gives a cell that is 40% one district of country A
+    and 30% + 30% two districts of country B to A.
+
+    Args:
+        cells: (gid, longitude, latitude) of each cell's centre.
+        gaul_polys: The district polygons.
+        units: The (country, admin-1 unit, district) codes of each polygon.
+            None makes every polygon its own country: the largest polygon
+            wins.
 
     Returns:
         Dict mapping gid → polygon index. Cells with no overlap get -1.
-        Ties broken by lowest polygon index (deterministic, field-independent).
     """
     if not cells:
         return {}
+    if units is None:
+        units = [(i, i, i) for i in range(len(gaul_polys))]
 
     valid_polys = [make_valid(p) for p in gaul_polys]
     tree = STRtree(valid_polys)
@@ -81,30 +150,45 @@ def _compute_cell_polygon_map(
     result: dict[int, int] = {}
     for gid, lon, lat in cells:
         cell = shapely_box(lon - 0.25, lat - 0.25, lon + 0.25, lat + 0.25)
-        indices = tree.query(cell, predicate="intersects")
-
-        if len(indices) == 0:
-            result[gid] = -1
-            continue
+        indices = [int(i) for i in tree.query(cell, predicate="intersects")]
 
         if len(indices) == 1:
-            idx = int(indices[0])
+            # Nothing to rank: any area at all gives the cell to it.
+            idx = indices[0]
             area = cell.intersection(valid_polys[idx]).area
             result[gid] = idx if area > 0 else -1
             continue
 
-        best_idx = -1
-        best_area = 0.0
-        for idx in indices:
-            idx = int(idx)
-            area = cell.intersection(valid_polys[idx]).area
-            if area > best_area:
-                best_area = area
-                best_idx = idx
-            elif area == best_area and area > 0 and idx < best_idx:
-                best_idx = idx
+        areas = {
+            idx: _ground_area(cell.intersection(valid_polys[idx]))
+            for idx in indices
+        }
+        areas = {idx: area for idx, area in areas.items() if area > 0}
+        if not areas:
+            result[gid] = -1
+            continue
 
-        result[gid] = best_idx
+        by_country: dict[int, float] = {}
+        by_admin1: dict[tuple[int, int], float] = {}
+        by_district: dict[tuple[int, int, int], float] = {}
+        for idx, area in areas.items():
+            country, admin1, _ = units[idx]
+            by_country[country] = by_country.get(country, 0.0) + area
+            by_admin1[(country, admin1)] = (
+                by_admin1.get((country, admin1), 0.0) + area
+            )
+            by_district[units[idx]] = by_district.get(units[idx], 0.0) + area
+        country = _largest(by_country)
+        unit = _largest(
+            {key: area for key, area in by_admin1.items() if key[0] == country},
+        )
+        district = _largest(
+            {key: area for key, area in by_district.items() if key[:2] == unit},
+        )
+        # The district's largest piece; the earlier polygon on a tie.
+        result[gid] = _largest(
+            {idx: area for idx, area in areas.items() if units[idx] == district},
+        )
 
     return result
 
@@ -364,7 +448,11 @@ def main(
             )
 
     t0 = time.monotonic()
-    cell_poly_map = _compute_cell_polygon_map(centroids, polygons)
+    units = [
+        (int(r["gaul0_code"]), int(r["gaul1_code"]), int(r["gaul2_code"]))
+        for r in records
+    ]
+    cell_poly_map = _compute_cell_polygon_map(centroids, polygons, units)
     elapsed = time.monotonic() - t0
     rate = len(centroids) / elapsed
     logger.info(

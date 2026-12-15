@@ -6,8 +6,10 @@
 **Supersedes:** Centroid-in-polygon assignment (implicit, undocumented)
 **Applies:** ADR-025 (Static Grid Features), ADR-030 (Raster Tooling — Rust Long-Term), ADR-012 (Four-Layer Data Architecture)
 
-> **Amended 2026-12-07** — see the *Amendment* at the end. Area-majority is computed at admin-2
-> only; the admin-1 and country codes are the parents of the winning admin-2 polygon.
+> **Amended 2026-12-07 and 2026-12-14** — see the amendments at the end. Since the second one a
+> cell's country is the one covering most of the cell, then its admin-1 unit within that country,
+> then its district, by ground area. The first amendment's rule (the parents of the largest
+> admin-2 polygon) is what the code did until 2026-12-15.
 
 ---
 

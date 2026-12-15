@@ -126,10 +126,15 @@ def _fetch(
     try:
         return _read(location, name, storage_options)
     except Exception as exc:
-        status = getattr(exc.__cause__, "status", None)
-        text = f"{exc} {exc.__cause__ or ''}"
+        # The status as the HTTP library gives it, on the error or on its
+        # cause. Never the digits "401" somewhere in the message: a port or
+        # a path holds them too, and a missing file then read as refused
+        # credentials.
+        status = getattr(exc, "status", None) or getattr(
+            exc.__cause__, "status", None,
+        )
         where = f"{_shown(location)}/{name}"
-        if status == 401 or "401" in text or "Unauthorized" in text:
+        if status == 401:
             msg = f"Authentication failed for {where}. Check ~/.netrc credentials."
             raise PermissionError(msg) from None
         detail = type(exc).__name__ + (f", HTTP {status}" if status else "")

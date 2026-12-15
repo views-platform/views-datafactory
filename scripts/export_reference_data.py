@@ -506,8 +506,7 @@ def write_macro_regions(
     the country table. Those rows are written rather than dropped, because
     the reader package drops them silently and that is the behaviour this
     file exists to expose (#659, #660). A country with events and no cell
-    (The Gambia in africa) is named and has its code: its rows belong in its
-    region's sum.
+    is named and has its code: its rows belong in its region's sum.
     The country lists are read from ``macro_regions.json``.
     """
     regions: dict[str, list[str]] = json.loads(
@@ -1272,8 +1271,8 @@ def _parents(admin1: np.ndarray, country: np.ndarray) -> pd.DataFrame:
         raise ValueError(
             f"{len(units)} admin-1 unit(s) have cells in more than one "
             f"country (first: {units[:5]}); their totals would belong to no "
-            "single country row (ADR-039: gaul1_code is the parent of the "
-            "winning admin-2 polygon)"
+            "single country row (ADR-039: a cell's admin-1 unit is chosen "
+            "within its country)"
         )
     return parents
 
@@ -1623,6 +1622,7 @@ def build_index(
     country_values: dict,
     agg_types: dict[str, str],
     events: dict,
+    countries_without_cells: list[str],
 ) -> dict:
     """Describe what was published, so a consumer can discover it.
 
@@ -1746,20 +1746,17 @@ def build_index(
             ),
             "small_states_absent": {
                 "meaning": (
-                    "A country too small to hold the largest share of any "
+                    "A country that covers the largest share of no "
                     "0.5-degree cell gets no cells, and no code on the grid. "
                     "Filtering the grid for it returns nothing, with no "
                     "error, and on the grid its events lie in cells labelled "
                     f"with a neighbour. In {COUNTRY_MONTH_FILE} its events "
                     "are in its own row (see event_columns)."
                 ),
-                "known_cases": [
-                    "The Gambia",
-                    "Luxembourg",
-                    "Singapore",
-                    "Andorra, Liechtenstein, Monaco, San Marino, Holy See",
-                    "Macao SAR (Hong Kong SAR does have cells)",
-                ],
+                # From GAUL's own list of units against the grid's codes,
+                # not typed: which countries have no cell follows from the
+                # labels, and the labels can change.
+                "known_cases": countries_without_cells,
             },
             "contested_places_folded_in": {
                 "meaning": (
@@ -1946,12 +1943,10 @@ def build_index(
                     "count": admin1_without_cells,
                     "meaning": (
                         f"{admin1_without_cells} of GAUL 2024's admin-1 units "
-                        "win no cell. Each cell goes to the single admin-2 "
-                        "polygon with the largest share of it, and no "
-                        "district of these units has the largest share of "
-                        "any cell: most are small, and some cover most of a "
-                        "cell but split it over several districts, each "
-                        "smaller than a neighbour's. Those with events have "
+                        "win no cell. A cell goes to the country covering "
+                        "most of it, and within that country to the admin-1 "
+                        "unit covering most of it; these units cover the "
+                        "most of no cell. Those with events have "
                         "rows here with only the event columns filled, and "
                         "an entry in gaul1_admin1.csv (see event_columns); "
                         "the others have neither."
@@ -2291,6 +2286,12 @@ def main() -> int:
             country_values=country_values,
             agg_types={c: declared_types[c] for c in country_table.columns
                        if c in declared_types},
+            countries_without_cells=sorted(
+                gaul_units.drop_duplicates(COUNTRY_FEATURE)
+                .loc[lambda units: ~units[COUNTRY_FEATURE].isin(
+                    set(code_of.values())), "gaul0_name"]
+                .tolist(),
+            ),
             events={
                 "features": events.features,
                 "made_from": events.made_from,
