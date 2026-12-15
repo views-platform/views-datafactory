@@ -685,7 +685,13 @@ class TestGhsPopViewpointFullFlowGreen:
         ))
         assert len(pairs) == len(set(pairs))
 
-    def test_from_shortcuts_source_dir(self, tmp_path: Path) -> None:
+    def test_from_shortcuts_source_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The shortcut leaves the output and ledger paths at their
+        # defaults, which are relative: build inside tmp_path, not in
+        # the checkout's data/ and provenance/ (#741).
+        monkeypatch.chdir(tmp_path)
         """Config.from_shortcuts() convenience API works."""
         from datafactory_viewpoint.builders.ghspop_v1 import (
             GhsPopViewpointConfig,

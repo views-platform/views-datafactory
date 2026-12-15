@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pyarrow as pa
@@ -274,6 +275,58 @@ def write_test_parquet(path: Path, events: list[dict]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(table, path)
     return path
+
+
+#: Folders of the checkout that hold real data and the records of real
+#: runs. On the server they are the production files. No test may create,
+#: change or delete anything in them (#741).
+_REAL_DATA_ROOTS = ("data", "provenance")
+_CHECKOUT = Path(__file__).resolve().parent.parent
+
+
+def _real_data_files() -> dict[str, tuple[int, int]]:
+    """Size and modification time of every file under the real-data roots."""
+    seen: dict[str, tuple[int, int]] = {}
+    for root in _REAL_DATA_ROOTS:
+        for folder, _subfolders, names in os.walk(_CHECKOUT / root):
+            for name in names:
+                path = os.path.join(folder, name)
+                try:
+                    stat = os.stat(path)
+                except FileNotFoundError:
+                    continue
+                seen[os.path.relpath(path, _CHECKOUT)] = (
+                    stat.st_size, stat.st_mtime_ns,
+                )
+    return seen
+
+
+@pytest.fixture(autouse=True)
+def _real_data_untouched() -> Iterator[None]:
+    """Fail a test that changes a file under ``data/`` or ``provenance/``.
+
+    A test that builds something with its default paths writes into the
+    checkout it runs in: on a developer's machine it replaces real data
+    with test output, and in the production checkout it would replace the
+    served run's inputs. A test writes under ``tmp_path``.
+
+    The comparison is by size and modification time, so a pipeline writing
+    into this checkout while the tests run also fails the test that happens
+    to be running. Do not run both at once.
+    """
+    before = _real_data_files()
+    yield
+    after = _real_data_files()
+    if after != before:
+        changed = sorted(
+            path for path in before.keys() | after.keys()
+            if before.get(path) != after.get(path)
+        )
+        pytest.fail(
+            f"this test created, changed or deleted {len(changed)} file(s) "
+            f"under {' or '.join(_REAL_DATA_ROOTS)}/ of the checkout: "
+            f"{changed[:10]}. Write under tmp_path instead (#741).",
+        )
 
 
 @pytest.fixture(autouse=True)

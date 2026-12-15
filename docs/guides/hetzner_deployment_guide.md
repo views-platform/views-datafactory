@@ -1189,7 +1189,10 @@ After completing all steps, verify the migration:
 ```bash
 # 1. Pipeline runs as views-deploy
 su - views-deploy -c "cd views-datafactory && uv run pytest"
-# Expected: all tests pass (currently ~1157)
+# Expected: all tests pass. Run it only while no pipeline run is going:
+# every test fails if a file under data/ or provenance/ changes while it
+# runs, which is how a test that writes into the production folders is
+# caught (#741), and a running pipeline changes those files too.
 
 # 2. Cron is in views-deploy's crontab
 crontab -u views-deploy -l | grep refresh_pipeline
