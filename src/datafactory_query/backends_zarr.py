@@ -126,6 +126,27 @@ def _resolve_storage_options(
     return {"client_kwargs": client_kwargs}
 
 
+def _refused_credentials(exc: BaseException) -> bool:
+    """True when the HTTP library reports status 401 for ``exc``.
+
+    The status is read from the error, or from the error it was raised
+    from. It is never read from the error's text: the text repeats the
+    store's URL, and a port such as 40193 or a path such as ``/v401/``
+    holds the digits too, so every failure at such an address read as
+    refused credentials (#789).
+
+    Only ``__cause__`` is followed, never ``__context__``. The context is
+    whatever error was being handled when this one was raised: a caller
+    that falls back to a second store while handling the first store's
+    refusal would have that refusal in the context of every error from the
+    second store.
+    """
+    return any(
+        getattr(error, "status", None) == 401
+        for error in (exc, exc.__cause__)
+    )
+
+
 def _load_grid_from_zarr(
     zarr_path: str,
     storage_options: dict | None = None,
@@ -168,8 +189,7 @@ def _load_grid_from_zarr(
         msg = f"Zarr store not found or invalid at {_safe_url(zarr_path)}"
         raise FileNotFoundError(msg) from exc
     except OSError as exc:
-        exc_msg = str(exc)
-        if "401" in exc_msg or "Unauthorized" in exc_msg:
+        if _refused_credentials(exc):
             msg = (
                 f"Authentication failed for {_safe_url(zarr_path)}. "
                 f"Check ~/.netrc credentials."
@@ -177,7 +197,7 @@ def _load_grid_from_zarr(
             raise PermissionError(msg) from exc
         msg = (
             f"Cannot open zarr store at {_safe_url(zarr_path)}: "
-            f"{type(exc).__name__}: {exc_msg}"
+            f"{type(exc).__name__}: {exc}"
         )
         raise FileNotFoundError(msg) from exc
     except Exception as exc:
@@ -186,8 +206,7 @@ def _load_grid_from_zarr(
         # got a raw client error instead of the documented
         # PermissionError (C-321). Map 401s here; anything else re-raises
         # untouched.
-        exc_msg = str(exc)
-        if "401" in exc_msg or "Unauthorized" in exc_msg:
+        if _refused_credentials(exc):
             msg = (
                 f"Authentication failed for {_safe_url(zarr_path)}. "
                 f"Check ~/.netrc credentials."
