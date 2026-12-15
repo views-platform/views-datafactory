@@ -38,4 +38,4 @@ VIEWPOINT_DECLARATION_KEY: bytes = b"views_datafactory.viewpoint"
 #: the two name tables gain rows for units with events and no cell.
 #: ``index.json`` gains ``event_columns``. Nothing in the store changes
 #: with this number.
-CONTRACT_VERSION: str = "1.2.0"
+CONTRACT_VERSION: str = "1.3.0"
