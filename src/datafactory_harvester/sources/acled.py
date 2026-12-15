@@ -913,6 +913,7 @@ def _fetch_single_year(
 
     validate_dgp_assumptions(
         events, ACLED_DGP_CHECKS, source_name="ACLED",
+        id_field="event_id_cnty",
     )
 
     comparison: ComparisonResult | None = None

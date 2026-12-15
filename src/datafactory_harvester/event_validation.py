@@ -122,11 +122,13 @@ def validate_events(
     try:
         unique_ids = set(ids)
         if unique_ids == {None}:
-            # Not "every event is a duplicate": the field named as the id is
-            # in no event, so nothing was checked. Until #821 this was the
-            # case for every ACLED fetch, and it was reported as duplicates.
+            # Not "every event is a duplicate": no event has a value in the
+            # field named as the id, so nothing was checked. Until #821 this
+            # was the case for every ACLED fetch, and it was reported as
+            # duplicates.
             warnings.append(
-                f"Cannot check ID uniqueness: no event has the field {id_field!r}"
+                "Cannot check ID uniqueness: no event has a value in "
+                f"the field {id_field!r}"
             )
         elif len(unique_ids) != len(ids):
             n_dupes = len(ids) - len(unique_ids)
@@ -145,7 +147,7 @@ def validate_events(
         ev_missing = required_fields - set(ev.keys())
         if ev_missing:
             errors.append(
-                f"Event at index {i} (id={ev.get('id', '?')}) "
+                f"Event at index {i} (id={ev.get(id_field, '?')}) "
                 f"missing fields: {sorted(ev_missing)}"
             )
             continue
@@ -155,7 +157,7 @@ def validate_events(
             value = ev.get(field_name)
             if value is not None and not isinstance(value, expected_types):
                 errors.append(
-                    f"Event {ev.get('id', '?')}: field '{field_name}' "
+                    f"Event {ev.get(id_field, '?')}: field '{field_name}' "
                     f"is {type(value).__name__}, expected "
                     f"{'/'.join(t.__name__ for t in expected_types)}"
                 )
@@ -227,6 +229,7 @@ def validate_dgp_assumptions(
     *,
     source_name: str = "unknown",
     warn_only: bool = False,
+    id_field: str = "id",
 ) -> None:
     """Validate data-generating process assumptions on harvested events.
 
@@ -242,6 +245,8 @@ def validate_dgp_assumptions(
         warn_only: If True, log violations as a warning instead of
             raising. For checks that describe known characteristics
             of the published source data rather than hard invariants.
+        id_field: The field holding an event's id in this source, used
+            to name the event in a violation.
 
     Raises:
         ValueError: If any DGP assumption is violated and warn_only
@@ -253,7 +258,7 @@ def validate_dgp_assumptions(
             result = check(event)
             if result is not None:
                 violations.append(
-                    f"Event {i} (id={event.get('id', '?')}): {result}"
+                    f"Event {i} (id={event.get(id_field, '?')}): {result}"
                 )
 
     if violations:

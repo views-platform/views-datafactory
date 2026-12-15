@@ -200,7 +200,46 @@ class TestIdFieldOfTheSource:
         """The state before #821: the default ``id`` on ACLED's events."""
         result = _validate_acled(["SOM1", "SOM2", "SOM3"])
         assert result.warnings == [
-            "Cannot check ID uniqueness: no event has the field 'id'",
+            "Cannot check ID uniqueness: no event has a value in the "
+            "field 'id'",
+        ]
+
+    def test_the_message_names_the_field_that_was_asked_for(self) -> None:
+        result = _validate_acled(["SOM1", "SOM2"], id_field="no_such_field")
+        assert result.warnings == [
+            "Cannot check ID uniqueness: no event has a value in the "
+            "field 'no_such_field'",
+        ]
+
+    def test_a_repeated_id_is_counted_beside_an_event_without_one(
+        self,
+    ) -> None:
+        """One event without an id must not switch the check off."""
+        events = _acled_events(["SOM1", "SOM1", "SOM2"])
+        events.append({"event_date": "2026-01-02", "fatalities": 1})
+        result = validate_events(
+            events,
+            ACLED_REQUIRED,
+            ACLED_TYPES,
+            digest_fields=("fatalities",),
+            id_field="event_id_cnty",
+        )
+        assert result.warnings == [
+            "Duplicate event IDs: 1 duplicates in 4 events",
+        ]
+
+    def test_a_type_error_names_the_event_by_its_own_id(self) -> None:
+        events = _acled_events(["SOM1", "SOM2"])
+        events[1]["fatalities"] = "three"
+        result = validate_events(
+            events,
+            ACLED_REQUIRED,
+            ACLED_TYPES,
+            digest_fields=("event_id_cnty",),
+            id_field="event_id_cnty",
+        )
+        assert result.errors == [
+            "Event SOM2: field 'fatalities' is str, expected int",
         ]
 
     def test_the_default_still_reads_id(self) -> None:

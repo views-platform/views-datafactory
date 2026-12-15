@@ -388,6 +388,46 @@ class TestFetchAcledGreen:
         assert e1["warnings"] == []
         assert e2["warnings"] == []
 
+    def test_a_repeated_event_id_reaches_the_ledger(
+        self, tmp_path: Path,
+    ) -> None:
+        """The harvest checks ACLED's own id field, ``event_id_cnty`` (#821).
+
+        The events' dates are all different, so a check pointed at another
+        field would stay silent here.
+        """
+        events = _make_acled_events(4)
+        events[3]["event_id_cnty"] = events[0]["event_id_cnty"]
+        data_resp = MagicMock()
+        data_resp.json.return_value = _make_acled_response(events)
+        data_resp.raise_for_status = MagicMock()
+        config = AcledConfig(
+            start_year=2025,
+            end_year=2025,
+            data_dir=tmp_path / "data",
+            ledger_path=tmp_path / "provenance" / "ledger.jsonl",
+        )
+
+        with (
+            patch(
+                "datafactory_http.retry.requests.request",
+                side_effect=[_mock_token_response(), data_resp],
+            ),
+            patch.dict(
+                "os.environ",
+                {
+                    "ACLED_USERNAME": "testuser",
+                    "ACLED_PASSWORD": "testpass",
+                },
+            ),
+        ):
+            fetch_acled(config)
+
+        (line,) = config.ledger_path.read_text().strip().splitlines()
+        assert json.loads(line)["warnings"] == [
+            "Duplicate event IDs: 1 duplicates in 4 events",
+        ]
+
     def test_skips_cached_years(
         self, tmp_path: Path,
     ) -> None:
