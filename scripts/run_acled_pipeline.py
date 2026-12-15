@@ -111,6 +111,12 @@ def main() -> int:
         help="Force re-fetch even if data exists",
     )
     parser.add_argument(
+        "--several-past-years",
+        action="store_true",
+        help="Let the harvest fetch more than one past year (a first "
+        "harvest on a new machine). Write to ACLED first.",
+    )
+    parser.add_argument(
         "--force-no-lock",
         action="store_true",
         help="Bypass the pipeline writer lock (C-316) — only for "
@@ -159,6 +165,7 @@ def main() -> int:
         )
         data_dir = fetch_acled(
             config, force_refresh=args.force,
+            several_past_years=args.several_past_years,
         )
 
         import pyarrow.parquet as pq

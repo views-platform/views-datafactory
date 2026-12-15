@@ -171,7 +171,10 @@ sudo -u views-deploy bash -c 'source ~/.profile && cd ~/views-datafactory && bas
 # Delete all data
 sudo -u views-deploy bash -c 'rm -rf ~/views-datafactory/data/*'
 
-# Then run the pipeline with --force (see above)
+# Then run the pipeline with --force (see above).
+# With the ACLED files gone, the harvest stops at step 1 before any
+# request (#817): ACLED asked us not to fetch every year unasked. Write
+# to ACLED first, then start the pipeline with ACLED_SEVERAL_PAST_YEARS=1.
 ```
 
 ## Verify data

@@ -359,7 +359,8 @@ class TestFetchAcledGreen:
                 },
             ),
         ):
-            result = fetch_acled(config)
+            # Two past years and nothing stored: a first harvest (#817).
+            result = fetch_acled(config, several_past_years=True)
 
         assert result == config.data_dir
         assert (

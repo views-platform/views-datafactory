@@ -303,7 +303,12 @@ uv run python scripts/generate_area_majority_gaul.py \
 uv run python scripts/verify_gaul_assignment.py \
     --data-dir data/raw/gaul_admin \
     --supplement data/raw/gaul_admin/supplement_azores.geojson
-uv run python scripts/harvest_acled.py
+# The ACLED harvest stops before any request when it would fetch more
+# than one past year: a new server, or lost snapshots or ledger (#817).
+# ACLED asked us not to fetch every year unasked. For a first harvest,
+# after writing to ACLED, start this script with
+# ACLED_SEVERAL_PAST_YEARS=1; a monthly run never needs it.
+uv run python scripts/harvest_acled.py ${ACLED_SEVERAL_PAST_YEARS:+--several-past-years}
 uv run python scripts/harvest_ghspop.py
 uv run python scripts/harvest_ghsbuilts.py
 uv run python scripts/harvest_vdem.py
