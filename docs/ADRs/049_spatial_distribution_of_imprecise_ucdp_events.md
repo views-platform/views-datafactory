@@ -441,3 +441,54 @@ Any figure this ADR reports in future must name the layer it was read at. ADR-04
 the same date adds the governing rule: a decision a later stage could re-derive must be verified
 at the layer the consumer reads. The practical consequence for this ADR is that its validation
 criteria belong against the served store, not against the allocator's return value.
+
+## Amendment 2026-12-14: the target unit is the one containing the event's coordinates (ADR-058)
+
+Decided by ADR-058 after #763. It takes effect with the pull request that changes
+`_get_polygon_weights`.
+
+**§2 changes.** The target unit of an event with `where_prec` 4 or above is the GAUL admin-1 unit
+(4–5) or country (6 and above) whose polygon contains the event's own coordinates. It is no longer
+the unit that labels the event's cell. The event is then spread over the cells labelled with that
+unit, as before.
+
+**Why.** A cell has one label and a border cell lies in two countries. An event whose coordinates
+are in one country and whose cell is labelled with another was spread over the wrong country.
+Measured on 2026-12-14: with the labels as served, about 2.0% of recorded deaths land in different
+cells than they would under labels that follow ADR-039's rule (an estimate on GED 25.1).
+
+**Unchanged.** §3 (weights from well-located deaths), §4 (composition with the temporal step), §5
+(conservation) and the amendments of 2026-11-04 and 2026-11-05.
+
+**One more change follows.** An event whose own unit labels no cell (a province or a country too
+small to win one) is not spread; it stays in the cell its coordinates are in. Today such an event
+is spread over the unit that labels its cell, which is a neighbour.
+
+## Amendment 2026-12-14 (second): the weights follow the events, not the labels (ADR-058)
+
+Decided by Simon on 2026-12-14 (#767; ADR-058's second amendment of the same date has the
+measurement). It changes §3. In the amendment above it replaces the last sentence of **§2 changes**
+("The event is then spread over the cells labelled with that unit, as before") and the paragraphs
+**Unchanged** and **One more change follows**.
+
+**§3 changes.** A unit's weights are no longer the well-located fatalities in the cells labelled
+with it. They are where the well-located fatalities of *its own events* fell.
+`build_spatial_weight_map` reads each event's own unit from the two columns the builder attached.
+The cell crosswalks are read for one thing only, the uniform fallback of §3 for a unit with no
+well-located fatality.
+
+**§2, completed.** The target unit comes from the event's coordinates (the amendment above), and
+the cells come from the unit's own events. The label of a cell decides nothing unless the unit has
+no well-located fatality at all.
+
+**Consequences for this ADR's own text.**
+
+- A cell receives one share of an event, so an event still counts once in each cell and month it
+  reaches. A share of a country-level event counts toward the admin-1 unit of the event's country
+  with the most well-located fatalities in the cell.
+- An event is left in its own cell only when it lies in no unit, or its unit has neither a
+  well-located fatality nor a labelled cell. On the real store 328 imprecise events have all their
+  rows in one cell (2,805 before); for most of them that cell holds all of their unit's
+  well-located fatalities, and it need not be the event's own cell.
+- §4 (composition with the temporal step), §5 (conservation) and the amendments of 2026-11-04 and
+  2026-11-05 stand.

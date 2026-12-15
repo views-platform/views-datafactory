@@ -284,8 +284,8 @@ Twelve files are written:
 
 | File | Rows | What it is |
 |---|---:|---|
-| `gaul0_countries.csv` | 256 | country code → name → ISO3 |
-| `gaul1_admin1.csv` | 2,551 | admin-1 code → name |
+| `gaul0_countries.csv` | 256 before `contract_version` 1.2.0; from 1.2.0 on, the countries with a cell (257 with the corrected labels) plus those with events and no cell; `index.json` gives the count | country code → name → ISO3 |
+| `gaul1_admin1.csv` | 2,551 before 1.2.0; from 1.2.0 on, the units with a cell (2,611) plus those with events and no cell; `index.json` gives the count | admin-1 code → name |
 | `gaul2_admin2.csv` | 15,890 | admin-2 code → name |
 | `macro_regions.csv` | 268 | which countries each macro-region claims |
 | `region_land.csv` | 64,818 | the cells of `land`, each with its `gaul0_code` (-1 where the cell has no country) |
@@ -293,8 +293,8 @@ Twelve files are written:
 | `region_gaul_coded.csv` | 95,578 | every cell GAUL gives a country, land or not, each with its `gaul0_code` (ADR-057) |
 | `region_africa_me_legacy.csv` | 13,110 | |
 | `region_africa_me_gaul.csv` | 13,105 | |
-| `country_month.csv` | 92,112 on the 2026-12-01 store (202 countries × 456 months, over `land_gaul`) | each extensive feature summed per country and month over the cells of its declared region, `gaul_coded` since #723 (ADR-057); more countries from the next run |
-| `admin1_month.parquet` | about 1.16 million expected (2,550 admin-1 units × 456 months), from the first run after #725 is deployed | each extensive feature summed per GAUL admin-1 unit and month over the same cells as `country_month.csv`; Parquet (zstd), about 11 MB; keyed by `month_id`, `gaul1_code` and `gaul0_code`, and the build refuses to publish it unless it sums to `country_month.csv` |
+| `country_month.csv` | 92,112 on the 2026-12-01 store (202 countries × 456 months, over `land_gaul`); more from 1.2.0 on, see `index.json` | each extensive feature per country and month. Population and built-up area are summed over the cells of the declared region, `gaul_coded` since #723 (ADR-057). The UCDP and ACLED columns count each event for its own country (ADR-058, `contract_version` 1.2.0), and a country with events and no cell has a row |
+| `admin1_month.parquet` | about 1.16 million before 1.2.0 (2,550 admin-1 units × 456 months); from 1.2.0 on, 2,611 units with a cell plus those with events and no cell, times the months; see `index.json` | each extensive feature per GAUL admin-1 unit and month, made as `country_month.csv` is (cell sums, and events counted for their own unit); Parquet (zstd), about 11 MB; keyed by `month_id`, `gaul1_code` and `gaul0_code`, and the build refuses to publish it unless it sums to `country_month.csv` |
 | `index.json` | — | names the others, so a consumer can discover them |
 
 `global` is **not** written: it is every cell, 1 to 259,200. Since #669 one
@@ -388,3 +388,17 @@ sudo -u views-deploy ls -la /srv/views-data/
 # Recreate broken zarr symlink
 sudo ln -sf /home/views-deploy/views-datafactory/data/assembled/grid.zarr /srv/views-data/grid.zarr
 ```
+
+### The run stopped at a check of ADR-058
+
+From `contract_version` 1.2.0 the monthly run has five checks that stop it. Each prints `FAIL` or `ERROR` with the first case. A check at step 1 or 3 stops the run before anything is published: the store and the reference set stay as the previous run left them. A check in step 11 stops it after the new store was put in place: the new store is then served beside the previous run's reference set, and the reader's `country_month` output refuses that pair until a run completes.
+
+| Step | Check | It stops when | First thing to look at |
+|---|---|---|---|
+| 1 | `verify_gaul_assignment.py`, straight after the cell labels are written | a cell's country or admin-1 unit is not the one covering most of the cell, recomputed from GAUL's level-1 file | GAUL was re-downloaded in another version, or the label generator changed. The label tables in `data/raw/gaul_admin/` are already written when this stops: do not continue from a later step by hand |
+| 3 and ACLED | `verify_event_units.py` | a coordinate's country or admin-1 unit differs from a recomputation from GAUL's level-1 file | the same |
+| 3 and ACLED | `verify_event_countries.py` | too many events lie in another country than the source's own country field says (bounds: UCDP 6%, ACLED 4%), or too many have no unit | a change in the source's coordinates or country names |
+| 11 | the reference export: monthly totals | the compiled unit tables do not add up to the store for some month and feature | a compile that did not finish, or `data/compiled/` from another run |
+| 11 | the reference export: `verify_country_table.py` | a value of the country or admin-1 table differs from a plain sum over the event file | the export or the compiler changed what a feature means |
+
+In a run that completes, the store is also put in place some minutes before the reference set. In that window the reader's `country_month` output refuses, because the two do not match yet.

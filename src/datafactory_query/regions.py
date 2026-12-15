@@ -101,6 +101,9 @@ _ASIA_OCEANIA: list[str] = [
     "Marshall Islands", "Mongolia", "Myanmar", "Nepal",
     "New Caledonia", "New Zealand", "Pakistan", "Papua New Guinea",
     "Philippines", "Republic Of Korea", "Samoa",
+    # Has a cell since the labels go to the country covering most of a
+    # cell (ADR-058): before, its cell was labelled Malaysia.
+    "Singapore",
     "Solomon Islands", "Sri Lanka",
     "Taiwan Province of China", "Thailand", "Timor-Leste",
     "Vanuatu", "Viet Nam",

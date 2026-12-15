@@ -294,6 +294,15 @@ uv run python scripts/generate_area_majority_gaul.py \
     --data-dir data/raw/gaul_admin \
     --ledger-path provenance/gaul_admin/ingestion_ledger.jsonl \
     --supplement data/raw/gaul_admin/supplement_azores.geojson
+# The labels just written, recomputed by another route: from GAUL's
+# level-1 file, the country covering most of each cell and then its
+# admin-1 unit (ADR-058 clause 7). A cell that differs stops the run
+# before anything is built on the labels. It does not check districts,
+# and it accepts either answer where two units are within one part in
+# ten thousand of the cell (six cells today).
+uv run python scripts/verify_gaul_assignment.py \
+    --data-dir data/raw/gaul_admin \
+    --supplement data/raw/gaul_admin/supplement_azores.geojson
 uv run python scripts/harvest_acled.py
 uv run python scripts/harvest_ghspop.py
 uv run python scripts/harvest_ghsbuilts.py
@@ -333,16 +342,37 @@ echo
 VIEWPOINT_PROFILE="kgi_kti_activity"
 VIEWPOINT_PARQUET="data/viewpoint/${VIEWPOINT_PROFILE}.parquet"
 
+# Each event's own GAUL country and admin-1 unit, from its coordinates
+# (ADR-058): compute the table, check it from GAUL's level-1 file, build the
+# viewpoint on it, then compare the events' countries with UCDP's own.
+# The bound: 2.86% of events differ by their own coordinates, 9.0% by the
+# label of their grid cell (measured 2026-12-14); the label rule fails it.
+# 0.012% of events have no unit; such an event is in no country's total.
+UCDP_EVENT_UNITS="data/crosswalks/event_units_ucdp.parquet"
+GAUL_SUPPLEMENT="data/raw/gaul_admin/supplement_azores.geojson"
+UCDP_MAX_COUNTRY_DISAGREEMENT="0.06"
+UCDP_MAX_WITHOUT_UNIT="0.001"
+
 # Step 3: Build viewpoint
 CURRENT_STEP="3/14: Build viewpoint"
 echo "── $CURRENT_STEP ──"
-uv run python scripts/build_viewpoint.py --profile "$VIEWPOINT_PROFILE"
+uv run python scripts/generate_event_units.py \
+    --store data/consolidated/ucdp_store.parquet \
+    --out "$UCDP_EVENT_UNITS" --supplement "$GAUL_SUPPLEMENT"
+uv run python scripts/verify_event_units.py \
+    --units "$UCDP_EVENT_UNITS" --supplement "$GAUL_SUPPLEMENT"
+uv run python scripts/build_viewpoint.py --profile "$VIEWPOINT_PROFILE" \
+    --event-units "$UCDP_EVENT_UNITS"
+uv run python scripts/verify_event_countries.py \
+    --viewpoint "$VIEWPOINT_PARQUET" --id-field id \
+    --max-disagreement "$UCDP_MAX_COUNTRY_DISAGREEMENT" \
+    --max-without-unit "$UCDP_MAX_WITHOUT_UNIT"
 echo
 
 # Step 4: Compile UCDP grid
 CURRENT_STEP="4/14: Compile UCDP to PRIO-GRID"
 echo "── $CURRENT_STEP ──"
-uv run python scripts/compile_grid.py --source "$VIEWPOINT_PARQUET"
+uv run python scripts/compile_grid.py --source "$VIEWPOINT_PARQUET" --unit-table
 echo
 
 # Step 5: Compile ACLED grid
@@ -399,6 +429,10 @@ uv run python scripts/export_zarr.py --skip-if-unchanged
 # (#679) and the admin-1-month table (#725), summed from that store over the
 # cells of the region declared for them in region_definitions/regions.toml
 # (ADR-057); it reads GAUL's admin-1 unit list from the harvest's shapefiles.
+# The UCDP and ACLED columns of both tables are counted from the compiled
+# unit tables, each event for its own country and admin-1 unit (ADR-058),
+# and the country table is compared with the two event files before
+# anything is published.
 # Written straight to the served directory,
 # which the deployment guide creates; a failure here fails the run.
 # Labelled as part of step 11 rather than a new step, so "N/14" and the
@@ -406,6 +440,10 @@ uv run python scripts/export_zarr.py --skip-if-unchanged
 CURRENT_STEP="11/14: Export consumer formats (reference set)"
 uv run python scripts/export_reference_data.py \
     --store data/assembled/grid.zarr \
+    --ucdp-units data/compiled/unit_month.parquet \
+    --acled-units data/compiled/acled/unit_month.parquet \
+    --ucdp-viewpoint "$VIEWPOINT_PARQUET" \
+    --acled-viewpoint data/viewpoint/acled_v1.parquet \
     --output-dir "${REFERENCE_DIR:-/srv/views-data/reference}"
 echo
 

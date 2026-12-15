@@ -392,3 +392,31 @@ The section *Invariant 1*, under "what count data means", lists "built-up surfac
 (GHS-BUILT-S)" among the intensive quantities, and two later passages repeat "built-up fraction". The served value is built-up area in square metres, summed over
 each cell's pixels (ADR-048, amendment of the same date). It is therefore an extensive quantity:
 conservation applies to it, and its country totals are a sum, like population.
+
+## Amendment 2026-12-14: events are assigned to countries by their own coordinates (ADR-058)
+
+Decided by ADR-058 after #763. It takes effect with the pull requests named there.
+
+**Deferred Alternative A is adopted.** An event's country and admin-1 unit are the GAUL polygons
+containing its own coordinates. The reasons for deferral were weighed again against a measurement:
+summing cells by label puts 5.4% of recorded UCDP deaths (212,086 on GED 25.1) under a different
+country than the event's coordinates give, and 9.1% of events under a different country than
+UCDP's own coding. By the event's coordinates the second figure is 3.0%, and the remainder is
+states that changed and units GAUL codes separately.
+
+**What changes in this document.**
+
+- *Grid-to-administrative-unit reconciliation* (`sum over pgids assigned to country X = CM`) holds
+  for features derived from cells. For features of event sources it no longer holds and is not
+  checked: the country table is not the sum of its cells there.
+- **Invariant 1 gains one equation for event features:** every row of the event table (an event, or
+  one share of a spread or temporally split event) is in exactly one country row, or among the
+  reported rows without a country. The `count` features count rows, in the tables as in the grid. World totals in the grid and in the tables
+  are equal up to that count.
+- **Invariant 2 is unchanged.** The admin-1 table still sums exactly to the country table, for
+  event features and cell-derived features alike.
+
+**What this amendment adds to the one of 2026-11-22.** That amendment said conservation is internal
+and added one outside check, of UCDP totals. This is the second instance of the class: a country
+total that conserved exactly and was wrong. ADR-058 clause 7 gives each rule one check that does not
+share its mechanism, run in the monthly pipeline. No shared framework is built.

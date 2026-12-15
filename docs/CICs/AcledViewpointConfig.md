@@ -42,6 +42,7 @@ Simpler than `ViewpointConfig` — no survivorship or distribution strategies. C
 - `output_path`: Path (default: `data/viewpoint/acled_v1.parquet`)
 - `ledger_path`: Path (default: `provenance/viewpoint/acled_v1_ledger.jsonl`)
 - `event_type_filter`: tuple[str, ...] | None (default: None — include all event types)
+- `event_units_path`: Path | None, the table of each coordinate's own GAUL country and admin-1 unit written by `generate_event_units.py` (ADR-058). When set, every output row carries `unit_gaul0_code` and `unit_gaul1_code`, and a coordinate the table does not hold stops the build (default: None)
 - `version`: str, non-empty (default: `"acled_v1"`)
 
 ---

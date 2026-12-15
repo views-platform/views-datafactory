@@ -210,3 +210,18 @@ point. The values are unchanged.
 - The build also fails if an admin-1 unit has cells in two countries, which would give its total to
   no single country row. Checked on the served store on 2026-12-11, no unit does: each of the 2,550
   admin-1 units with a `gaul_coded` cell has one country.
+
+## Amendment 2026-12-14: the tables' cell sets apply to cell-derived features (ADR-058)
+
+Decided by ADR-058 after #763. It takes effect with the pull request that builds the tables' event
+features from events.
+
+- The keys `country_month` and `admin1_month` in `regions.toml` still name the cells each table adds
+  up, for features derived from cells: population, built-up area and the values painted per
+  country. Their value stays `gaul_coded`.
+- Features of event sources (UCDP, ACLED) are no longer sums over those cells. They are sums over
+  events by the event's own unit. A unit with events and no cell has a row; its cell-derived
+  columns are empty.
+- *References* says of ADR-039 that "every level comes from the admin-2 join". That changes with ADR-039's
+  amendment of 2026-12-14: a cell's country is chosen first, then its admin-1 unit, then its
+  district. The build still refuses an admin-1 unit with cells in two countries.

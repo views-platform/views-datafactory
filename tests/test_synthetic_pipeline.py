@@ -14,6 +14,7 @@ import functools
 import importlib
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -483,6 +484,172 @@ class TestZarrExport:
         assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
         return tmp / "out"
 
+    # ── ADR-058: the tables count events by their own units ──────────
+    #
+    # The grid above holds 99 deaths in cell B, which is labelled country
+    # 133. Here those deaths belong to an event whose own coordinates lie in
+    # country 2, a country with no cell in this grid. Everything else lies
+    # in the unit that labels its cell.
+
+    #: (date, type of violence, deaths, country, admin-1 unit)
+    UCDP_EVENTS = (
+        ("2020-01-01", 1, 7, 133, 1330), ("2020-01-01", 2, 3, 133, 1330),
+        ("2020-01-01", 3, 1, 133, 1330), ("2020-07-01", 1, 11, 133, 1330),
+        ("2020-07-01", 2, 5, 133, 1330), ("2020-07-01", 3, 2, 133, 1330),
+        ("2020-01-01", 1, 99, 2, 20),
+    )
+    #: (date, number of events, deaths in each)
+    ACLED_EVENTS = (("2020-04-10", 4, 2), ("2020-07-21", 6, 2))
+    JAN, APR, JUL = 481, 484, 487
+
+    def _event_files(self, tmp: Path) -> dict[str, Path]:
+        """The two event files, and the unit tables a compile gives them."""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from reference_support import write_event_table
+
+        tmp.mkdir(parents=True, exist_ok=True)
+        ucdp, acled = tmp / "ucdp_viewpoint.parquet", tmp / "acled_viewpoint.parquet"
+        pq.write_table(pa.table({
+            "date_month": [e[0] for e in self.UCDP_EVENTS],
+            "type_of_violence": [e[1] for e in self.UCDP_EVENTS],
+            "best": [e[2] for e in self.UCDP_EVENTS],
+            "unit_gaul0_code": pa.array(
+                [e[3] for e in self.UCDP_EVENTS], type=pa.int32()),
+            "unit_gaul1_code": pa.array(
+                [e[4] for e in self.UCDP_EVENTS], type=pa.int32()),
+        }), ucdp)
+        rows = [(day, deaths) for day, n, deaths in self.ACLED_EVENTS
+                for _ in range(n)]
+        pq.write_table(pa.table({
+            "event_date": [r[0] for r in rows],
+            "event_type": ["Battles"] * len(rows),
+            "fatalities": [r[1] for r in rows],
+            "unit_gaul0_code": pa.array([133] * len(rows), type=pa.int32()),
+            "unit_gaul1_code": pa.array([1330] * len(rows), type=pa.int32()),
+        }), acled)
+        ucdp_units = tmp / "compiled" / "unit_month.parquet"
+        write_event_table(ucdp_units, [
+            (133, 1330, self.JAN, 7, 3, 1), (133, 1330, self.JUL, 11, 5, 2),
+            (2, 20, self.JAN, 99, 0, 0),
+        ], UCDP_FEATURES)
+        write_event_table(tmp / "compiled" / "acled" / "unit_month.parquet", [
+            (133, 1330, self.APR, 4, 8), (133, 1330, self.JUL, 6, 12),
+        ], ACLED_FEATURES)
+        return {"ucdp": ucdp, "acled": acled, "ucdp_units": ucdp_units}
+
+    @pytest.fixture(scope="class")
+    def by_events(
+        self, pipeline: dict, reference: Path,
+        tmp_path_factory: pytest.TempPathFactory,
+    ) -> Path:
+        """The reference set made with the events' own units, and compared
+        with the event files before it is published."""
+        from reference_support import run
+
+        tmp = tmp_path_factory.mktemp("by_events")
+        files = self._event_files(tmp)
+        r = run(
+            tmp, self._store(pipeline),
+            definitions=reference.parent / "definitions",
+            events=files["ucdp_units"],
+            extra=("--ucdp-viewpoint", str(files["ucdp"]),
+                   "--acled-viewpoint", str(files["acled"])),
+        )
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        assert "Both tables equal the event files' own sums (ucdp, acled)" in r.stdout
+        return tmp / "out"
+
+    def test_an_event_counts_for_its_own_country_not_its_cells(
+        self, reference: Path, by_events: Path,
+    ) -> None:
+        by_label = self._served_country_month(reference)
+        served = self._served_country_month(by_events)
+
+        # By label, cell B's 99 deaths are country 133's; country 2 has no row.
+        assert by_label.loc[(self.JAN, 133), "ged_sb_best"] == 106
+        assert 2 not in by_label.index.get_level_values("country_id")
+        assert served.loc[(self.JAN, 133), "ged_sb_best"] == 7
+        assert served.loc[(self.JAN, 2), "ged_sb_best"] == 99
+        # Nothing else moved, and country 2 has a row for every month.
+        moved = [(self.JAN, 133)]
+        rest = served.drop(index=2, level="country_id").drop(index=moved)
+        assert rest.equals(by_label.drop(index=moved).astype(rest.dtypes.to_dict()))
+        country_2 = served.xs(2, level="country_id")
+        assert len(country_2) == len(by_label.xs(133, level="country_id"))
+        assert country_2.to_numpy().sum() == 99
+
+    def test_the_admin1_rows_add_up_to_the_country_rows(
+        self, by_events: Path,
+    ) -> None:
+        import pandas as pd
+
+        served = self._served_country_month(by_events)
+        admin1 = pd.read_parquet(by_events / "admin1_month.parquet")
+        assert set(admin1["gaul1_code"]) == {20, 1330}
+        summed = admin1.groupby(["month_id", "gaul0_code"])[list(served.columns)].sum()
+        summed.index.names = served.index.names
+        pd.testing.assert_frame_equal(
+            summed, served.sort_index(), check_dtype=False)
+
+    def test_the_index_says_how_the_event_columns_were_made(
+        self, by_events: Path,
+    ) -> None:
+        entry = json.loads((by_events / "index.json").read_text())["event_columns"]
+        assert entry["columns"] == [*UCDP_FEATURES, *ACLED_FEATURES]
+        assert entry["checked_against_event_files"] == ["ucdp", "acled"]
+        assert set(entry["made_from"]) == {"ucdp", "acled"}
+        assert set(entry["made_from"]["ucdp"]) == {
+            "grid_digest", "source_digest", "unit_table_digest",
+        }
+        assert entry["events_without_unit"]["totals"] == dict.fromkeys(
+            [*UCDP_FEATURES, *ACLED_FEATURES], 0.0)
+
+    def test_a_table_made_from_the_cell_labels_is_refused(
+        self, pipeline: dict, reference: Path, tmp_path: Path,
+    ) -> None:
+        # The export handed label sums again, with the event files saying
+        # where the events lie: the comparison by another route stops it,
+        # and nothing is published.
+        from reference_support import run
+
+        files = self._event_files(tmp_path / "events")
+        r = run(
+            tmp_path, self._store(pipeline),
+            definitions=reference.parent / "definitions",
+            extra=("--ucdp-viewpoint", str(files["ucdp"]),
+                   "--acled-viewpoint", str(files["acled"])),
+        )
+        assert r.returncode == 1, r.stdout
+        assert "differ from the event files' own sums" in r.stderr
+        assert "ged_sb_best" in r.stderr
+        assert not (tmp_path / "out" / "index.json").exists()
+
+    def test_deaths_under_the_wrong_admin1_unit_of_the_right_country_are_refused(
+        self, pipeline: dict, reference: Path, tmp_path: Path,
+    ) -> None:
+        # Every country value is right; the 99 deaths sit under another
+        # admin-1 unit of country 2 than the event file says. Only the
+        # comparison of the admin-1 table stops this.
+        from reference_support import run, write_event_table
+
+        files = self._event_files(tmp_path)
+        write_event_table(files["ucdp_units"], [
+            (133, 1330, self.JAN, 7, 3, 1), (133, 1330, self.JUL, 11, 5, 2),
+            (2, -3730, self.JAN, 99, 0, 0),
+        ], UCDP_FEATURES)
+        r = run(
+            tmp_path, self._store(pipeline),
+            definitions=reference.parent / "definitions",
+            events=files["ucdp_units"],
+            extra=("--ucdp-viewpoint", str(files["ucdp"]),
+                   "--acled-viewpoint", str(files["acled"])),
+        )
+        assert r.returncode == 1, r.stdout
+        assert "UCDP (admin-1) ged_sb_best" in r.stderr
+        assert "UCDP ged_sb_best" not in r.stderr
+        assert not (tmp_path / "out" / "index.json").exists()
+
     def test_the_reference_index_names_the_store_it_was_made_with(
         self, pipeline: dict, reference: Path,
     ) -> None:
@@ -562,7 +729,7 @@ class TestZarrExport:
         read = load_dataset(
             region="global", output_format="country_month",
             features=[*extensive, "gaul0_code"],
-            data_dir=str(self._store(pipeline)),
+            data_dir=str(self._store(pipeline)), reference_dir=reference,
         )
         pd.testing.assert_frame_equal(
             served.astype(np.float32), read, check_dtype=False,
@@ -570,10 +737,65 @@ class TestZarrExport:
         on_land = load_dataset(
             region="land_gaul", output_format="country_month",
             features=[*extensive, "gaul0_code"],
-            data_dir=str(self._store(pipeline)),
+            data_dir=str(self._store(pipeline)), reference_dir=reference,
         )
-        # Not vacuous: the coded cell outside land holds events.
-        assert served.to_numpy().sum() > on_land.to_numpy().sum()
+        # Every extensive feature of this grid counts events, and an event
+        # counts for its country whatever the region (ADR-058): the country
+        # keeps its whole total though one of its cells with events is
+        # outside land. Summed over cells it would be lower.
+        pd.testing.assert_frame_equal(
+            served.astype(np.float32), on_land, check_dtype=False,
+        )
+        with pytest.warns(UserWarning, match="sums over grid cells"):
+            by_label_on_land = load_dataset(
+                region="land_gaul", output_format="country_month",
+                features=[*extensive, "gaul0_code"],
+                data_dir=pipeline["assembled"],
+            )
+        assert served.to_numpy().sum() > by_label_on_land.to_numpy().sum()
+
+    def test_the_reader_gives_a_country_its_own_events_not_its_cells(
+        self, pipeline: dict, by_events: Path,
+    ) -> None:
+        # ADR-058, #785. Cell B is labelled country 133 and holds 99 deaths
+        # of an event that lies in country 2. A reader that adds up cells by
+        # label gives country 133 those deaths: 106 in January, not 7.
+        from datafactory_query.dataset import load_dataset
+
+        read = load_dataset(
+            region="global", output_format="country_month",
+            features=[*UCDP_FEATURES, *ACLED_FEATURES, "gaul0_code"],
+            data_dir=str(self._store(pipeline)), reference_dir=by_events,
+        )
+        served = self._served_country_month(by_events)
+        assert read.loc[(self.JAN, 133), "ged_sb_best"] == 7
+        assert read.loc[(self.JUL, 133), "ged_sb_best"] == 11
+        # Every row the reader returns is the served table's row.
+        assert (read == served.loc[read.index, read.columns]).all().all()
+        # A country with events and no cell is in the served table only.
+        assert 2 not in read.index.get_level_values("country_id")
+        assert 2 in served.index.get_level_values("country_id")
+
+    def test_the_reader_refuses_a_store_without_its_reference_set(
+        self, pipeline: dict, reference: Path, by_events: Path,
+        tmp_path: Path,
+    ) -> None:
+        from datafactory_query.dataset import load_dataset
+
+        kw = {"region": "global", "output_format": "country_month",
+              "features": [*UCDP_FEATURES, "gaul0_code"],
+              "data_dir": str(self._store(pipeline))}
+        # Beside the store there is none: it never adds up labels instead.
+        with pytest.raises(FileNotFoundError, match="pass reference_dir"):
+            load_dataset(**kw)
+        # One made with another store is refused.
+        other = tmp_path / "reference"
+        shutil.copytree(by_events, other)
+        index = json.loads((other / "index.json").read_text())
+        index["build_commit"] = "0" * 40
+        (other / "index.json").write_text(json.dumps(index))
+        with pytest.raises(ValueError, match="made with another store"):
+            load_dataset(**kw, reference_dir=other)
 
     def test_reading_several_months_at_a_time_gives_the_same_table(
         self, pipeline: dict, reference: Path, tmp_path: Path,
@@ -587,12 +809,17 @@ class TestZarrExport:
         mod = generator()
         monkeypatch.setattr(mod, "MONTHS_PER_READ", 5)
         gaul_coded = self._coded_cells(pipeline)
-        country, admin1, _ = mod.sum_unit_tables(self._store(pipeline), gaul_coded)
+        tables = mod.sum_unit_tables(self._store(pipeline), gaul_coded)
+        country, admin1 = tables.country, tables.admin1
         pd.testing.assert_frame_equal(
             country.set_index(["month_id", "country_id"]),
             self._served_country_month(reference), check_dtype=False)
+        # The served event columns are float64, the label sums float32. In
+        # this fixture every event lies in the unit that labels its cell,
+        # so the values are the same.
         pd.testing.assert_frame_equal(
-            admin1, pd.read_parquet(reference / "admin1_month.parquet"))
+            admin1, pd.read_parquet(reference / "admin1_month.parquet"),
+            check_dtype=False)
 
     def test_the_served_country_month_table_is_on_the_grids_month_scale(
         self, pipeline: dict, reference: Path,
@@ -673,7 +900,7 @@ class TestZarrExport:
             ds.close()
 
     def test_the_existing_reader_gives_the_same_answer_from_either_store(
-        self, pipeline: dict,
+        self, pipeline: dict, reference: Path,
     ) -> None:
         # #677: the coordinate must not change what the existing reader
         # returns. The npy directory has no month_id array, so equal output
@@ -684,8 +911,13 @@ class TestZarrExport:
 
         kw = {"region": "land", "start": 481, "end": 492}
         for fmt in ("dataframe", "country_month"):
+            # The npy directory publishes no contract version, so its
+            # country totals are sums over cells. The reference set used
+            # for the store here was made from the labels of its cells, so
+            # the two still agree.
             from_zarr = load_dataset(
-                output_format=fmt, data_dir=str(self._store(pipeline)), **kw,
+                output_format=fmt, data_dir=str(self._store(pipeline)),
+                reference_dir=reference, **kw,
             )
             from_npy = load_dataset(
                 output_format=fmt, data_dir=pipeline["assembled"], **kw,

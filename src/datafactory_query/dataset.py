@@ -126,6 +126,7 @@ def load_dataset(
     gaul_dir: Path = Path("data/raw/gaul_admin"),
     month_id_epoch: int = 1980,
     storage_options: dict | None = None,
+    reference_dir: Path | str | None = None,
 ) -> FeatureFrame | pd.DataFrame:
     """Load a subset of the assembled grid.
 
@@ -144,7 +145,15 @@ def load_dataset(
             (dataset end).
         features: List of feature names to include. None = all.
         output_format: Output format: "feature_frame", "dataframe",
-            or "country_month" (sums grid cells per country).
+            or "country_month": one row per month and country with a
+            cell in the region. Features of cell sources (population,
+            built-up area) are summed over the region's cells of the
+            country. Features counted from events (UCDP, ACLED) are the
+            country's own totals, read from the store's reference set:
+            every event whose coordinates lie in the country, whatever
+            the region and whatever the label of its cell (ADR-058). A
+            store older than contract_version 1.2.0 has only sums over
+            cells for them, and a warning says so.
         data_dir: Path to assembled grid directory (npy), or string
             path/URL to a zarr store.
         gaul_dir: Path to GAUL admin Parquet files.
@@ -173,12 +182,20 @@ def load_dataset(
             change here (ADR-026 governs how credentials are
             *resolved*, not how they are *transported*).
 
+        reference_dir: Where the store's reference set is, for
+            "country_month". None (the default) means beside the
+            store, where the producer serves it: ``reference/`` next to
+            ``grid.zarr``.
+
     Returns:
         FeatureFrame or DataFrame depending on output_format.
 
     Raises:
-        ValueError: For invalid region, time range, features, or format.
-        FileNotFoundError: If data files are not found.
+        ValueError: For invalid region, time range, features, or format;
+            for "country_month", a reference set made with another store.
+        FileNotFoundError: If data files are not found; for
+            "country_month" on a store from contract_version 1.2.0 on,
+            if its reference set cannot be read.
     """
     if output_format not in _VALID_FORMATS:
         msg = (
@@ -196,6 +213,16 @@ def load_dataset(
         and _country_feature not in features
     ):
         feature_sel = [*features, _country_feature]
+
+    # Before the grid, which can be a long download: a country-month
+    # request that cannot get its event counts fails at once.
+    served_counts = None
+    if output_format == "country_month":
+        from datafactory_query.event_counts import served_event_counts
+
+        served_counts = served_event_counts(
+            data_dir, reference_dir, storage_options,
+        )
 
     # Load grid. For zarr: time/feature subsetting applied lazily
     # inside _load_grid_from_zarr (single open, no probe).
@@ -287,15 +314,34 @@ def load_dataset(
         )
 
     if output_format == "country_month":
-        return grid_to_country_month(
-            grid,
-            pgids,
-            time_steps,
-            all_features,
-            land_pgids=region_pgids,
-            month_id_epoch=month_id_epoch,
-            feature_agg_types=feature_agg_types,
-        )
+        extensive = [
+            f for f in all_features
+            if (feature_agg_types or {}).get(f) == "extensive"
+        ]
+        with warnings.catch_warnings():
+            if served_counts is not None and extensive and all(
+                f in served_counts.columns for f in extensive
+            ):
+                # The adapter warns that events in cells without a country
+                # are in no country's sum. With every extensive feature
+                # counted from events, that is no longer so.
+                warnings.filterwarnings(
+                    "ignore", message="CM aggregation excluded",
+                )
+            by_label = grid_to_country_month(
+                grid,
+                pgids,
+                time_steps,
+                all_features,
+                land_pgids=region_pgids,
+                month_id_epoch=month_id_epoch,
+                feature_agg_types=feature_agg_types,
+            )
+        if served_counts is None:
+            return by_label
+        from datafactory_query.event_counts import with_event_counts
+
+        return with_event_counts(by_label, served_counts, month_id_epoch)
 
     # output_format == "dataframe"
     return grid_to_dataframe(

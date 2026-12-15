@@ -17,6 +17,21 @@ entry could.
 
 ---
 
+## 2026-12-14 — C-382: the wrong country on 289 border cells, found by FAO
+
+- **C-382** (Tier 1, trigger fired) registered. The area-majority join ranks single admin-2
+  polygons and inherits the country, so 289 cells (287 delivered) carry a different country than
+  the one covering most of the cell, and 1,057 a different admin-1 unit. FAO's integrator reported
+  Burundi with 5 cells against 11 in the public VIEWS API; the size was measured on 2026-12-14
+  (#763). The same tables steer the spreading of imprecise UCDP events: about 79,000 deaths (2.0%)
+  change cell under corrected labels, an estimate.
+- **What the register had.** C-353 measured the same join on 2026-08-21 and recorded "none at
+  `gaul0_code`". True for its question; its two rankings shared the polygon-level rule. ADR-039's
+  amendment of 2026-12-07 described the behaviour and said it had not been measured. Neither led to
+  a measurement. That is the finding about this register: a written "not measured" on something we
+  publish was treated as a footnote.
+- **C-353** gains a note pointing here. Open concerns 57 → 58; Tier 1 0 → 1; fired triggers 7 → 8.
+
 ## 2026-12-11 — C-380 and C-381 from the admin-1 table's reviews
 
 - **C-380** (Tier 3) registered: a rollback past #725 leaves `admin1_month.parquet` served, stale

@@ -249,169 +249,6 @@ class TestAreaMajorityFixtures:
 
 
 # ---------------------------------------------------------------------------
-# Phase 1 tests (#118): area_majority_join() — TDD
-# ---------------------------------------------------------------------------
-
-def _import_area_majority_join():
-    """Import area_majority_join from the generation script."""
-    import importlib.util
-    from pathlib import Path
-
-    script = (
-        Path(__file__).resolve().parent.parent
-        / "scripts" / "generate_area_majority_gaul.py"
-    )
-    spec = importlib.util.spec_from_file_location(
-        "generate_area_majority_gaul", script,
-    )
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.area_majority_join
-
-
-class TestGenerationScriptGreen:
-    """Happy-path tests for area_majority_join()."""
-
-    def test_coastal_cell_gets_valid_assignment(self) -> None:
-        """Coastal cell (centroid in water) must be recovered by area-majority."""
-        join = _import_area_majority_join()
-        polys, recs = _build_synthetic_gaul()
-        cells = _build_synthetic_cells()
-        result = join(cells, polys, recs)
-        assert result[GID_COASTAL] == GAUL_D, (
-            f"Coastal cell should be D ({GAUL_D}), "
-            f"got {result[GID_COASTAL]}"
-        )
-
-    def test_inland_cell_preserved(self) -> None:
-        """Inland cell must keep its centroid-era assignment."""
-        join = _import_area_majority_join()
-        polys, recs = _build_synthetic_gaul()
-        cells = _build_synthetic_cells()
-        result = join(cells, polys, recs)
-        assert result[GID_INLAND] == GAUL_A, (
-            f"Inland cell should stay A ({GAUL_A}), got {result[GID_INLAND]}"
-        )
-
-    def test_border_cell_gets_majority_country(self) -> None:
-        """Border cell must be assigned to D (76% area), not C (centroid)."""
-        join = _import_area_majority_join()
-        polys, recs = _build_synthetic_gaul()
-        cells = _build_synthetic_cells()
-        result = join(cells, polys, recs)
-        assert result[GID_BORDER] == GAUL_D, (
-            f"Border cell should be D ({GAUL_D}), got {result[GID_BORDER]}"
-        )
-
-    def test_output_covers_all_cells(self) -> None:
-        """Result must contain an entry for every input cell."""
-        join = _import_area_majority_join()
-        polys, recs = _build_synthetic_gaul()
-        cells = _build_synthetic_cells()
-        result = join(cells, polys, recs)
-        expected_gids = {gid for gid, _, _ in cells}
-        assert set(result.keys()) == expected_gids
-
-    def test_all_assignments_match_area_majority_oracle(self) -> None:
-        """Every cell assignment must match the reference oracle."""
-        join = _import_area_majority_join()
-        polys, recs = _build_synthetic_gaul()
-        cells = _build_synthetic_cells()
-        result = join(cells, polys, recs)
-        oracle = _expected_area_majority_assignments()
-        for gid in oracle:
-            assert result[gid] == oracle[gid], (
-                f"gid={gid}: join gave {result[gid]}, oracle says {oracle[gid]}"
-            )
-
-    def test_all_codes_are_known_gaul_or_minus_one(self) -> None:
-        """No garbage codes — every value is a known GAUL code or -1."""
-        join = _import_area_majority_join()
-        polys, recs = _build_synthetic_gaul()
-        cells = _build_synthetic_cells()
-        result = join(cells, polys, recs)
-        valid_codes = {r["gaul0_code"] for r in recs} | {-1}
-        for gid, code in result.items():
-            assert code in valid_codes, (
-                f"gid={gid} got unknown code {code}, valid: {valid_codes}"
-            )
-
-
-class TestGenerationScriptBeige:
-    """Edge-case tests for area_majority_join()."""
-
-    def test_no_overlap_returns_minus_one(self) -> None:
-        """A cell entirely outside all polygons gets -1."""
-        join = _import_area_majority_join()
-        polys, recs = _build_synthetic_gaul()
-        water_cell = [(999, 5.0, -5.0)]  # far from any polygon
-        result = join(water_cell, polys, recs)
-        assert result[999] == -1
-
-    def test_single_overlap_assigns_directly(self) -> None:
-        """A cell overlapping exactly one polygon gets that code."""
-        join = _import_area_majority_join()
-        polys, recs = _build_synthetic_gaul()
-        # Cell deep inside A — only one polygon overlaps
-        inland_only = [(1, 0.25, 1.5)]
-        result = join(inland_only, polys, recs)
-        assert result[1] == GAUL_A
-
-    def test_tied_areas_use_lowest_gaul_code(self) -> None:
-        """When two polygons have equal intersection area, lowest code wins."""
-        join = _import_area_majority_join()
-        # Two equal-sized polygons splitting a cell exactly in half
-        poly_left = box(0.0, 0.0, 0.5, 1.0)
-        poly_right = box(0.5, 0.0, 1.0, 1.0)
-        polys = [poly_left, poly_right]
-        recs = [{"gaul0_code": 500}, {"gaul0_code": 200}]
-        # Cell centered at (0.5, 0.5) — straddles the boundary equally
-        cells = [(1, 0.5, 0.5)]
-        result = join(cells, polys, recs)
-        assert result[1] == 200, (
-            f"Tied areas should pick lowest code (200), got {result[1]}"
-        )
-
-
-class TestGenerationScriptRed:
-    """Failure-mode tests for area_majority_join()."""
-
-    def test_invalid_geometry_handled(self) -> None:
-        """Invalid polygons (bowtie) must be fixed, not crash."""
-        join = _import_area_majority_join()
-        # Bowtie polygon — self-intersecting, invalid
-        bowtie = Polygon([(0, 0), (1, 1), (1, 0), (0, 1)])
-        assert not bowtie.is_valid
-        polys = [bowtie]
-        recs = [{"gaul0_code": 100}]
-        cells = [(1, 0.5, 0.5)]
-        result = join(cells, polys, recs)
-        assert 1 in result  # must not crash
-
-    def test_empty_input_returns_empty(self) -> None:
-        """Zero cells in → empty dict out."""
-        join = _import_area_majority_join()
-        polys, recs = _build_synthetic_gaul()
-        result = join([], polys, recs)
-        assert result == {}
-
-    def test_string_field_tiebreaker_no_crash(self) -> None:
-        """C-248: string field with area tie must not raise TypeError."""
-        join = _import_area_majority_join()
-        left = box(0.0, 0.0, 0.5, 1.0)
-        right = box(0.5, 0.0, 1.0, 1.0)
-        polys = [left, right]
-        recs = [{"gaul0_name": "Alpha"}, {"gaul0_name": "Bravo"}]
-        cells = [(1, 0.5, 0.5)]  # equal split → tiebreaker fires
-        result = join(
-            cells, polys, recs, field_name="gaul0_name", default="",
-        )
-        assert result[1] == "Alpha", (
-            f"Tiebreaker should pick lexicographic min 'Alpha', got {result[1]!r}"
-        )
-
-
-# ---------------------------------------------------------------------------
 # Name file generation tests (#132)
 # ---------------------------------------------------------------------------
 
@@ -575,28 +412,6 @@ class TestH2NoAssignmentLoss:
             f"H2 falsified: area-majority has fewer valid "
             f"cells ({area_maj_valid}) than centroid "
             f"({centroid_valid})"
-        )
-
-
-@pytest.mark.falsification
-class TestH3BorderRedistribution:
-    """H3: 100-2,000 border cells change assignment."""
-
-    def test_redistribution_count_in_expected_range(self) -> None:
-        centroid = _load_gid_value(
-            _CENTROID_BACKUP / "gaul0_code.parquet",
-        )
-        area_maj = _load_gid_value(
-            _CENTROID_DIR / "gaul0_code.parquet",
-        )
-        changed = [
-            gid for gid in centroid
-            if gid in area_maj
-            and centroid[gid] != area_maj[gid]
-        ]
-        assert 100 <= len(changed) <= 2000, (
-            f"H3 falsified: {len(changed)} cells changed "
-            f"assignment (expected 100-2,000)"
         )
 
 
@@ -1005,51 +820,141 @@ class TestCellPolygonMapRed:
         assert result[2] == 0
 
 
-class TestCellPolygonMapEquivalence:
-    """Cross-check _compute_cell_polygon_map against area_majority_join (C-246)."""
 
-    def test_polygon_map_plus_records_equals_join(self) -> None:
-        """records[cell_poly_map[gid]] == area_majority_join result for all cells."""
+# ---------------------------------------------------------------------------
+# The rule (ADR-039 as amended 2026-12-14, ADR-058 clause 1): country first
+# ---------------------------------------------------------------------------
+
+
+class TestCountryFirst:
+    """A cell goes to the country covering most of it, then to the admin-1
+    unit covering most of it within that country, then to that unit's
+    largest district. Every case here is one the old rule, the single
+    largest district, answers differently."""
+
+    #: One cell, [0, 0.5] x [0, 0.5], at the equator: ground area and
+    #: square degrees agree to four digits there.
+    CELL = (1, 0.25, 0.25)
+
+    @staticmethod
+    def _strip(x0: float, x1: float) -> Polygon:
+        return box(x0, 0.0, x1, 0.5)
+
+    def test_the_country_with_most_of_the_cell_not_the_largest_district(
+        self,
+    ) -> None:
         cpm = _import_compute_cell_polygon_map()
-        join = _import_area_majority_join()
-        polys, recs = _build_synthetic_gaul_multifield()
-        cells = _build_synthetic_cells()
+        # 40% one district of country 9; 30% + 30% two districts of country 5
+        polys = [self._strip(0, 0.2), self._strip(0.2, 0.35), self._strip(0.35, 0.5)]
+        units = [(9, 90, 900), (5, 50, 501), (5, 50, 500)]
 
-        poly_map = cpm(cells, polys)
-        join_result = join(cells, polys, recs, field_name="gaul0_code")
+        result = cpm([self.CELL], polys, units)
 
-        for gid, _, _ in cells:
-            poly_idx = poly_map[gid]
-            expected = -1 if poly_idx == -1 else recs[poly_idx]["gaul0_code"]
-            assert expected == join_result[gid], (
-                f"gid={gid}: poly_map→records gives {expected}, "
-                f"join gives {join_result[gid]}"
-            )
+        assert units[result[1]][0] == 5
+        # of country 5's two equal districts, the lower code
+        assert result[1] == 2
+        # the single largest polygon is country 9's
+        assert cpm([self.CELL], polys)[1] == 0
 
-    def test_tiebreaker_consistency(self) -> None:
-        """For monotonically increasing codes, polygon-index and
-        field-value tiebreakers agree."""
+    def test_the_admin1_unit_with_most_of_the_cell_within_the_country(
+        self,
+    ) -> None:
         cpm = _import_compute_cell_polygon_map()
-        join = _import_area_majority_join()
-        left = box(0.0, 0.0, 0.5, 1.0)
-        right = box(0.5, 0.0, 1.0, 1.0)
-        polys = [left, right]
-        recs = [{"gaul0_code": 10}, {"gaul0_code": 20}]
-        cells = [(1, 0.5, 0.5)]
+        # Country 5: admin-1 unit 51 has districts of 22% and 20%, unit 50
+        # one district of 30%. Country 9 has 28%.
+        polys = [
+            self._strip(0, 0.15), self._strip(0.15, 0.26),
+            self._strip(0.26, 0.36), self._strip(0.36, 0.5),
+        ]
+        units = [(5, 50, 500), (5, 51, 510), (5, 51, 511), (9, 90, 900)]
 
-        poly_idx = cpm(cells, polys)[1]
-        join_val = join(cells, polys, recs)[1]
-        assert recs[poly_idx]["gaul0_code"] == join_val, (
-            f"Tiebreakers disagree: poly_map→{recs[poly_idx]['gaul0_code']}, "
-            f"join→{join_val}"
+        result = cpm([self.CELL], polys, units)
+
+        # unit 51 (42%) beats unit 50 (30%), and its larger district wins
+        assert result[1] == 1
+        assert units[result[1]] == (5, 51, 510)
+
+    def test_a_country_is_the_sum_of_its_admin1_units_too(self) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        # Country 9: one unit, 40%. Country 5: three units of 20% each.
+        polys = [self._strip(0, 0.2), self._strip(0.2, 0.3),
+                 self._strip(0.3, 0.4), self._strip(0.4, 0.5)]
+        units = [(9, 90, 900), (5, 52, 520), (5, 51, 510), (5, 50, 500)]
+
+        result = cpm([self.CELL], polys, units)
+
+        # country 5 by 60%; its three units tie, so the lowest code
+        assert units[result[1]] == (5, 50, 500)
+
+    @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+    def test_two_countries_with_half_the_cell_each_the_lower_code(
+        self, order: tuple[int, int],
+    ) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        halves = [self._strip(0, 0.25), self._strip(0.25, 0.5)]
+        codes = [(7, 70, 700), (3, 30, 300)]
+        polys = [halves[i] for i in order]
+        units = [codes[i] for i in order]
+
+        result = cpm([self.CELL], polys, units)
+
+        assert units[result[1]][0] == 3
+
+    def test_ground_area_decides_not_square_degrees(self) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        # A cell at 60 degrees north, [10, 10.5] x [60, 60.5]. Country 9
+        # has the southern band, country 5 the northern, which is taller
+        # in degrees (0.2505 against 0.2495) and smaller on the ground,
+        # because a degree of longitude is shorter further north.
+        cell = (1, 10.25, 60.25)
+        south = box(10.0, 60.0, 10.5, 60.2495)
+        north = box(10.0, 60.2495, 10.5, 60.5)
+        assert north.area > south.area
+
+        result = cpm([cell], [north, south], [(5, 50, 500), (9, 90, 900)])
+
+        assert result[1] == 1
+
+    def test_without_units_the_largest_polygon_wins(self) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        polys = [self._strip(0, 0.2), self._strip(0.2, 0.35), self._strip(0.35, 0.5)]
+        assert cpm([self.CELL], polys)[1] == 0
+
+    def test_a_cell_touched_by_one_polygon_only(self) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        assert cpm([self.CELL], [self._strip(0.1, 0.2)], [(9, 90, 900)])[1] == 0
+        # touching the cell's edge without covering any of it
+        assert cpm([self.CELL], [box(0.5, 0, 1, 0.5)], [(9, 90, 900)])[1] == -1
+        # two polygons that only touch it
+        assert cpm(
+            [self.CELL], [box(0.5, 0, 1, 0.5), box(-0.5, 0, 0, 0.5)],
+            [(9, 90, 900), (5, 50, 500)],
+        )[1] == -1
+
+
+class TestTheMonthlyRunChecksTheLabels:
+    """ADR-058 clause 7: the labels are recomputed by another route before
+    anything is built on them."""
+
+    def test_the_check_runs_straight_after_the_labels_are_written(self) -> None:
+        text = _PIPELINE_SCRIPT.read_text()
+        commands = [
+            " ".join(c.split())
+            for c in text.replace("\\\n", " ").splitlines()
+            if c.strip() and not c.lstrip().startswith("#")
+        ]
+        generate = (
+            "uv run python scripts/generate_area_majority_gaul.py "
+            "--data-dir data/raw/gaul_admin "
+            "--ledger-path provenance/gaul_admin/ingestion_ledger.jsonl "
+            "--supplement data/raw/gaul_admin/supplement_azores.geojson"
         )
-
-    def test_sentinel_consistency(self) -> None:
-        """Both paths return sentinel for cells with no polygon overlap."""
-        cpm = _import_compute_cell_polygon_map()
-        join = _import_area_majority_join()
-        polys, recs = _build_synthetic_gaul_multifield()
-        far_cell = [(999, 50.0, 50.0)]
-
-        assert cpm(far_cell, polys)[999] == -1
-        assert join(far_cell, polys, recs)[999] == -1
+        check = (
+            "uv run python scripts/verify_gaul_assignment.py "
+            "--data-dir data/raw/gaul_admin "
+            "--supplement data/raw/gaul_admin/supplement_azores.geojson"
+        )
+        assert "set -euo pipefail" in commands
+        assert commands.count(check) == 1
+        # the very next command: nothing reads the labels in between
+        assert commands[commands.index(generate) + 1] == check

@@ -90,10 +90,13 @@ def azores_cell() -> int:
 
 
 def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
-               rename: dict[int, str] | None = None) -> None:
+               rename: dict[int, str] | None = None,
+               more_units: tuple[tuple[int, int], ...] = ()) -> None:
     """A tiny GAUL table set over ``fixture_codes``.
 
     ``rename`` gives a code a different name, to test the name check.
+    ``more_units`` are (country, admin-1 unit) pairs added to GAUL's own
+    unit list only: units that win no cell.
     """
     gaul_dir.mkdir(parents=True, exist_ok=True)
     codes = fixture_codes(disputed_cells)
@@ -123,19 +126,31 @@ def write_gaul(gaul_dir: Path, disputed_cells: int = 4,
     l1 = gaul_dir / "shapefiles" / "GAUL_2024_L1"
     l1.mkdir(parents=True, exist_ok=True)
     with shapefile.Writer(dbf=str(l1 / "GAUL_2024_L1.dbf")) as w:
-        # Another field first, as the real table has (iso3_code, map_code,
-        # gaul0_code, gaul1_code, ...): the code is read by name.
+        # The fields the export reads, in the real table's order; they are
+        # read by name. A unit's country is its code over ten, as admin1_of
+        # has it; the Azores unit is country 2's.
+        w.field("iso3_code", "C", 3)
         w.field("gaul0_code", "N", 10, 0)
+        w.field("gaul0_name", "C", 40)
         w.field("gaul1_code", "N", 10, 0)
+        w.field("gaul1_name", "C", 40)
+        parent = {unit: country for country, unit in more_units}
         for code in sorted({c for c in code1 if c != NO_UNIT}
-                           | set(ADMIN1_WITHOUT_CELLS)):
-            w.record(7, code)
+                           | set(ADMIN1_WITHOUT_CELLS) | set(parent)):
+            country = parent.get(
+                code, 2 if code == AZORES_ADMIN1 else abs(code) // 10)
+            w.record(
+                f"X{country:02d}"[:3], country,
+                names.get(country, f"country {country}"), code, f"unit {code}",
+            )
 
 
 NO_UNIT = -1
 
 # Not a whole number, so a table that rounds its sums is caught.
 CELL_VALUE = 0.25
+# An extensive feature that is summed over cells, not counted from events.
+CELL_FEATURE = "pop_count"
 
 
 def write_store(
@@ -145,8 +160,13 @@ def write_store(
     codes: dict[int, int] | None = None,
     disputed_cells: int = 4,
     country_values: bool = False,
+    cell_feature: bool = False,
 ) -> None:
     """A small zarr store with the arrays the generator reads.
+
+    ``cell_feature`` adds ``CELL_FEATURE``: an extensive feature of a cell
+    source (the store lists it as GHS-POP's), ``CELL_VALUE`` on every cell.
+    The export sums it over cells; ``ged_sb_count`` it counts from events.
 
     ``pgid`` over the full grid, and a one-step ``gaul0_code`` consistent
     with ``definitions``: code 1 on every land_gaul cell, -1 elsewhere, then
@@ -221,6 +241,19 @@ def write_store(
             # How V-Dem was held past its last year (#740).
             "vdem_viewpoint": {"hold": VDEM_HOLD},
         })
+    if cell_feature:
+        array = group.array(
+            CELL_FEATURE, np.full((1, 360, 720), CELL_VALUE, dtype=np.float32),
+            fill_value=np.nan)
+        array.attrs["_ARRAY_DIMENSIONS"] = ["time", "lat", "lon"]
+        group.attrs.update({
+            "feature_order": [*group.attrs["feature_order"], CELL_FEATURE],
+            "feature_agg_types": [*group.attrs["feature_agg_types"], "extensive"],
+            "source_features": {
+                **dict(group.attrs.get("source_features") or {}),
+                "ghspop_features": [CELL_FEATURE],
+            },
+        })
     group.attrs.update(attrs)
     zarr.consolidate_metadata(str(store))
 
@@ -267,12 +300,100 @@ def write_harvests(tmp: Path, national: bool = True) -> tuple[Path, Path]:
     return shdi, vdem
 
 
+def write_event_table(
+    path: Path, rows: list[tuple], features: list[str],
+    grid_digest: str = "0" * 16,
+) -> None:
+    """A unit table as the compiler writes it (ADR-058).
+
+    ``rows`` are (country, admin-1 unit, month_id, one value per feature).
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    rows = sorted(rows)
+    columns = {
+        "unit_gaul0_code": pa.array([r[0] for r in rows], type=pa.int32()),
+        "unit_gaul1_code": pa.array([r[1] for r in rows], type=pa.int32()),
+        "month_id": pa.array([r[2] for r in rows], type=pa.int32()),
+    }
+    for position, feature in enumerate(features):
+        columns[feature] = pa.array(
+            [float(r[3 + position]) for r in rows], type=pa.float64())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table(columns).replace_schema_metadata({
+        b"grid_digest": grid_digest.encode(), b"source_digest": b"1" * 16,
+    }), path)
+
+
+def label_sums(store: Path, source: str = "ucdp") -> tuple[list[tuple], list[str]]:
+    """One source's event features added up by the labels of the store's cells.
+
+    Rows for ``write_event_table``: what the events' own units give when
+    every event lies in the country and admin-1 unit that label its cell.
+    Cells with no unit, or a code that is not a number, go to (-1, -1).
+    ``source`` is "ucdp" or "acled": the features the store lists as ACLED's,
+    or the other event features.
+    """
+    import numpy as np
+    import zarr
+
+    group = zarr.open_group(str(store), mode="r")
+    attrs = dict(group.attrs)
+    names = list(attrs.get("feature_order") or [])
+    types = dict(zip(names, attrs.get("feature_agg_types") or [], strict=False))
+    listed = attrs.get("source_features") or {}
+    of_cells = {f for k, v in listed.items() if k != "acled_features" for f in v}
+    acled = set(listed.get("acled_features") or [])
+    features = [f for f in names
+                if types.get(f) == "extensive" and f not in of_cells
+                and f in group and (f in acled) == (source == "acled")]
+    if not features or "gaul0_code" not in group or "gaul1_code" not in group:
+        return [], features
+    months = [int(m) for m in group["month_id"][:]]
+    country = np.nan_to_num(np.asarray(group["gaul0_code"][:]), nan=NO_UNIT)
+    admin1 = np.nan_to_num(np.asarray(group["gaul1_code"][:]), nan=NO_UNIT)
+    country, admin1 = country.astype(np.int64), admin1.astype(np.int64)
+    admin1[country == NO_UNIT] = NO_UNIT
+    country[admin1 == NO_UNIT] = NO_UNIT
+    rows = []
+    for step, month in enumerate(months):
+        pairs = np.stack([country[step].ravel(), admin1[step].ravel()], axis=1)
+        unique, inverse = np.unique(pairs, axis=0, return_inverse=True)
+        sums = [
+            np.bincount(
+                inverse.ravel(),
+                weights=np.nan_to_num(np.asarray(group[f][step])).ravel(),
+                minlength=len(unique),
+            )
+            for f in features
+        ]
+        rows += [
+            (int(c), int(a), month, *(float(s[i]) for s in sums))
+            for i, (c, a) in enumerate(unique)
+        ]
+    return rows, features
+
+
 def run(tmp: Path, store: Path, definitions: Path = DEFINITIONS,
         gaul: Path | None = None, out: Path | None = None,
+        events: Path | None = None, extra: tuple[str, ...] = (),
         ) -> subprocess.CompletedProcess:
+    """Run the export. Without ``events`` it gets a UCDP unit table that
+    agrees with the labels of the store's cells (``label_sums``)."""
     if gaul is None:
         gaul = tmp / "gaul"
         write_gaul(gaul)
+    acled = tmp / "compiled" / "acled" / "unit_month.parquet"
+    if events is None:
+        events = tmp / "compiled" / "unit_month.parquet"
+        for path, source in ((events, "ucdp"), (acled, "acled")):
+            try:
+                rows, features = label_sums(store, source)
+            except (OSError, KeyError, ValueError, TypeError):
+                rows, features = [], []
+            if features:
+                write_event_table(path, rows, features)
     shdi, vdem = tmp / "harvest" / "shdi.parquet", tmp / "harvest" / "vdem.parquet"
     if not shdi.exists():
         write_harvests(tmp)
@@ -281,6 +402,8 @@ def run(tmp: Path, store: Path, definitions: Path = DEFINITIONS,
          "--store", str(store), "--gaul-dir", str(gaul),
          "--definitions-dir", str(definitions),
          "--shdi-source", str(shdi), "--vdem-source", str(vdem),
-         "--output-dir", str(out or tmp / "out")],
+         "--ucdp-units", str(events),
+         "--acled-units", str(acled),
+         "--output-dir", str(out or tmp / "out"), *extra],
         capture_output=True, text=True, cwd=ROOT, timeout=120,
     )

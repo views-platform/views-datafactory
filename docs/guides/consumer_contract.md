@@ -34,7 +34,7 @@ for both the package version and `CONTRACT_VERSION`.
 |---|---|---|
 | `FEATURE_FRAME` (`"feature_frame"`) | `views_frames.FeatureFrame` | `index.time` = VIEWS month_id (epoch 1980: `(year-1980)*12+month`); `index.unit` = `priogrid_id` |
 | `DATAFRAME` (`"dataframe"`) | `pandas.DataFrame` | MultiIndex `(month_id, priogrid_id)`; one column per feature |
-| `COUNTRY_MONTH` (`"country_month"`) | `pandas.DataFrame` | MultiIndex `(month_id, country_id)`; grid cells summed per country, declared-extensive features only (ADR-048) |
+| `COUNTRY_MONTH` (`"country_month"`) | `pandas.DataFrame` | MultiIndex `(month_id, country_id)`; declared-extensive features only (ADR-048). UCDP and ACLED features are each country's own event totals, read from the store's reference set (ADR-058, stores of `contract_version` 1.2.0 on); features of cell sources are grid cells summed per country |
 
 ## Contractual data properties
 

@@ -13,6 +13,7 @@ import os
 import re
 import tempfile
 from collections import defaultdict
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from datafactory_compilation.aggregation import get_strategy
-from datafactory_compilation.compilation_config import CompilationConfig
+from datafactory_compilation.compilation_config import (
+    CompilationConfig,
+    FeatureSpec,
+)
 from datafactory_compilation.conservation import (
     PlacementAccounting,
     assert_placement_conservation,
@@ -28,7 +32,10 @@ from datafactory_compilation.conservation import (
 from datafactory_compilation.output import write_compilation_output
 from datafactory_compilation.preflight import check_disk_space
 from datafactory_priogrid.cell_generator import generate_grid
-from datafactory_priogrid.temporal_generator import generate_time_steps
+from datafactory_priogrid.temporal_generator import (
+    generate_time_steps,
+    to_views_month_id,
+)
 from datafactory_provenance import (
     VIEWPOINT_DECLARATION_KEY,
     compute_file_digest,
@@ -51,6 +58,10 @@ def _required_columns(config: CompilationConfig) -> set[str]:
     # tests red.
     if config.pgid_field:
         cols.add(config.pgid_field)
+    # The unit table groups the placed rows by these two columns. Unread,
+    # there is nothing to group by; the same trap as pgid_field above.
+    if config.unit_fields:
+        cols.update(config.unit_fields)
     for feat in config.features:
         if feat.filter:
             cols.update(feat.filter.keys())
@@ -279,6 +290,146 @@ def _place_events(
     return bins, col_arrays
 
 
+def _feature_values(
+    row_indices: np.ndarray,
+    features: Sequence[FeatureSpec],
+    strategies: Sequence[Callable[[list[dict], str], float]],
+    col_arrays: dict[str, np.ndarray],
+) -> list[float]:
+    """The value of every feature over one bin of rows.
+
+    For each feature: keep the rows its filter admits, then apply its
+    strategy to them. One call per bin, whatever the bin is a bin of.
+    """
+    values: list[float] = []
+    for spec, strategy_fn in zip(features, strategies, strict=True):
+        if spec.filter:
+            mask = np.ones(len(row_indices), dtype=bool)
+            for k, v in spec.filter.items():
+                mask &= col_arrays[k][row_indices] == v
+            filtered = row_indices[mask]
+        else:
+            filtered = row_indices
+
+        vf = spec.value_field
+        if vf and vf in col_arrays:
+            events = [{vf: col_arrays[vf][i]} for i in filtered]
+        else:
+            events = [{} for _ in range(len(filtered))]
+        values.append(strategy_fn(events, vf))
+    return values
+
+
+#: Both codes of a row that counts toward no unit.
+NO_UNIT = -1
+
+
+def _unit_table(
+    bins: dict[tuple[int, int], np.ndarray],
+    col_arrays: dict[str, np.ndarray],
+    config: CompilationConfig,
+    strategies: Sequence[Callable[[list[dict], str], float]],
+    time_steps: np.ndarray,
+) -> pa.Table:
+    """The features by (country, admin-1 unit, month) instead of by cell.
+
+    The same placed rows the grid was filled from, and the same feature
+    definitions: every bin of the grid is split by the two unit columns
+    and the pieces of one unit and month are put together. A row that
+    was not placed on the grid is in neither. Rows without a unit (-1)
+    are kept, so the table's total equals the grid's for every month and
+    feature (as far as the grid's dtype holds the values exactly; the
+    config admits only counts and sums here).
+
+    Only placed rows are looked at. With no placed row the table is
+    empty and nothing below is checked.
+
+    Raises:
+        ValueError: If a unit column holds a null or is not an integer
+            column, a row has one of the two codes and not the other, or
+            an admin-1 code appears under two countries.
+    """
+    assert config.unit_fields is not None
+    country_field, admin1_field = config.unit_fields
+    codes: list[np.ndarray] = []
+    for name in (country_field, admin1_field):
+        if name not in col_arrays:
+            # every row was skipped at placement, so no column was kept
+            codes.append(np.empty(0, dtype=np.int64))
+            continue
+        column = col_arrays[name]
+        if not np.issubdtype(column.dtype, np.integer):
+            err_msg = (
+                f"unit column {name!r} is {column.dtype}, not an integer "
+                f"column without nulls; a row with no unit carries "
+                f"{NO_UNIT}, never a null"
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg)
+        codes.append(column)
+    countries, admin1s = codes
+
+    pieces: dict[tuple[int, int, int], list[np.ndarray]] = defaultdict(list)
+    for (_, time_idx), row_indices in bins.items():
+        pairs = np.stack(
+            [countries[row_indices], admin1s[row_indices]], axis=1,
+        )
+        for country, admin1 in np.unique(pairs, axis=0):
+            mask = (pairs[:, 0] == country) & (pairs[:, 1] == admin1)
+            pieces[(int(country), int(admin1), time_idx)].append(
+                row_indices[mask],
+            )
+
+    country_of: dict[int, int] = {}
+    for country, admin1, _ in pieces:
+        if (country == NO_UNIT) != (admin1 == NO_UNIT):
+            err_msg = (
+                f"a row has country {country} and admin-1 unit {admin1}; "
+                f"a row carries both codes or neither ({NO_UNIT}), or the "
+                f"admin-1 table could not add up to the country table"
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg)
+        if country_of.setdefault(admin1, country) != country:
+            err_msg = (
+                f"admin-1 unit {admin1} has rows under countries "
+                f"{country_of[admin1]} and {country}; the admin-1 table "
+                f"could not add up to the country table"
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg)
+
+    keys = sorted(pieces)
+    month_ids = to_views_month_id(time_steps)
+    values = [
+        _feature_values(
+            np.concatenate(pieces[key]), config.features, strategies,
+            col_arrays,
+        )
+        for key in keys
+    ]
+    columns: dict[str, pa.Array] = {
+        country_field: pa.array([k[0] for k in keys], type=pa.int32()),
+        admin1_field: pa.array([k[1] for k in keys], type=pa.int32()),
+        "month_id": pa.array(
+            [int(month_ids[k[2]]) for k in keys], type=pa.int32(),
+        ),
+    }
+    for position, spec in enumerate(config.features):
+        columns[spec.name] = pa.array(
+            [float(row[position]) for row in values], type=pa.float64(),
+        )
+    logger.info(
+        "Unit table: %d rows for %d countries and %d admin-1 units; "
+        "%d of the rows are for no unit",
+        len(keys),
+        len({k[0] for k in keys} - {NO_UNIT}),
+        len(country_of) - (NO_UNIT in country_of),
+        sum(1 for k in keys if k[0] == NO_UNIT),
+    )
+    return pa.table(columns)
+
+
 def compile_grid(config: CompilationConfig) -> Path:
     """Compile source events onto the spatiotemporal grid.
 
@@ -393,39 +544,22 @@ def compile_grid(config: CompilationConfig) -> Path:
         ):
             row = pgid_idx // ncol
             col = pgid_idx % ncol
-            for feat_idx, (spec, strategy_fn) in enumerate(
-                zip(
-                    config.features, strategies, strict=True,
-                )
-            ):
-                if spec.filter:
-                    mask = np.ones(
-                        len(row_indices), dtype=bool,
-                    )
-                    for k, v in spec.filter.items():
-                        mask &= (
-                            col_arrays[k][row_indices] == v
-                        )
-                    filtered = row_indices[mask]
-                else:
-                    filtered = row_indices
-
-                vf = spec.value_field
-                if vf and vf in col_arrays:
-                    events = [
-                        {vf: col_arrays[vf][i]}
-                        for i in filtered
-                    ]
-                else:
-                    events = [{} for _ in range(len(filtered))]
-                grid_array[time_idx, row, col, feat_idx] = (
-                    strategy_fn(events, vf)
-                )
+            values = _feature_values(
+                row_indices, config.features, strategies, col_arrays,
+            )
+            for feat_idx, value in enumerate(values):
+                grid_array[time_idx, row, col, feat_idx] = value
 
         # Generate coordinate arrays
         pgids_flat, _, _ = generate_grid(config.grid_config)
         pgids_2d = pgids_flat.reshape(nrow, ncol)
         time_steps = generate_time_steps(config.temporal_config)
+
+        unit_table = None
+        if config.unit_fields is not None:
+            unit_table = _unit_table(
+                bins, col_arrays, config, strategies, time_steps,
+            )
 
         # Write output
         write_compilation_output(
@@ -439,10 +573,11 @@ def compile_grid(config: CompilationConfig) -> Path:
             source_path=config.source_path,
             source_digest=source_digest,
             viewpoint=viewpoint_declaration,
-        placement={
-            "pgid_field": config.pgid_field,
-            "date_field": config.date_field,
-        },
+            placement={
+                "pgid_field": config.pgid_field,
+                "date_field": config.date_field,
+            },
+            unit_table=unit_table,
         )
 
         logger.info(

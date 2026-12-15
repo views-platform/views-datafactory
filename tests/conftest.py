@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pyarrow as pa
@@ -130,6 +131,80 @@ def load_synthetic_generator():  # type: ignore[no-untyped-def]
     module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
     spec.loader.exec_module(module)  # type: ignore[union-attr]
     return module
+
+
+def write_event_units(
+    path: Path,
+    events: list[dict],
+    unit: tuple[int, int] | Callable[[dict], tuple[int, int]] = (1, 100),
+) -> Path:
+    """Write the coordinate -> GAUL unit table for test events (ADR-058).
+
+    The shape ``scripts/generate_event_units.py`` writes. ``unit`` is the
+    (country, admin-1) pair every event's coordinate lies in, or a
+    function giving it per event.
+    """
+    rows: dict[tuple, tuple[int, int]] = {}
+    for event in events:
+        key = (event["latitude"], event["longitude"])
+        if key[0] is None or key[1] is None:
+            continue
+        rows[key] = unit(event) if callable(unit) else unit
+    keys = list(rows)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table({
+        "latitude": [k[0] for k in keys],
+        "longitude": [k[1] for k in keys],
+        "unit_gaul0_code": pa.array(
+            [rows[k][0] for k in keys], type=pa.int32()),
+        "unit_gaul1_code": pa.array(
+            [rows[k][1] for k in keys], type=pa.int32()),
+        "unit_distance_deg": [0.0] * len(keys),
+    }), path)
+    return path
+
+
+REAL_UCDP_EVENT_UNITS = Path("data/crosswalks/event_units_ucdp.parquet")
+_real_units_cache: dict = {}
+
+
+def with_real_event_units(event: dict) -> dict:
+    """A real UCDP event carrying its own GAUL units (ADR-058), as the
+    builder hands it to the spatial strategy.
+
+    The units are read from the table ``generate_event_units.py`` wrote
+    for the local store. Skips when that table has not been generated.
+    """
+    if not REAL_UCDP_EVENT_UNITS.exists():
+        pytest.skip(
+            f"{REAL_UCDP_EVENT_UNITS} absent; run "
+            f"scripts/generate_event_units.py on the UCDP store"
+        )
+    if not _real_units_cache:
+        from datafactory_viewpoint.event_units import load_event_units
+
+        _real_units_cache.update(load_event_units(REAL_UCDP_EVENT_UNITS))
+    gaul0, gaul1 = _real_units_cache[(event["latitude"], event["longitude"])]
+    return {**event, "unit_gaul0_code": gaul0, "unit_gaul1_code": gaul1}
+
+
+def attach_real_event_units(table: pa.Table) -> pa.Table:
+    """A table of real UCDP events carrying each event's own two unit
+    codes (ADR-058), as the builder's table does. Skips when the units
+    table has not been generated for the local store."""
+    if not REAL_UCDP_EVENT_UNITS.exists():
+        pytest.skip(
+            f"{REAL_UCDP_EVENT_UNITS} absent; run "
+            f"scripts/generate_event_units.py on the UCDP store"
+        )
+    from datafactory_viewpoint.event_units import (
+        attach_event_units,
+        load_event_units,
+    )
+
+    if not _real_units_cache:
+        _real_units_cache.update(load_event_units(REAL_UCDP_EVENT_UNITS))
+    return attach_event_units(table, _real_units_cache)[0]
 
 
 def make_ucdp_event(

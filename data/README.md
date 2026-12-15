@@ -246,11 +246,15 @@ uv run python scripts/harvest_gaul.py
 # 2. Consolidate
 uv run python scripts/consolidate_ucdp.py
 
-# 3. Build viewpoint
-uv run python scripts/build_viewpoint.py
+# 3. Build viewpoint, with each event's own GAUL country and admin-1 unit (ADR-058)
+uv run python scripts/generate_event_units.py --store data/consolidated/ucdp_store.parquet \
+    --out data/crosswalks/event_units_ucdp.parquet \
+    --supplement data/raw/gaul_admin/supplement_azores.geojson
+uv run python scripts/build_viewpoint.py --profile kgi_kti_activity \
+    --event-units data/crosswalks/event_units_ucdp.parquet
 
-# 4. Compile to grid
-uv run python scripts/compile_grid.py
+# 4. Compile to grid, and to the table by country, admin-1 unit and month
+uv run python scripts/compile_grid.py --source data/viewpoint/kgi_kti_activity.parquet --unit-table
 
 # 5. Assemble all sources
 uv run python scripts/assemble_grid.py
