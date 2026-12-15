@@ -181,9 +181,13 @@ class TestBuildAcledV1Green:
         assert "output_digest" in entry
 
     def test_from_shortcuts_consolidated_path(
-        self, tmp_path: Path,
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Config.from_shortcuts() convenience API works."""
+        # The shortcut leaves the output and ledger paths at their
+        # defaults, which are relative: build inside tmp_path, not in
+        # the checkout's data/ and provenance/ (#741).
+        monkeypatch.chdir(tmp_path)
         store_path = tmp_path / "store" / "store.parquet"
         _make_consolidated_store(store_path, n=3)
 

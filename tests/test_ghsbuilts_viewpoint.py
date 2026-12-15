@@ -628,12 +628,18 @@ class TestGhsBuiltSViewpointBeige:
         with pytest.raises(FileNotFoundError, match="2020"):
             build_ghsbuilts_v1(config)
 
-    def test_from_shortcuts_source_dir(self, tmp_path: Path) -> None:
+    def test_from_shortcuts_source_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         from datafactory_viewpoint.builders.ghsbuilts_v1 import (
             GhsBuiltSViewpointConfig,
             build_ghsbuilts_v1,
         )
 
+        # The shortcut leaves the output and ledger paths at their
+        # defaults, which are relative: build inside tmp_path, not in
+        # the checkout's data/ and provenance/ (#741).
+        monkeypatch.chdir(tmp_path)
         source_dir = tmp_path / "raw"
         source_dir.mkdir()
 
