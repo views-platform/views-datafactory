@@ -74,7 +74,9 @@ the comparison cannot be repeated: see `reports/investigation_acled_cursor/findi
 - **No server-declared total.** The response reports `count: null` and `total_count: null`, re-confirmed under cursor pagination on 2026-10-10, so there is no figure to verify a harvest against (C-153). This is why ACLED is exempt from [ADR-027](../ADRs/027_harvest_count_verification.md)'s count-tolerance rule, and why a *partially* short harvest is currently recorded as a success (#488). A zero-event year does fail loud.
 - **Rate limiting.** The API has rate limits. The harvester respects these, but large historical re-fetches should be coordinated with ACLED.
 - **Taxonomy differences.** ACLED's event taxonomy does not map 1:1 to UCDP's. The 8 features in the compiled grid are ACLED-native categories, not harmonised with UCDP.
-- **Historical revisions.** ACLED may revise historical events in weekly updates. The consolidation layer handles this via append-only storage with version tracking.
+- **Which years are fetched again.** Every run fetches the current year. A past year is kept as it was last fetched, because ACLED asked us in May 2026 not to fetch every year on every run. One exception: a past year counts as fetched only if its last fetch was at least 14 days after the year ended, so the first run after mid-January fetches the previous year once more and all of December is in it (`_year_is_cached`, #814). The 14 days rest on ACLED's published weekly schedule, not on a promise.
+- **Historical revisions are picked up for the current year only.** ACLED changes and deletes events after publishing them. A changed event of the current year replaces the stored one at the next fetch. A changed event of a past year is not fetched again, so our copy of a past year is as ACLED had it at that year's last fetch (the store's `acled_fetched_per_batch` gives the dates). Open: #814.
+- **Deleted events stay.** The consolidated store replaces and adds events; it never removes one that ACLED has deleted. Not measured how many there are (#803).
 
 ## Delivery facts (#750)
 

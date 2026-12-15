@@ -55,6 +55,7 @@ from datafactory_provenance import (
     append_ledger_entry,
     compute_content_digest,
     last_digest_for_version,
+    last_fetch_time_for_version,
 )
 
 logger = logging.getLogger(__name__)
@@ -596,11 +597,33 @@ def _recompute_content_digest(snap_path: Path) -> str | None:
     )
 
 
-def _year_is_cached(year: int, config: AcledConfig) -> bool:
-    """Check if a year's snapshot exists with a matching ledger digest.
+#: A past year counts as fetched only if it was fetched at least this many
+#: days after it ended. ACLED's weekly file covers Saturday to Friday of the
+#: week before and is published on the following Monday and Tuesday, by
+#: region ("When are ACLED data updated?", read 2026-12-15). When 31
+#: December is a Saturday, its file comes out on 9 and 10 January, so a
+#: fetch from 11 January holds all of December; 14 days leave some days for
+#: a late week. This is an assumption about ACLED's schedule, not a promise
+#: by ACLED (#815).
+DAYS_UNTIL_A_YEAR_IS_DELIVERED = 14
 
-    The current year is never considered cached because ACLED publishes
-    new events biweekly — the local snapshot is always stale.
+
+def _year_is_cached(year: int, config: AcledConfig) -> bool:
+    """Whether a year need not be fetched again.
+
+    Never the current year: ACLED publishes new events every week. A past
+    year when its snapshot exists, matches its ledger digest, and was
+    fetched after ACLED had delivered all of the year
+    (``DAYS_UNTIL_A_YEAR_IS_DELIVERED``). Without the last condition the
+    year froze as the last run of December left it, and the rest of
+    December was never fetched (#814).
+
+    So the first run after mid-January fetches the previous year once more,
+    and no run after that does. Past years are otherwise left alone: ACLED
+    asked for that in May 2026, when every run fetched every year.
+
+    A year whose fetch time the ledger does not hold stays cached, with a
+    warning. Fetching every such year again is the load ACLED objected to.
     """
     if year >= datetime.datetime.now(tz=datetime.UTC).year:
         return False
@@ -621,6 +644,25 @@ def _year_is_cached(year: int, config: AcledConfig) -> bool:
             "Year %d cached content digest mismatch "
             "(expected %s, got %s) — re-fetching",
             year, previous, actual,
+        )
+        return False
+    fetched = last_fetch_time_for_version(config.ledger_path, version)
+    if fetched is None:
+        logger.warning(
+            "Year %d: the ledger does not say when it was fetched, so it "
+            "cannot be told whether ACLED had delivered all of it. Kept as "
+            "it is; fetch it again by hand (--force) if in doubt.",
+            year,
+        )
+        return True
+    delivered = datetime.datetime(
+        year + 1, 1, 1, tzinfo=datetime.UTC,
+    ) + datetime.timedelta(days=DAYS_UNTIL_A_YEAR_IS_DELIVERED)
+    if fetched < delivered:
+        logger.info(
+            "Year %d was last fetched on %s, before ACLED had delivered "
+            "all of it (from %s); fetching it once more",
+            year, fetched.date(), delivered.date(),
         )
         return False
     return True
