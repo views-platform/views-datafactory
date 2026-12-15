@@ -304,34 +304,30 @@ any UCDP value" to "last month UCDP delivered in full". This is recorded in the 
 contributed events*. If UCDP published an update whose events were all superseded, the bound would
 be one month too early: an understatement, never an overstatement.
 
-## Amendment 2026-12-15: ACLED's bound is a fixed wait after the fetch, and its past years are refreshed once a year (#811, #814)
+## Amendment 2026-12-15: ACLED's last complete month is a fixed wait after the fetch (#811)
 
-**Decided by Simon on 2026-12-15**, from three rulesets put to him. His condition: the rules for
+**Accepted by Simon on 2026-12-15**, from three rulesets put to him. His condition: the rules for
 ACLED must be simple enough for one person to keep. This is the fix §3 deferred, for ACLED.
 
-**Decision.**
+**What we need to know.** Which month of ACLED has been delivered in full (ADR-033, amendment of
+2026-12-15: when a period is complete).
 
-1. `last_valid_acled_month_id` is ACLED's **last complete month: the last month that ended at least
-   45 days before the fetch of the current year.** It is no longer the last month holding any ACLED
-   value. ACLED values after it are zero.
-2. **Once a year, every ACLED year is fetched whole and the ACLED store is rebuilt from those
-   fetches**, by hand, in June with UCDP's yearly release, after writing to ACLED. Between two
-   refreshes, ACLED's changes and deletions of events in past years are not in our data.
+**What can be known.** From `docs/sources/acled.md`, Delivery facts, measured 2026-12-15:
 
-**Why.** The store exported on 2026-12-14 names December 2026 as ACLED's last valid month. December
-holds 4,687 ACLED events against 39,118 in November (read from the served store, #811). §3 predicted
-it ("a partially-reported month reads as complete"), and since `contract_version` 1.3.0 the bound is
-published beside the served tables, so consumers can build on it.
-
-**Why a wait counted in days, and not UCDP's kind of rule.** UCDP names its updates, and the name
-says which month an update completes. ACLED has no releases: it is one table that changes every
-week. What can be known is recorded in `docs/sources/acled.md` (Delivery facts, measured
-2026-12-15):
-
+- ACLED has no named releases. It is one body of data that changes every week. Nothing in a fetch
+  says which month it completes.
 - A weekly file covers Saturday to Friday and comes out on the following Monday and Tuesday. So
   ACLED is at best 3 to 10 days behind.
 - ACLED stops uploading at every year-end and in some summers. The longest pause in the six years
   on file is 34 days.
+- A month goes on changing after it has been delivered.
+
+So ACLED cannot tell us which month is complete, as UCDP's update names do. What can be known is
+how long it has taken, at most, for a month to be delivered.
+
+**Decision.** `last_valid_acled_month_id` is ACLED's **last complete month: the last month that
+ended at least 45 days before the fetch of the current year.** It is no longer the last month
+holding any ACLED value. ACLED values after it are zero.
 
 34 days and 10 days make 44. After 45 days a month has been delivered in every case seen.
 
@@ -343,56 +339,34 @@ week. What can be known is recorded in `docs/sources/acled.md` (Delivery facts, 
 | 21 March | January | 49 |
 | 21 December | October | 51 |
 | 7 March (a run every two weeks) | December | 66 |
-| 16 March (a run every two weeks) | January | 45 or 44, depending on the year: so December in most years |
+| 16 March (a run every two weeks) | December in most years | 44, or 45 in a leap year |
 
-With the run on the 21st the complete month is always the month before last. The rule is written
-in days from the fetch and not as "two months before the run", so that it stays right if the run
+With the run on the 21st the complete month is always the month before last. The rule counts days
+from the fetch and does not say "two months before the run", so that it stays right if the run
 moves to every two weeks: a second run in the month does not by itself bring a newer complete
 month, and it must not.
+
+**Why it was wrong before.** The store exported on 2026-12-14 names December 2026 as ACLED's last
+valid month. December holds 4,687 ACLED events against 39,118 in November (read from the served
+store). §3 predicted it ("a partially-reported month reads as complete"), and since
+`contract_version` 1.3.0 the bound is published beside the served tables, so consumers can build
+on it.
 
 **What was not chosen, and why.**
 
 - *Read the complete month from the data* (the last month every ACLED region has delivered events
-  beyond). It would be about a month fresher. It needs a rule per region with its own tests, and a
-  region with few events can hold a month back, which needs a second rule. More to own than the
-  freshness is worth to one maintainer.
+  beyond). About a month fresher. It needs a rule per region, and a region with few events can hold
+  a month back, which needs a second rule. More to own than the freshness is worth to one
+  maintainer.
 - *Follow ACLED's changes* (ask each run for what changed since the last, and for deletions). The
-  most correct, and the most machinery: a copy that is patched, where every other source here is
+  most correct and the most machinery: a copy that is patched, where every other source here is
   fetched whole and replaced.
 
-The points from the literature that weighed: a result made by replacing the whole from unchanged
-inputs can be repaired by running again (Kleppmann 2017, ch. 10); being late can be repaired and
-being wrong cannot (ch. 12); most of the cost of software is its upkeep (ch. 1). Recent conflict
-data is provisional whoever publishes it: over half of UCDP's own preliminary events changed before
-the final release (Hegre et al. 2020).
-
-**How.** One rule, computed in one place, by the step that computes the bound today.
-
-1. The ACLED viewpoint already records when each year was fetched (`acled_fetched_per_batch` in its
-   declaration, #676), and assembly already carries that declaration. Nothing changes in the
-   viewpoint.
-2. Assembly works out the bound from the fetch time of the current year with the rule above, in
-   place of its search for the last non-zero month. It sets every ACLED value after the bound to
-   zero and writes the bound as `last_valid_acled_month_id`, as today.
-3. A fetch time that is missing or cannot be read stops the run. The rule must never guess.
-4. One check that does not use the rule's own arithmetic: the fetch must hold at least one event
-   dated after the last day of the complete month. If it does not, ACLED has not delivered as far
-   as the rule assumes, or the fetch came back short, and the run stops.
-5. The reference set's sentence for ACLED (`LAST_VALID_MONTH_IS`) changes from "the last month
-   holding any ACLED event" to the rule above.
-
-**The yearly refresh.**
-
-- What: every ACLED year fetched whole, and the consolidated ACLED store rebuilt from those fetches
-  alone. A rebuild is needed because the store replaces and adds events and never removes one; only
-  a rebuild drops what ACLED has deleted.
-- When: once a year, in June, in the same sitting as UCDP's yearly release, so that there is one
-  day in the year for old data.
-- How: by hand, with the option that allows a run to fetch several past years (#817), after
-  writing to ACLED. It is about 560 requests, the load ACLED asked us in May 2026 not to make on
-  every run. Once a year and announced, it is a different thing.
-- So that it is not forgotten: when the oldest fetch of a past year is more than 13 months old,
-  the run says so in its log. It does not stop.
+What weighed, from the literature: a result made by replacing the whole from unchanged inputs can
+be repaired by running again (Kleppmann 2017, ch. 10); being late can be repaired and being wrong
+cannot (ch. 12); most of the cost of software is its upkeep (ch. 1). Recent conflict data is
+provisional whoever publishes it: over half of UCDP's own preliminary events changed before the
+final release (Hegre et al. 2020).
 
 **What stays as it is.** Every run fetches the current year whole and replaces it. The year just
 ended is fetched once more from 20 January (#814). A run that would fetch several past years
@@ -415,20 +389,30 @@ store holds whatever ACLED had delivered, including a month delivered in part.
 any ACLED value" to "last month ACLED delivered in full, by the rule above". Recorded in the change
 note of the next `contract_version`.
 
+**Not decided here.** Which checks guard the rule and how it is built: that is for the issue that
+builds it, from the need and the facts above.
+
+**Proposed, not decided: a yearly refresh of ACLED's past years.** Simon deferred this on
+2026-12-15.
+
+- The need behind it: whether published data changes. What can be known: ACLED changes and deletes
+  events of every year, and we fetch a past year only once after it ends. So ACLED's later changes
+  to past years, and its deletions in any year, are not in our data.
+- The proposal: once a year, in June with UCDP's yearly release, fetch every ACLED year whole and
+  rebuild the ACLED store from those fetches, by hand and after writing to ACLED (about 560
+  requests, the load ACLED asked us in May 2026 not to make on every run).
+- Until it is decided, the limit stands and is stated in the source card. #814 holds it.
+
 **Not changed.** The bounds of the other sources (§1), UCDP's rule (amendment of 2026-12-13), and
 this ADR's position on extrapolation (§4, §5).
 
 **What this leaves unproven.**
 
 - The 45 days rest on six years of ACLED's upload times in one stored fetch. A longer pause than
-  any seen would make the rule name a month that is not fully delivered. Point 4 of "How" catches a
-  delivery that has not reached past the month at all; it does not catch one that has reached past
-  it and is thin.
+  any seen would make the rule name a month that is not fully delivered.
 - "Complete" means delivered, not final. ACLED goes on changing a month after delivering it. For
   November and December 2025, about 3% of a month's events were first entered more than two weeks
   after the month ended (an estimate), and about 12% were last changed after that. The events
-  changed late carry more deaths than their share of events. The yearly refresh brings these in;
-  until then they are missing.
-- How much the yearly refresh changes the numbers is not measured. The first one will show it.
+  changed late carry more deaths than their share of events.
 - Whether ACLED announces its pauses, and whether a week or a month is ever final, is not known.
   Nothing was asked of ACLED for this amendment.

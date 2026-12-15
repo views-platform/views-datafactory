@@ -402,3 +402,51 @@ The section states facts. It does not say which checks to build; that is decided
 **How this fits the card's rule that dynamic state lives in the ledger.** Delivery facts are stable properties of the source, like its licence: they change when the provider changes how it publishes, not when we harvest. The date on each row says when the fact was last confirmed, not when the source was last harvested.
 
 **Maintenance.** A row changes when the provider changes how it delivers, when a check finds a fact no longer holds, or when an assumption is confirmed or refuted. A refuted assumption is kept, its kind changed to **refuted**, with the date, so the record shows what we used to believe.
+
+## Amendment 2026-12-15: what we need to know about a source before we trust it
+
+Asked for by Simon on 2026-12-15, while ACLED's rules were being decided (#811).
+
+**Why.** The amendment of 2026-12-12 made every card record how its source is delivered. It did not
+say what a card has to answer. Each card listed its own questions, and a rule for ACLED was being
+written from whatever facts happened to have been gathered. The order has to be the other way
+round: first what we need to know, then what can be known, then what we do.
+
+**Three layers, kept apart.**
+
+1. **What we need to know** about a data source in order to trust what we publish from it. Stated
+   here, once, for every source.
+2. **What can be known** about one source. Stated in that source's card, as facts with their kind
+   and evidence (amendment of 2026-12-12), and as plain "not known" where it cannot be known yet.
+   A card is complete when a reader holding the list below finds each point spoken to. Ideally a
+   card knows more than the list asks.
+3. **What we do about it**: the rules, checks and routines. Decided where they are built, an ADR
+   amendment for a rule that changes what we publish and an issue for a check, by putting a need
+   beside the facts. Neither this ADR nor a card prescribes them.
+
+**What we need to know about every source.**
+
+- **What a delivery is.** Does the provider publish named releases, or one body of data that
+  changes? What tells one delivery from another?
+- **When data arrives.** How long after the period it describes, on what rhythm, and with which
+  interruptions.
+- **When a period is complete.** How we can tell that a month, or a year, has been delivered in
+  full.
+- **Whether published data changes.** Does the provider revise or remove what it has published,
+  how far back, for how long, and how would we learn of it?
+- **When data is final, if it ever is.**
+- **What a fetch can be checked against.** A total, a count, a second copy: anything from outside
+  our own code.
+- **What the provider expects of us.** Terms of access, limits, and anything it has asked of us.
+- **What can change without notice.** Names, formats, schedules, and how we would notice.
+
+What a record and a value mean (definitions, units, precision) is needed too. The card's other
+sections hold it already.
+
+A source may need more than this list. Such a need is added to its card as a question, and to this
+list when a second source turns out to share it.
+
+**What this does not do.** It does not link a card's rows to this list by number or name. The
+list is short enough to hold in the head while reading a card. It does not ask for the other
+cards to be filled now; a card whose facts are not yet gathered says so, as before.
+
