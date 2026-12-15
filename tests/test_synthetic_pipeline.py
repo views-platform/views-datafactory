@@ -569,13 +569,29 @@ class TestZarrExport:
         is in the event file and in the compiled table; the served tables
         hold zero for it, and the comparison with the event file leaves it
         out as the tables do. Without ACLED's month reaching the table or
-        the comparison, the export stops."""
+        the comparison, the export stops.
+
+        The store is a copy whose UCDP month is moved to August, so that
+        the two sources' months differ: giving UCDP's month to the ACLED
+        comparison would let the August event in, and stop the export."""
+        import shutil
+
         import pandas as pd
         import pyarrow as pa
         import pyarrow.parquet as pq
+        import zarr
         from reference_support import run, write_event_table
 
         tmp = tmp_path_factory.mktemp("acled_after_its_month")
+        store = tmp / "grid.zarr"
+        shutil.copytree(self._store(pipeline), store)
+        group = zarr.open_group(str(store), mode="r+")
+        assert group.attrs["last_valid_month_id"] == self.JUL
+        assert group.attrs["last_valid_month_ids"][
+            "last_valid_acled_month_id"] == self.JUL
+        group.attrs["last_valid_month_id"] = self.JUL + 1
+        group.attrs["last_valid_date"] = "2020-08"
+        zarr.consolidate_metadata(str(store))
         files = self._event_files(tmp)
         events = pq.read_table(files["acled"])
         late = pa.table({
@@ -591,7 +607,7 @@ class TestZarrExport:
             (133, 1330, self.JUL + 1, 1, 2),
         ], ACLED_FEATURES)
         r = run(
-            tmp, self._store(pipeline),
+            tmp, store,
             definitions=reference.parent / "definitions",
             events=files["ucdp_units"],
             extra=("--ucdp-viewpoint", str(files["ucdp"]),

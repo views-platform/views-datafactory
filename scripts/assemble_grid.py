@@ -880,17 +880,36 @@ def main() -> int:
             acled_bound_at = np.where(
                 to_views_month_id(time_steps) == acled_last_complete_month
             )[0]
-            if len(acled_bound_at) != 1 or int(acled_bound_at[0]) < acled_offset:
+            acled_last_idx = acled_offset + acled_grid.shape[0] - 1
+            if (
+                len(acled_bound_at) != 1
+                or not acled_offset <= int(acled_bound_at[0]) <= acled_last_idx
+            ):
                 print(
                     f"FAIL: ACLED's last complete month "
                     f"{acled_last_complete_month} (delivered through "
                     f"{acled_through}) is not among the months the ACLED "
-                    f"grid covers on the time axis ({time_steps[acled_offset]} "
-                    f"to {time_steps[-1]}). The store would hold no complete "
-                    f"month of ACLED; check the ACLED fetch and compile."
+                    f"grid covers ({time_steps[acled_offset]} to "
+                    f"{time_steps[acled_last_idx]}). Before the first, the "
+                    f"store would hold no complete month of ACLED; after the "
+                    f"last, it would name months the grid does not hold. "
+                    f"Check the ACLED fetch and the years ACLED was compiled "
+                    f"over."
                 )
                 return 1
             acled_bound_idx = int(acled_bound_at[0])
+            newest_year_held = max(
+                int(y) for y in acled_viewpoint["acled_newest_event_per_year"]
+            )
+            if acled_newest_event.year != newest_year_held:
+                print(
+                    f"NOTE: ACLED events are held up to {newest_year_held}, "
+                    f"but {acled_newest_event.year} decides the "
+                    f"delivered-through date: it is the oldest year that "
+                    f"does not reach its own 31 December (newest event "
+                    f"{acled_newest_event}). Fetch that year again to move "
+                    f"the date."
+                )
             if acled_newest_event.weekday() != 4:
                 print(
                     f"WARNING: ACLED's newest event date "

@@ -116,6 +116,11 @@ class TestTheNewestEventHeld:
         assert held(per_year, FETCHED) == date(2027, 1, 8)
         assert month_of(through(held(per_year, FETCHED))) == _month(2026, 12)
 
+    def test_a_year_is_whole_only_when_it_reaches_31_december(self) -> None:
+        # One day short is short: the old year decides.
+        per_year = {"2026": "2026-12-30", "2027": "2027-01-08"}
+        assert held(per_year, FETCHED) == date(2026, 12, 30)
+
     def test_the_oldest_year_that_falls_short_decides(self) -> None:
         per_year = {
             "2024": "2024-12-31", "2025": "2025-11-28", "2026": "2026-12-20",
@@ -293,7 +298,9 @@ class TestThePipeline:
         assert "SKIP:" not in result.stdout
         assert "acled_bound_digest" in result.stdout
 
-    @pytest.mark.parametrize("damage", ["no_digest", "other_month", "no_date"])
+    @pytest.mark.parametrize(
+        "damage", ["no_digest", "other_month", "month_as_text", "no_date"],
+    )
     def test_the_export_refuses_a_record_from_before_the_rule(
         self, root: Path, damage: str,
     ) -> None:
@@ -303,6 +310,9 @@ class TestThePipeline:
             del prov["sources"]["acled_bound_digest"]
         elif damage == "other_month":
             prov["last_valid_acled_month_id"] = 488
+        elif damage == "month_as_text":
+            # The digest is of the value's text, so "487" would match it.
+            prov["last_valid_acled_month_id"] = "487"
         else:
             del prov["acled_delivered_through"]
         prov_path.write_text(json.dumps(prov))
@@ -338,6 +348,68 @@ class TestThePipeline:
         assert result.returncode == 1
         assert "is not among the months the ACLED grid covers" in result.stdout
         assert not (tmp_path / "assembled" / "grid.npy").exists()
+
+    def test_a_month_after_the_acled_grids_last_stops_assembly(
+        self, tmp_path: Path,
+    ) -> None:
+        # The ACLED grid ends in September. Delivered through 1 December
+        # would name November: two months the grid does not hold would be
+        # published as valid zeros.
+        _synthetic.generate(tmp_path)
+        _declare(tmp_path, acled_newest_event_per_year={"2020": "2020-12-08"})
+        result = _run("assemble_grid.py", *_assemble_args(tmp_path))
+        assert result.returncode == 1
+        assert "is not among the months the ACLED grid covers" in result.stdout
+        assert "2020-04 to 2020-09" in result.stdout
+        assert not (tmp_path / "assembled" / "grid.npy").exists()
+
+    @pytest.mark.parametrize(
+        ("newest_event", "month", "kept"),
+        [
+            # ACLED's first month, April, is the last complete one: kept,
+            # and everything after it cut, the planted July value too.
+            ("2020-05-07", 484, 3),
+            # ACLED's last month, September: nothing is cut.
+            ("2020-10-07", 489, 8),
+        ],
+    )
+    def test_the_first_and_the_last_month_of_the_acled_grid_are_accepted(
+        self, tmp_path: Path, newest_event: str, month: int, kept: int,
+    ) -> None:
+        _synthetic.generate(tmp_path)
+        acled_dir = tmp_path / "compiled" / "acled"
+        acled = np.load(acled_dir / "grid.npy")
+        r, c = _synthetic.ROW_A, _synthetic.COL_A
+        acled[self.ACLED_SEP, r, c, 1] = 2.0
+        np.save(acled_dir / "grid.npy", acled)
+        _declare(tmp_path, acled_newest_event_per_year={"2020": newest_event})
+        result = _run("assemble_grid.py", *_assemble_args(tmp_path))
+        assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+        prov = json.loads((tmp_path / "assembled" / "provenance.json").read_text())
+        assert prov["last_valid_acled_month_id"] == month
+        grid = np.load(tmp_path / "assembled" / "grid.npy", mmap_mode="r")
+        names = json.loads(
+            (tmp_path / "assembled" / "feature_names.json").read_text(),
+        )
+        acled_idx = [i for i, n in enumerate(names) if n.startswith("acled_")]
+        assert grid[3, r, c, acled_idx[0]] == 4.0          # April, kept
+        assert not np.any(grid[kept + 1:, :, :, acled_idx])
+        september = grid[8, r, c, acled_idx[1]]
+        assert september == (2.0 if kept == 8 else 0.0)
+
+    def test_the_year_that_decides_is_named_when_it_is_not_the_newest(
+        self, tmp_path: Path,
+    ) -> None:
+        _synthetic.generate(tmp_path)
+        _declare(tmp_path, acled_newest_event_per_year={
+            "2020": "2020-08-07", "2021": "2021-01-08",
+        })
+        result = _run("assemble_grid.py", *_assemble_args(tmp_path))
+        assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+        assert "but 2020 decides the delivered-through date" in result.stdout
+        _declare(tmp_path)
+        result = _run("assemble_grid.py", *_assemble_args(tmp_path))
+        assert "decides the delivered-through date" not in result.stdout
 
     def test_a_newest_event_that_is_not_a_friday_is_reported(
         self, tmp_path: Path, root: Path,

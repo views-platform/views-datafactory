@@ -947,7 +947,8 @@ LAST_VALID_MONTH_IS = {
     ),
     "acled": (
         "the last month that ended on or before acled_delivered_through, "
-        "which is the newest ACLED event date held, minus 7 days. ACLED "
+        "which is the newest ACLED event date held without a gap before "
+        "it, minus 7 days. ACLED "
         "never declares a month complete: this month has had its weekly "
         "deliveries, and ACLED still revises it. The table's ACLED columns "
         "are zero after it."
@@ -1000,7 +1001,7 @@ def table_sources(columns: list[str], attrs: dict) -> dict[str, dict]:
     source's are the event features that are not ACLED's (``event_features``).
     The months are the store's; a month the store does not state is left out.
     A last valid month comes with what it is for that source
-    (``LAST_VALID_MONTH_IS``): it is a complete month for UCDP only.
+    (``LAST_VALID_MONTH_IS``): the kind of month differs by source.
     """
     ucdp, _acled = event_features(attrs)
     features = {UCDP_SOURCE: ucdp}
