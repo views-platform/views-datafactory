@@ -4,11 +4,11 @@ The monthly run fetches the current year only; a past year is kept as it
 was last fetched. Without a further rule the year froze as the last run of
 December left it, and the last days of December were never fetched.
 
-The rule: a past year counts as fetched only if its last fetch was at least
-``DAYS_UNTIL_A_YEAR_IS_DELIVERED`` days after the year ended. So the first
-run after mid-January fetches the previous year once more, and no later run
-does. Nothing else is fetched again: ACLED asked us in May 2026 not to fetch
-every year on every run.
+The rule: a year whose last fetch was before ACLED had delivered all of it
+(``DAYS_UNTIL_A_YEAR_IS_DELIVERED`` days after the year ended) is fetched
+once more, by the first run on or after that day. A run before that day
+keeps it. So each year costs ACLED's service exactly one further fetch;
+ACLED asked us in May 2026 not to fetch every year on every run.
 """
 
 from __future__ import annotations
@@ -60,6 +60,7 @@ def _fetched(config: AcledConfig, year: int, when: str | None) -> None:
     )
     lines = config.ledger_path.read_text().splitlines()
     entry = json.loads(lines[-1])
+    entry["outcome"] = "success"  # as fetch_acled writes it
     if when is None:
         del entry["timestamp"]
     else:
@@ -67,6 +68,10 @@ def _fetched(config: AcledConfig, year: int, when: str | None) -> None:
     config.ledger_path.write_text(
         "\n".join([*lines[:-1], json.dumps(entry, sort_keys=True)]) + "\n",
     )
+
+
+def _at(text: str) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(text).replace(tzinfo=datetime.UTC)
 
 
 class TestAPastYearIsFetchedOnlyAfterItHasEnded:
@@ -77,24 +82,25 @@ class TestAPastYearIsFetchedOnlyAfterItHasEnded:
         _fetched(config, 2024, "2024-12-21T04:00:00+00:00")
         assert not _year_is_cached(2024, config)
 
-    def test_the_boundary_is_fourteen_days_after_the_year_ended(
+    def test_the_boundary_is_twenty_days_after_the_year_ended(
         self, tmp_path: Path,
     ) -> None:
-        assert DAYS_UNTIL_A_YEAR_IS_DELIVERED == 14
+        """21 January 00:00 UTC, the day of the scheduled run."""
+        assert DAYS_UNTIL_A_YEAR_IS_DELIVERED == 20
         config = _config(tmp_path)
-        _fetched(config, 2024, "2025-01-14T23:59:59+00:00")
+        _fetched(config, 2024, "2025-01-20T23:59:59+00:00")
         assert not _year_is_cached(2024, config)
-        _fetched(config, 2024, "2025-01-15T00:00:00+00:00")
+        _fetched(config, 2024, "2025-01-21T00:00:00+00:00")
         assert _year_is_cached(2024, config)
 
     def test_a_fetch_in_another_time_zone_is_compared_as_a_moment(
         self, tmp_path: Path,
     ) -> None:
         config = _config(tmp_path)
-        # 01:00 on the 15th in Oslo is 00:00 UTC that day: just in time.
-        _fetched(config, 2024, "2025-01-15T01:00:00+01:00")
+        # 01:00 on the 21st in Oslo is 00:00 UTC that day: just in time.
+        _fetched(config, 2024, "2025-01-21T01:00:00+01:00")
         assert _year_is_cached(2024, config)
-        _fetched(config, 2024, "2025-01-15T00:30:00+01:00")
+        _fetched(config, 2024, "2025-01-21T00:30:00+01:00")
         assert not _year_is_cached(2024, config)
 
     def test_a_year_fetched_long_after_it_ended_is_left_alone(
@@ -110,6 +116,61 @@ class TestAPastYearIsFetchedOnlyAfterItHasEnded:
         config = _config(tmp_path)
         _fetched(config, THIS_YEAR, f"{THIS_YEAR + 1}-06-01T00:00:00+00:00")
         assert not _year_is_cached(THIS_YEAR, config)
+        assert not _year_is_cached(2026, config, now=_at("2026-12-21T04:00"))
+
+
+class TestEachYearCostsExactlyOneFurtherFetch:
+    """What ACLED's service sees around a turn of the year. A run before
+    the day ACLED has delivered all of December must not fetch the year:
+    that fetch would not hold December either, and the year would be
+    fetched again later."""
+
+    def _fetches(self, tmp_path: Path, runs: list[str]) -> list[str]:
+        """Play the runs in order; return those that fetch 2026 again."""
+        config = _config(tmp_path)
+        _fetched(config, 2026, "2026-12-21T04:00:00+00:00")
+        fetched_on = []
+        for run in runs:
+            if not _year_is_cached(2026, config, now=_at(run)):
+                fetched_on.append(run)
+                _fetched(config, 2026, run + "+00:00")
+        return fetched_on
+
+    @pytest.mark.parametrize("run", [
+        "2027-01-01T00:00", "2027-01-02T09:00", "2027-01-10T04:00",
+        "2027-01-14T04:00", "2027-01-20T23:59",
+    ])
+    def test_a_run_before_the_day_keeps_the_year(
+        self, tmp_path: Path, run: str,
+    ) -> None:
+        assert self._fetches(tmp_path, [run]) == []
+
+    @pytest.mark.parametrize("run", ["2027-01-21T00:00", "2027-01-21T04:00"])
+    def test_a_run_on_21_january_fetches_it_from_the_first_moment_of_the_day(
+        self, tmp_path: Path, run: str,
+    ) -> None:
+        assert self._fetches(tmp_path, [run]) == [run]
+
+    def test_runs_by_hand_in_january_do_not_add_fetches(
+        self, tmp_path: Path,
+    ) -> None:
+        runs = [
+            "2027-01-02T09:00", "2027-01-05T09:00", "2027-01-10T09:00",
+            "2027-01-14T09:00", "2027-01-21T04:00", "2027-01-25T09:00",
+            "2027-02-21T04:00", "2027-03-21T04:00", "2028-01-21T04:00",
+        ]
+        assert self._fetches(tmp_path, runs) == ["2027-01-21T04:00"]
+
+    def test_a_schedule_on_another_day_fetches_it_once_a_month_later(
+        self, tmp_path: Path,
+    ) -> None:
+        runs = ["2027-01-10T04:00", "2027-02-10T04:00", "2027-03-10T04:00"]
+        assert self._fetches(tmp_path, runs) == ["2027-02-10T04:00"]
+
+    def test_a_first_run_long_after_the_year_changed_fetches_it(
+        self, tmp_path: Path,
+    ) -> None:
+        assert self._fetches(tmp_path, ["2027-06-01T04:00"]) == ["2027-06-01T04:00"]
 
 
 class TestWhichLedgerEntryCounts:
@@ -127,8 +188,11 @@ class TestWhichLedgerEntryCounts:
     def test_a_later_failed_fetch_does_not_either(self, tmp_path: Path) -> None:
         config = _config(tmp_path)
         _fetched(config, 2024, "2024-12-21T04:00:00+00:00")
+        first = json.loads(config.ledger_path.read_text().splitlines()[-1])
+        # The same digest as the snapshot: only the outcome tells it apart.
         _entry(config, version="2024_2024", outcome="failed",
-               content_digest="f" * 16, timestamp="2025-01-21T04:00:00+00:00")
+               content_digest=first["content_digest"],
+               timestamp="2025-01-21T04:00:00+00:00")
         assert not _year_is_cached(2024, config)
 
     def test_a_later_fetch_that_found_nothing_new_does(
@@ -217,4 +281,14 @@ class TestTheRunAfterTheYearChanged:
         config = _config(tmp_path, start_year=LAST_YEAR - 1, end_year=THIS_YEAR)
         _fetched(config, LAST_YEAR - 1, f"{THIS_YEAR}-06-29T05:00:00+00:00")
         _fetched(config, LAST_YEAR, f"{THIS_YEAR}-01-21T04:00:00+00:00")
+        assert self._run(config) == [str(THIS_YEAR)]
+
+    def test_the_harvests_own_ledger_entry_ends_the_exception(
+        self, tmp_path: Path,
+    ) -> None:
+        """Nothing written by hand: the first run fetches the year and
+        records it; the second run reads that record and leaves it."""
+        config = _config(tmp_path, start_year=LAST_YEAR, end_year=THIS_YEAR)
+        _fetched(config, LAST_YEAR, f"{LAST_YEAR}-12-21T04:00:00+00:00")
+        assert self._run(config) == [str(LAST_YEAR), str(THIS_YEAR)]
         assert self._run(config) == [str(THIS_YEAR)]
