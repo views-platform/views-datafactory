@@ -103,25 +103,25 @@ class TestAPastYearIsFetchedOnlyAfterItHasEnded:
         _fetched(config, 2024, "2024-12-21T04:00:00+00:00")
         assert not _year_is_cached(2024, config)
 
-    def test_the_boundary_is_twenty_days_after_the_year_ended(
+    def test_the_boundary_is_nineteen_days_after_the_year_ended(
         self, tmp_path: Path,
     ) -> None:
-        """21 January 00:00 UTC, the day of the scheduled run."""
-        assert DAYS_UNTIL_A_YEAR_IS_DELIVERED == 20
+        """20 January 00:00 UTC, the day before the scheduled run."""
+        assert DAYS_UNTIL_A_YEAR_IS_DELIVERED == 19
         config = _config(tmp_path)
-        _fetched(config, 2024, "2025-01-20T23:59:59+00:00")
+        _fetched(config, 2024, "2025-01-19T23:59:59+00:00")
         assert not _year_is_cached(2024, config)
-        _fetched(config, 2024, "2025-01-21T00:00:00+00:00")
+        _fetched(config, 2024, "2025-01-20T00:00:00+00:00")
         assert _year_is_cached(2024, config)
 
     def test_a_fetch_in_another_time_zone_is_compared_as_a_moment(
         self, tmp_path: Path,
     ) -> None:
         config = _config(tmp_path)
-        # 01:00 on the 21st in Oslo is 00:00 UTC that day: just in time.
-        _fetched(config, 2024, "2025-01-21T01:00:00+01:00")
+        # 01:00 on the 20th in Oslo is 00:00 UTC that day: just in time.
+        _fetched(config, 2024, "2025-01-20T01:00:00+01:00")
         assert _year_is_cached(2024, config)
-        _fetched(config, 2024, "2025-01-21T00:30:00+01:00")
+        _fetched(config, 2024, "2025-01-20T00:30:00+01:00")
         assert not _year_is_cached(2024, config)
 
     def test_a_year_fetched_long_after_it_ended_is_left_alone(
@@ -159,15 +159,19 @@ class TestEachYearCostsExactlyOneFurtherFetch:
 
     @pytest.mark.parametrize("run", [
         "2027-01-01T00:00", "2027-01-02T09:00", "2027-01-10T04:00",
-        "2027-01-14T04:00", "2027-01-20T23:59",
+        "2027-01-14T04:00", "2027-01-19T23:59",
     ])
     def test_a_run_before_the_day_keeps_the_year(
         self, tmp_path: Path, run: str,
     ) -> None:
         assert self._fetches(tmp_path, [run]) == []
 
-    @pytest.mark.parametrize("run", ["2027-01-21T00:00", "2027-01-21T04:00"])
-    def test_a_run_on_21_january_fetches_it_from_the_first_moment_of_the_day(
+    @pytest.mark.parametrize("run", [
+        "2027-01-20T00:00",   # the first moment of the day
+        "2027-01-20T22:00",   # "the 21st, 00:00" kept two hours east of UTC
+        "2027-01-21T00:00", "2027-01-21T04:00",
+    ])
+    def test_a_run_from_20_january_fetches_it(
         self, tmp_path: Path, run: str,
     ) -> None:
         assert self._fetches(tmp_path, [run]) == [run]

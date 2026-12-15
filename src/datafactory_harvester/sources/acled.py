@@ -603,19 +603,27 @@ def _now() -> datetime.datetime:
 
 
 #: A past year is fetched once more, by the first run at least this many
-#: days after the year ended.
+#: days after the year ended: from 20 January, 00:00 UTC.
 #:
-#: ACLED's weekly file covers Saturday to Friday of the week before and is
-#: published on the following Monday and Tuesday, by region ("When are ACLED
-#: data updated?", read 2026-12-15). The file holding 31 December is out for
-#: every region between 4 and 10 January, depending on the weekday; 20 days
-#: leave between 10 and 16 days after that for a release that is late or
-#: skipped over the holidays. This is read from ACLED's published schedule.
-#: It is an assumption, not a promise by ACLED (#815).
+#: Why not earlier. ACLED's weekly file covers Saturday to Friday of the
+#: week before and is published on the following Monday and Tuesday, by
+#: region ("When are ACLED data updated?", read 2026-12-15). But ACLED
+#: uploads nothing for three to four weeks at every year-end: in the six
+#: year turns of a file fetched on 2026-05-06 the uploads stop between 12
+#: and 17 December and resume between 6 and 14 January, and December is
+#: then delivered over about a week (measured 2026-12-15 on the events'
+#: own upload times; see docs/sources/acled.md, Delivery facts). A fetch
+#: before that holds a fraction of December.
 #:
-#: 20 days after 31 December is 21 January, the day of the scheduled run:
-#: that run is the first that fetches the year again.
-DAYS_UNTIL_A_YEAR_IS_DELIVERED = 20
+#: Why this day. The scheduled run starts on the 21st. The day before
+#: makes that run qualify whatever time zone the schedule is kept in. In
+#: the two newest year turns nearly all of December carries an upload time
+#: of 14 January, so this day leaves 6 days.
+#:
+#: This is observed, not promised by ACLED. If a year-end pause runs longer
+#: than any seen so far, this fetch misses part of December and the year
+#: is not fetched again (#814 holds what would close that).
+DAYS_UNTIL_A_YEAR_IS_DELIVERED = 19
 
 
 def _year_is_cached(
