@@ -49,7 +49,9 @@ def main() -> int:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Force re-fetch even if data exists",
+        help="Fetch every year from --start-year to --end-year again, "
+        "whatever is stored, without the stop for several past years. For "
+        "one year: --start-year Y --end-year Y --force.",
     )
     parser.add_argument(
         "--several-past-years",
@@ -195,6 +197,11 @@ def _full_harvest(
         # worse than no reason, which is the defect this story exists to
         # fix, so the line says where to look and the reason above is
         # the authority for this run.
+        if "--several-past-years" in (result.error or ""):
+            # The harvest refused to start (#817): nothing was requested
+            # and no ledger entry was written. The reason above says what
+            # to run; pointing at the ledger would show an older failure.
+            return 1
         print(
             f"[harvest] look in {config.ledger_path} for an entry with "
             "outcome: failed — world-readable, no sudo needed; check its "

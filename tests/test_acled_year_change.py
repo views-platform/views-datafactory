@@ -13,6 +13,7 @@ ACLED asked us in May 2026 not to fetch every year on every run.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import logging
@@ -37,6 +38,26 @@ from datafactory_provenance import last_fetch_time_for_version
 
 THIS_YEAR = datetime.datetime.now(tz=datetime.UTC).year
 LAST_YEAR = THIS_YEAR - 1
+#: The moment the harvest is run at in the tests that run it: well after
+#: the day on which the year just ended is fetched again. Without it these
+#: tests would fail from 1 to 20 January, when that year is still kept.
+MID_YEAR = datetime.datetime(THIS_YEAR, 6, 15, 4, tzinfo=datetime.UTC)
+
+
+class _MidYear(datetime.datetime):
+    @classmethod
+    def now(cls, tz: datetime.tzinfo | None = None) -> datetime.datetime:
+        return MID_YEAR
+
+
+@contextlib.contextmanager
+def at_mid_year():
+    """The harvest's clock and the ledger's clock both read MID_YEAR."""
+    with (
+        patch("datafactory_harvester.sources.acled._now", return_value=MID_YEAR),
+        patch("datafactory_provenance.digests_and_ledgers.datetime", _MidYear),
+    ):
+        yield
 
 
 def _config(tmp_path: Path, **kwargs: int) -> AcledConfig:
@@ -259,6 +280,7 @@ class TestTheRunAfterTheYearChanged:
                 "ACLED_USERNAME": "testuser", "ACLED_PASSWORD": "testpass",
             }),
             patch("datafactory_harvester.sources.acled.time.sleep"),
+            at_mid_year(),
         ):
             fetch_acled(config)
         asked = []
