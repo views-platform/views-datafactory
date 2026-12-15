@@ -51,12 +51,22 @@ def main() -> int:
         action="store_true",
         help="Force re-fetch even if data exists",
     )
+    parser.add_argument(
+        "--several-past-years",
+        action="store_true",
+        help="Let this run fetch more than one past year: a first harvest "
+        "on a new machine. Several hundred requests; write to ACLED first "
+        "(see the deployment guide). Without it such a run stops before "
+        "any request.",
+    )
     args = parser.parse_args()
 
     if args.proof:
         return _proof_of_access(args.start_year, args.end_year)
 
-    return _full_harvest(args.start_year, args.end_year, args.force)
+    return _full_harvest(
+        args.start_year, args.end_year, args.force, args.several_past_years,
+    )
 
 
 def _proof_of_access(start_year: int, end_year: int) -> int:
@@ -125,7 +135,8 @@ def _proof_of_access(start_year: int, end_year: int) -> int:
 
 
 def _full_harvest(
-    start_year: int, end_year: int, force: bool
+    start_year: int, end_year: int, force: bool,
+    several_past_years: bool = False,
 ) -> int:
     """Run the full ACLED harvest pipeline."""
     from datafactory_harvester.sources.acled import (
@@ -148,7 +159,9 @@ def _full_harvest(
             "Force refresh": str(force),
         },
         force_refresh=force,
-        fetch_kwargs={"config": config},
+        fetch_kwargs={
+            "config": config, "several_past_years": several_past_years,
+        },
     )
 
     if result.outcome == "failed":

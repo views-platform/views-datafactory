@@ -690,6 +690,38 @@ def _year_is_cached(
     return False
 
 
+def _refuse_several_past_years(
+    to_fetch: list[int], config: AcledConfig,
+) -> None:
+    """Stop a run that would fetch more than one past year without being told to.
+
+    A normal run fetches the current year, and once a year the year just
+    ended. More than one past year means the snapshots or the ledger that
+    says they were fetched are missing: a new machine, a cleared folder, a
+    restore without the ledger. Fetching them all is several hundred
+    requests in one run, which is what ACLED asked us to stop in May 2026.
+    That may be what is wanted, but it is then a decision, taken after
+    writing to ACLED, and not something a missing file does by itself.
+
+    Raises:
+        ValueError: ``to_fetch`` holds more than one past year.
+    """
+    this_year = datetime.datetime.now(tz=datetime.UTC).year
+    past = [year for year in to_fetch if year < this_year]
+    if len(past) <= 1:
+        return
+    msg = (
+        f"This run would fetch {len(past)} past years of ACLED ({past[0]} to "
+        f"{past[-1]}) besides the current one: their snapshots in "
+        f"{config.data_dir} or their entries in {config.ledger_path} are "
+        "missing or do not match. A normal run fetches the current year "
+        "only. Nothing was requested. If the files were lost, restore them. "
+        "If this is a first harvest, write to ACLED first (see the "
+        "deployment guide) and run again with --several-past-years."
+    )
+    raise ValueError(msg)
+
+
 def _append_failed_fetch_entry(
     config: AcledConfig,
     year: int,
@@ -897,6 +929,7 @@ def fetch_acled(
     username: str | None = None,
     password: str | None = None,
     force_refresh: bool = False,
+    several_past_years: bool = False,
 ) -> Path:
     """Fetch ACLED data year-by-year: auth, then per-year fetch/skip.
 
@@ -909,12 +942,28 @@ def fetch_acled(
         username: ACLED username (falls back to ACLED_USERNAME env var).
         password: ACLED password (falls back to ACLED_PASSWORD env var).
         force_refresh: If True, re-fetch even if snapshot exists.
+        several_past_years: Let this run fetch more than one past year
+            (``_refuse_several_past_years``). A first harvest on a new
+            machine needs it; the monthly run never does.
 
     Returns:
         Path to the data directory containing per-year snapshots.
+
+    Raises:
+        ValueError: More than one past year would be fetched and neither
+            ``several_past_years`` nor ``force_refresh`` was given. Raised
+            before any request is made.
     """
     if config is None:
         config = AcledConfig()
+
+    years = range(config.start_year, config.end_year + 1)
+    kept = {
+        year: not force_refresh and _year_is_cached(year, config)
+        for year in years
+    }
+    if not (force_refresh or several_past_years):
+        _refuse_several_past_years([y for y in years if not kept[y]], config)
 
     resolved_user, resolved_pass = get_acled_credentials(
         username, password
@@ -923,10 +972,8 @@ def fetch_acled(
     token_state: _TokenState | None = None
 
     results = []
-    for year in range(config.start_year, config.end_year + 1):
-        if not force_refresh and _year_is_cached(
-            year, config
-        ):
+    for year in years:
+        if kept[year]:
             version = f"{year}_{year}"
             logger.info("Year %d cached, skipping", year)
             results.append({

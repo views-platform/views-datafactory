@@ -215,6 +215,10 @@ extra fetch is about as large as a December run (~80 pages), on top of
 the few pages of the new year.
 When redeploying outside the monthly cron (especially after a data
 wipe), the full date range is re-fetched (~480 pages across 6 years).
+The harvest does not do that by itself: a run that would fetch more
+than one past year stops before any request and names the option that
+allows it, `--several-past-years` (#817). So a lost ledger or a cleared
+data folder shows as a stopped run, not as a burst on ACLED's service.
 If doing a full re-fetch, email Katayoun at ACLED with a heads-up:
 "We're redeploying our data pipeline and will fetch ACLED data in full.
 This is a one-time operation, not our regular monthly cron."
