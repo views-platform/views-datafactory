@@ -317,7 +317,7 @@ ACLED must be simple enough for one person to keep. This is the fix §3 deferred
 - ACLED has no named releases. It is one body of data that changes every week. Nothing in a fetch
   says which month it completes.
 - A weekly file covers Saturday to Friday and comes out on the following Monday and Tuesday. So
-  ACLED is at best 3 to 10 days behind.
+  an event is delivered 3 to 11 days after it happened.
 - ACLED stops uploading at every year-end and in some summers. The longest pause in the six years
   on file is 34 days.
 - A month goes on changing after it has been delivered.
@@ -329,22 +329,28 @@ how long it has taken, at most, for a month to be delivered.
 ended at least 45 days before the fetch of the current year.** It is no longer the last month
 holding any ACLED value. ACLED values after it are zero.
 
-34 days and 10 days make 44. After 45 days a month has been delivered in every case seen.
+A month has ended at 00:00 UTC on the first day of the next month. The 45 days are counted from
+that moment to the moment of the fetch.
+
+34 days and 11 days make 45: the longest pause, and the longest a delivered week trails its first
+day. That is the worst case the six years allow when the two are put end to end; it has not been
+seen. Where a month's delivery can be read directly it took far less: December 2025 was in 14 days
+after it ended.
 
 **What the rule gives.**
 
 | Fetch on | Last complete month | Days since that month ended |
 |---|---|---|
-| 21 January | November | 52 |
-| 21 March | January | 49 |
-| 21 December | October | 51 |
-| 7 March (a run every two weeks) | December | 66 |
-| 16 March (a run every two weeks) | December in most years | 44, or 45 in a leap year |
+| 21 January | November | 51 |
+| 21 March | January | 48, or 49 in a leap year |
+| 21 December | October | 50 |
+| 7 March (a run every two weeks) | December | 65, or 66 in a leap year |
+| 16 March (a run every two weeks) | December | 74 or 75; January ended only 43 or 44 days before |
 
-With the run on the 21st the complete month is always the month before last. The rule counts days
-from the fetch and does not say "two months before the run", so that it stays right if the run
-moves to every two weeks: a second run in the month does not by itself bring a newer complete
-month, and it must not.
+With the run on the 21st the complete month is always the month before last, 48 to 51 days after
+it ended: 3 to 6 days more than the rule asks. The rule counts days from the fetch and does not say
+"two months before the run", so that it stays right if the run moves to every two weeks: a second
+run in the month does not by itself bring a newer complete month, and it must not.
 
 **Why it was wrong before.** The store exported on 2026-12-14 names December 2026 as ACLED's last
 valid month. December holds 4,687 ACLED events against 39,118 in November (read from the served
@@ -372,8 +378,12 @@ final release (Hegre et al. 2020).
 ended is fetched once more from 20 January (#814). A run that would fetch several past years
 unasked stops (#817).
 
-**What consumers see.** ACLED features end one month earlier than today in most months: today the
-store holds whatever ACLED had delivered, including a month delivered in part.
+**What consumers see.** This is the cost of the rule, and it is real. Today the store holds
+whatever ACLED had delivered on the day of the fetch. On a run of the 21st that is the current
+month in part, and the month before it nearly in full in most months. Under the rule both are
+zero. The published bound moves back by two months (on 21 December: from December to October), and
+a nearly complete month of ACLED is given up in most months, so that the bound is never a month
+delivered in part.
 
 - views-postprocessing delivers UCDP deaths only and is not affected.
 - Three grid models in views-models take seven ACLED features as inputs, and read ACLED's newest
@@ -381,7 +391,7 @@ store holds whatever ACLED had delivered, including a month delivered in part.
   ensemble or a delivery. The rule does not stop their runs. It changes their newest input month:
   after a run on the 21st, UCDP is complete through the previous month and ACLED through the month
   before it, so the last month a model reads holds UCDP values and zero for ACLED. Today that month
-  holds a partly delivered ACLED count, which is wrong in the other direction.
+  holds a nearly complete ACLED count in most months, and a short one after a pause.
 - A zero after the bound cannot be told from "no events" by a model. That is the open question of
   missing values for every source (#754), and it is not answered here.
 
@@ -399,8 +409,9 @@ builds it, from the need and the facts above.
   events of every year, and we fetch a past year only once after it ends. So ACLED's later changes
   to past years, and its deletions in any year, are not in our data.
 - The proposal: once a year, in June with UCDP's yearly release, fetch every ACLED year whole and
-  rebuild the ACLED store from those fetches, by hand and after writing to ACLED (about 560
-  requests, the load ACLED asked us in May 2026 not to make on every run).
+  rebuild the ACLED store from those fetches, announced to ACLED beforehand. It is the load
+  ACLED asked us in May 2026 not to make on every run (about 560 pages by the deployment guide's
+  count).
 - Until it is decided, the limit stands and is stated in the source card. #814 holds it.
 
 **Not changed.** The bounds of the other sources (§1), UCDP's rule (amendment of 2026-12-13), and
@@ -408,8 +419,9 @@ this ADR's position on extrapolation (§4, §5).
 
 **What this leaves unproven.**
 
-- The 45 days rest on six years of ACLED's upload times in one stored fetch. A longer pause than
-  any seen would make the rule name a month that is not fully delivered.
+- The 45 days rest on six years of ACLED's upload times in one stored fetch, and they are the
+  worst case with nothing to spare. A longer pause than any seen would make the rule name a month
+  that is not fully delivered. The run on the 21st waits 3 to 6 days longer than the rule asks.
 - "Complete" means delivered, not final. ACLED goes on changing a month after delivering it. For
   November and December 2025, about 3% of a month's events were first entered more than two weeks
   after the month ended (an estimate), and about 12% were last changed after that. The events
