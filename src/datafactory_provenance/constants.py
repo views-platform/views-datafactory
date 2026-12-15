@@ -46,4 +46,14 @@ VIEWPOINT_DECLARATION_KEY: bytes = b"views_datafactory.viewpoint"
 #: is (a complete month for UCDP only). ``admin1_month.parquet`` carries
 #: ``source_digest`` in its file metadata. Nothing in the store changes
 #: with this number.
-CONTRACT_VERSION: str = "1.3.0"
+#:
+#: 1.4.0 (#823, ADR-052 amendment of 2026-12-15): ACLED gets a declared
+#: bound. The store and ``index.json`` gain ``acled_delivered_through``, an
+#: ISO date: the newest ACLED event date held, minus 7 days.
+#: ``last_valid_acled_month_id`` keeps its name and type and narrows in
+#: meaning: it was the last month holding any ACLED value (a month
+#: delivered in part) and is now the last month that ended on or before
+#: that date. ACLED values after it are zero in the store and in the
+#: country and admin-1 tables, where they were partial counts. The store's
+#: ``acled_viewpoint`` gains ``acled_newest_event_per_year``.
+CONTRACT_VERSION: str = "1.4.0"

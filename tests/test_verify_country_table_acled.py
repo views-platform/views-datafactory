@@ -91,6 +91,67 @@ def test_an_acled_type_counted_in_another_column_fails(
     )
 
 
+def _acled_two_months(path: Path) -> Path:
+    # Country 1: a battle in January with 3 deaths, one in February with 5.
+    pq.write_table(
+        pa.table(
+            {
+                "event_date": ["2020-01-05", "2020-02-07"],
+                "event_type": ["Battles", "Battles"],
+                "fatalities": [3, 5],
+                "unit_gaul0_code": pa.array([1, 1], type=pa.int32()),
+            }
+        ),
+        path,
+    )
+    return path
+
+
+def _battles(count: int, deaths: int) -> tuple:
+    return (count, count, 0, 0, 0, 0, 0, deaths)
+
+
+# ACLED's own last valid month reaches the comparison (ADR-052, amendment of
+# 2026-12-15): the tables hold zero for ACLED after it, and the event file
+# does not. Without the month the same table is a difference; and UCDP's
+# month is not ACLED's.
+def test_acled_events_after_acleds_last_valid_month_are_left_out(
+    tmp_path: Path,
+) -> None:
+    vp = _acled_two_months(tmp_path / "a.parquet")
+    cut = _served(
+        tmp_path / "c.csv",
+        {(JAN, 1): _battles(1, 3), (FEB, 1): _battles(0, 0)},
+        COLUMNS,
+    )
+    assert check.check(cut, None, vp, None, COLUMNS, acled_last_month=JAN) == []
+    assert check.check(cut, None, vp, None, COLUMNS) != []
+    assert check.check(cut, None, vp, JAN, COLUMNS) != []
+
+
+def test_a_table_cut_too_early_for_acled_is_a_difference(tmp_path: Path) -> None:
+    vp = _acled_two_months(tmp_path / "a.parquet")
+    cut = _served(
+        tmp_path / "c.csv",
+        {(JAN, 1): _battles(1, 3), (FEB, 1): _battles(0, 0)},
+        COLUMNS,
+    )
+    problems = check.check(cut, None, vp, None, COLUMNS, acled_last_month=FEB)
+    assert problems and all(p.startswith("ACLED ") for p in problems)
+
+
+def test_the_script_takes_acleds_last_valid_month(tmp_path: Path) -> None:
+    vp = _acled_two_months(tmp_path / "a.parquet")
+    cut = _served(
+        tmp_path / "c.csv",
+        {(JAN, 1): _battles(1, 3), (FEB, 1): _battles(0, 0)},
+        COLUMNS,
+    )
+    args = ["--served", str(cut), "--acled-viewpoint", str(vp)]
+    assert check.main([*args, "--acled-last-month", str(JAN)]) == 0
+    assert check.main(args) == 1
+
+
 # V28: the script's own --ucdp-last-month reaches the comparison.
 def test_the_script_takes_the_last_complete_month(tmp_path: Path) -> None:
     vp = tmp_path / "v.parquet"

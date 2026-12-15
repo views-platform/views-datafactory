@@ -210,6 +210,7 @@ def check(
     ucdp_last_month: int | None,
     columns: list[str] | None = None,
     admin1_path: Path | None = None,
+    acled_last_month: int | None = None,
 ) -> list[str]:
     """Every difference between the served tables and the event files.
 
@@ -220,6 +221,10 @@ def check(
     problem, not a pass. Without ``columns`` every feature defined here
     must be in the table. With ``admin1_path``, the admin-1 table is
     compared in the same way by each row's admin-1 unit.
+
+    ``ucdp_last_month`` and ``acled_last_month`` are each source's last
+    valid month as the store publishes it: the tables hold zeros after it,
+    so that source's events after it are left out of the comparison.
     """
     served = pv.read_csv(served_path)
     tables = [(served, COUNTRY, "")]
@@ -237,7 +242,7 @@ def check(
             )
     for name, viewpoint, source, last_month in (
         ("UCDP", ucdp_viewpoint, UCDP, ucdp_last_month),
-        ("ACLED", acled_viewpoint, ACLED, None),
+        ("ACLED", acled_viewpoint, ACLED, acled_last_month),
     ):
         if viewpoint is None:
             continue
@@ -267,6 +272,11 @@ def main(argv: list[str] | None = None) -> int:
         help="UCDP's last complete month id; the served table holds zeros "
              "after it",
     )
+    parser.add_argument(
+        "--acled-last-month", type=int, default=None,
+        help="ACLED's last valid month id (ADR-052, amendment of "
+             "2026-12-15); the served table holds zeros after it",
+    )
     args = parser.parse_args(argv)
     if args.ucdp_viewpoint is None and args.acled_viewpoint is None:
         print("ERROR: give at least one event file", file=sys.stderr)
@@ -274,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     problems = check(
         args.served, args.ucdp_viewpoint, args.acled_viewpoint,
         args.ucdp_last_month, admin1_path=args.admin1,
+        acled_last_month=args.acled_last_month,
     )
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)

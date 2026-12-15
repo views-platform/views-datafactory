@@ -345,7 +345,8 @@ the server (29 June to 14 December 2026) with the newest of them.
 
 1. For ACLED we state one date, **delivered through: the newest event date among the ACLED events
    we hold, minus 7 days.** Where the year files we hold do not all reach their own 31 December,
-   the newest event date is taken from the oldest file that does not.
+   the newest event date is taken from the oldest file that does not. (Built per calendar year of
+   the events, which is what a year file holds: #825.)
 2. `last_valid_acled_month_id` is derived from it: **the last month that ended on or before that
    date.** It is no longer the last month holding any ACLED value.
 3. In the monthly store, ACLED values after that month are zero, as UCDP's are after its last
