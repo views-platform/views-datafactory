@@ -610,14 +610,15 @@ def _now() -> datetime.datetime:
 #: region ("When are ACLED data updated?", read 2026-12-15). But ACLED
 #: uploads nothing for three to four weeks at every year-end: in the six
 #: year turns of a file fetched on 2026-05-06 the uploads stop between 12
-#: and 17 December and resume between 6 and 14 January, and most of
-#: December arrives on the day they resume (measured 2026-12-15 on the
-#: events' own upload times; see docs/sources/acled.md, Delivery facts).
-#: A fetch before that holds a fraction of December.
+#: and 17 December and resume between 6 and 14 January, and December is
+#: then delivered over about a week (measured 2026-12-15 on the events'
+#: own upload times; see docs/sources/acled.md, Delivery facts). A fetch
+#: before that holds a fraction of December.
 #:
 #: Why this day. The scheduled run starts on the 21st. The day before
-#: leaves 6 to 14 days after the resumptions seen so far, and it makes the
-#: run of the 21st qualify whatever time zone the schedule is kept in.
+#: makes that run qualify whatever time zone the schedule is kept in. In
+#: the two newest year turns nearly all of December carries an upload time
+#: of 14 January, so this day leaves 6 days.
 #:
 #: This is observed, not promised by ACLED. If a year-end pause runs longer
 #: than any seen so far, this fetch misses part of December and the year
