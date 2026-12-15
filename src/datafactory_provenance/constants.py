@@ -38,4 +38,12 @@ VIEWPOINT_DECLARATION_KEY: bytes = b"views_datafactory.viewpoint"
 #: the two name tables gain rows for units with events and no cell.
 #: ``index.json`` gains ``event_columns``. Nothing in the store changes
 #: with this number.
-CONTRACT_VERSION: str = "1.2.0"
+#:
+#: 1.3.0 (#729): additions only, all in the reference set. ``index.json``
+#: gains the store's ``last_valid_month_id``, ``last_valid_month_ids`` and
+#: ``first_valid_month_ids``, and per table ``sources``: each source's
+#: columns, its first and last valid month, and what its last valid month
+#: is (a complete month for UCDP only). ``admin1_month.parquet`` carries
+#: ``source_digest`` in its file metadata. Nothing in the store changes
+#: with this number.
+CONTRACT_VERSION: str = "1.3.0"

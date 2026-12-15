@@ -339,6 +339,20 @@ The server at `http://204.168.219.108` serves the grid at `/grid.zarr`: **80 fea
 
 `/reference/admin1_month.parquet` holds each extensive feature per GAUL admin-1 unit (province) and month, made as `country_month.csv` is: the UCDP and ACLED columns counted from the events by each event's own province, the others summed over the same cells. It is Parquet, not CSV, because as CSV it would be about 85 MB. Reading it needs a Parquet reader: pandas with `pyarrow` installed, R's `arrow` package, or DuckDB. Its file metadata carries the `contract_version` and `build_commit` of the store it was built from. Each row carries `gaul1_code`, named in `gaul1_admin1.csv`, and the unit's country, `gaul0_code`. Adding up one month's rows for a `gaul0_code` gives that country's sums in `country_month.csv`, to within float32 rounding; the export checks this, and that every unit has a row for every month, before publishing. The negative `gaul1_code` values -3727 to -3730 are not missing values: they are synthetic codes for parts of the Azores that GAUL 2024 leaves out, with polygons from Natural Earth, not FAO (ADR-043). Some GAUL provinces win no cell: a cell goes to the country covering most of it, and within that country to the province covering most of it, and these provinces cover the most of no cell. Those with events have rows with only the event columns filled, and an entry in `gaul1_admin1.csv`; the others have neither. `index.json` gives both numbers (#725, ADR-058).
 
+**What `index.json` says about the months of each column** (since `contract_version` 1.3.0, #729). Its top level carries `last_valid_month_id` (UCDP's), `last_valid_month_ids` and `first_valid_month_ids` (one entry per other source), copied from the store the set was made with. Under `files`, each table's `sources` lists for every source its columns, its first and last valid month, and `last_valid_month_is`: what that last month is. It is not the same kind of month for every source:
+
+- **UCDP:** the last complete month. The UCDP columns are zero after it, and those zeros were not observed. Cut there.
+- **ACLED:** the last month holding any ACLED event. No complete month is declared for ACLED, so this month can be one ACLED has reported only in part, with counts that are too low. The columns are zero after it. Cutting at this month does not protect you from a partly reported month.
+- **V-Dem:** the last month observed. After it the table holds each country's last values for a stated time (`country_values.vdem.held`), with their age in `vdem_age_months`.
+- **SHDI:** the last month of GDL's last year. Empty after it.
+- **Population and built-up area:** the last month of the grid. Values after the provider's last observed epoch are interpolated toward its projected epochs.
+
+A month the store does not state is left out of `index.json`, not guessed.
+
+**`country_id` in `country_month.csv` is GAUL's country code**, the same number as `gaul0_code` on the grid and in `admin1_month.parquet`. It is not the VIEWS `country_id` of other VIEWS data, although the column has that name: a join of the two on `country_id` matches rows of different countries and raises no error. `index.json` says so under the table's `country_id_is`.
+
+`admin1_month.parquet` carries `source_digest` in its file metadata beside `contract_version` and `build_commit` (since 1.3.0), so the file alone can be matched to its store.
+
 `notebooks/reading_without_installing.ipynb` reads all of this with `xarray`, `pandas` and `~/.netrc` only: the build identity, months by `month_id`, one country's cells, and the country-month table checked against the grid.
 
 **Withdrawn 2026-12-01:** `/dataframe.parquet`, a table of the six UCDP features only. Its `month_id` was year × 12 + month (23869–24324) instead of the VIEWS month id (109–564), and nothing in the platform read it (#680). A grid-cell table is one read of `grid.zarr` away: `load_dataset(output_format="dataframe")`, or any zarr reader.
