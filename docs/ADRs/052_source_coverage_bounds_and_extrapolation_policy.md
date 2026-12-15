@@ -399,10 +399,17 @@ ended is fetched once more from 20 January (#814). A run that would fetch severa
 unasked stops (#817).
 
 **What consumers see.** ACLED features end one month earlier than today in most months: today the
-store holds whatever ACLED had delivered, including a month delivered in part. views-postprocessing
-delivers UCDP deaths only and is not affected. The views-models session is asked which models use
-ACLED features and whether any needs ACLED's newest month; its answer is recorded on #811 before
-the code is written.
+store holds whatever ACLED had delivered, including a month delivered in part.
+
+- views-postprocessing delivers UCDP deaths only and is not affected.
+- Three grid models in views-models take seven ACLED features as inputs, and read ACLED's newest
+  months when they forecast (its session's answer of 2026-12-15, #811). None of the three is in an
+  ensemble or a delivery. The rule does not stop their runs. It changes their newest input month:
+  after a run on the 21st, UCDP is complete through the previous month and ACLED through the month
+  before it, so the last month a model reads holds UCDP values and zero for ACLED. Today that month
+  holds a partly delivered ACLED count, which is wrong in the other direction.
+- A zero after the bound cannot be told from "no events" by a model. That is the open question of
+  missing values for every source (#754), and it is not answered here.
 
 **Contract.** The field's name and type are unchanged; its meaning narrows from "last month with
 any ACLED value" to "last month ACLED delivered in full, by the rule above". Recorded in the change
