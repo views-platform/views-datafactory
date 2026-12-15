@@ -417,22 +417,43 @@ class TestAcledViewpointDeclares:
     ) -> None:
         # ACLED never says how far it is delivered; the newest event date
         # is what a fetch shows (ADR-052, amendment of 2026-12-15). Per
-        # calendar year of the event: the rows of 2025 and 2026 below sit
-        # in one batch, and each year still gets its own date. Not in
-        # date order, so "the last row" is not the answer either.
-        stamp = "2026-12-14T04:55:00+00:00"
+        # calendar year of the event, whatever batch a row came in: 2024
+        # and 2025 share a batch here, 2026 has its own, fetched later,
+        # and one row of 2025 sits in the newer batch. Not in date order,
+        # so "the last row" is not the answer either.
+        old, new = "2026-06-29T06:53:00+00:00", "2026-12-14T04:55:00+00:00"
         store = _acled_store(
             tmp_path / "store.parquet",
-            [stamp] * 5,
-            batches=["2025_2026"] * 5,
+            [new, old, new, old, new, old],
+            batches=[
+                "2026_2026", "2024_2025", "2026_2026", "2024_2025",
+                "2026_2026", "2024_2025",
+            ],
             event_dates=[
-                "2026-12-04", "2025-12-31", "2026-11-27", "2025-02-01",
-                "2026-01-09",
+                "2026-12-04", "2025-12-31", "2026-11-27", "2024-12-30",
+                "2025-02-01", "2025-11-30",
             ],
         )
         config = _acled_build(tmp_path, store)
         assert _declared(config.output_path)["acled_newest_event_per_year"] == {
+            "2024": "2024-12-30",
             "2025": "2025-12-31",
+            "2026": "2026-12-04",
+        }
+
+    def test_a_date_with_a_time_after_it_is_read_by_its_day(
+        self, tmp_path: Path,
+    ) -> None:
+        # The month is read from the first seven characters of the same
+        # text; the day is read from the first ten.
+        stamp = "2026-12-14T04:55:00+00:00"
+        store = _acled_store(
+            tmp_path / "store.parquet",
+            [stamp],
+            event_dates=["2026-12-04T00:00:00"],
+        )
+        config = _acled_build(tmp_path, store)
+        assert _declared(config.output_path)["acled_newest_event_per_year"] == {
             "2026": "2026-12-04",
         }
 
@@ -455,9 +476,14 @@ class TestAcledViewpointDeclares:
             "2026": "2026-12-04",
         }
 
-    @pytest.mark.parametrize("bad", ["", "04/12/2026", "2026-13-01"])
+    @pytest.mark.parametrize(
+        "bad",
+        # The last two would not be their year's newest date: a row is
+        # refused for what it is, not only when it would decide the answer.
+        ["", "04/12/2026", "2026-13-01", None, "2026-02-30"],
+    )
     def test_a_date_that_names_no_day_is_refused(
-        self, tmp_path: Path, bad: str,
+        self, tmp_path: Path, bad: str | None,
     ) -> None:
         stamp = "2026-12-14T04:55:00+00:00"
         store = _acled_store(
