@@ -321,20 +321,21 @@ the server (29 June to 14 December 2026) with the newest of them.
 
 - ACLED never says a period is complete. It calls itself "a living dataset", updates events with
   "no limit to how far back", and "no longer releases formal versions".
-- ACLED delivers in weekly files. A file covers Saturday to Friday and is uploaded on the following
-  Monday or Tuesday, by region.
+- ACLED says it delivers in weekly files: a file covers Saturday to Friday and is uploaded on the
+  following Monday or Tuesday, by region.
 - **A fetch shows how far ACLED is delivered.** In all 18 fetches the newest event is dated on a
   Friday, 4 to 10 days before the fetch, and the week after it holds no event at all.
-- A week is not whole when it first arrives. The newest week in a fetch held 82 to 96% of the
-  events it holds now (leaving out the fetch of 21 July, below); the week before it 93 to 99%;
-  weeks a month old or older 96 to 99.7%.
+- A week is not whole when it first arrives. Per group of regions, in the 13 fetches made at least
+  30 days before the newest: the newest week in a fetch held 82 to 96% of the events it holds now
+  (leaving out the fetch of 21 July, below); the week before it 93 to 99%; weeks a month old or
+  older 96 to 99.7%.
 - One fetch was made between ACLED's Monday and Tuesday uploads (21 July, 00:12 UTC). Its newest
   week held 85% of the Monday regions' events and 8 of 4,880 of the Tuesday regions'. Its newest
   event date was the same Friday all the same.
 - How complete a week is grows with ACLED's uploads, not with the days that pass: fetches made days
-  apart with no upload between them are identical.
-- A month that lies wholly at least 7 days behind the newest event held 97.9 to 99.9% of the events
-  it holds now, and 96.5 to 105.0% of the deaths.
+  apart with no new weekly file between them hold the same events, dates and deaths.
+- The last month that lies wholly at least 7 days behind the newest event held 97.9 to 99.9% of the
+  events it holds now, and 96.5 to 105.0% of the deaths.
 - The month holding the newest event held 18 to 89% of its events. That is the month the store
   names as ACLED's last valid month today.
 - Delivered data keeps changing, in both directions. One week of the Monday regions (26 September
@@ -352,14 +353,14 @@ the server (29 June to 14 December 2026) with the newest of them.
 4. The date is published beside the month, as `acled_delivered_through`. A consumer working in
    another period than months reads its own last complete period off the date.
 
-Nothing in the rule counts days from the fetch, knows a calendar, or knows the pauses. A pause
+Nothing in the rule counts days from the fetch, knows today's date, or knows the pauses. A pause
 shows as a date that does not move.
 
 **Why minus 7 days.** The newest week in a fetch is the one that can be half uploaded (21 July) and
-is the least complete when it is not (82 to 96%). One week back, every fetch held at least 92.6%
-of the events in both groups of regions. For two-week periods the margin matters more than for
-months: two weeks ending on the newest event date held 92 to 95% of their events (64% on 21 July);
-two weeks ending 7 days earlier held 95 to 98%.
+is the least complete when it is not (82 to 96%). One week back, each of those 13 fetches held at least
+92.6% of the events in both groups of regions. For two-week periods the margin matters more than for
+months: in the same 13 fetches, two weeks ending on the newest event date held 92 to 95% of their
+events (64% on 21 July); two weeks ending 7 days earlier held 95 to 98%.
 
 **Why the oldest year file that does not reach its 31 December.** We hold one file per year, each
 fetched at its own time. In the first weeks of January the new year's file can hold events while
@@ -367,8 +368,8 @@ the old year's file was last fetched in December. The newest event we hold is th
 and December is not whole. Taking the date from the old year's file states what is true: we hold
 ACLED without a gap through that file's newest event.
 
-**What the rule would have said.** The 13 different fetches among the 18 (five were repeats with
-no upload between them). "Held" is events / deaths in that fetch as a share of the newest fetch.
+**What the rule would have said.** The 13 different fetches among the 18 (five were repeats holding the same events, dates and
+deaths). "Held" is events / deaths in that fetch as a share of the newest fetch.
 
 | Fetched (2026, UTC) | Newest event | Delivered through | Last complete month | It held | Today's bound | It held |
 |---|---|---|---|---|---|---|
@@ -386,13 +387,13 @@ no upload between them). "Held" is events / deaths in that fetch as a share of t
 | 2 December | 27 November | 20 November | October | 99.9% / 100.0% | November | 89.4% / 87.9% |
 | 14 December | 4 December | 27 November | October | not measurable: it is the newest fetch | December | not measurable |
 
-The last three rows compare with a fetch made only 12 to 24 days later, so their shares flatter the
-rule. Every share is against a fetch that is not final either.
+The rows of 20 November and 2 December compare with a fetch made only 24 and 12 days later, so
+their shares flatter the rule. Every share is against a fetch that is not final either.
 
 **What consumers see.**
 
-- The published ACLED month moves back from a month delivered in part to a month held at 98% or
-  more. That is one month earlier than today in 11 of the 13 fetches above, and two months earlier
+- The published ACLED month moves back from a month delivered in part to a month holding 97.9% of
+  its events or more. That is one month earlier than today in 11 of the 13 fetches above, and two months earlier
   in two (11 November and 14 December).
 - When a month's last day is less than 7 days behind the newest event, that month is not named yet,
   although it may be nearly whole (11 November: October held 98.6% and was not named). That is the
@@ -434,7 +435,7 @@ that is false on every ACLED fetch today (#821).
 
 - *A fixed wait counted from the fetch* (a first draft of this amendment: the last month that
   ended at least 45 days before the fetch; never merged). It was built from the longest pause and
-  the slowest week placed end to end, a case never seen, and it gave up a month held at 98%. It
+  the slowest week placed end to end, a case never seen, and it gave up a month holding about 98% of its events. It
   also counts the wrong thing: completeness grows with uploads, not with days.
 - *The newest event date without the 7 days.* False on 21 July, and for the newest week in general.
 - *A date per group of regions, taking the older.* It needs ACLED's table of regions and upload
@@ -442,7 +443,7 @@ that is false on every ACLED fetch today (#821).
   the same Friday.
 - *Reading completeness from the counts* (a month is whole when its last week reaches some share
   of a usual week). A threshold on conflict counts fails when conflict changes.
-- *Keeping the last month with any event.* It names a month held at 18 to 89%.
+- *Keeping the last month with any event.* It names a month holding 18 to 89% of its events.
 
 **Not changed.** The bounds of the other sources (§1), UCDP's rule (amendment of 2026-12-13), and
 this ADR's position on extrapolation (§4, §5).

@@ -425,16 +425,18 @@ round: first what we need to know, then what can be known, then what we do.
    beside the facts. Neither this ADR nor a card prescribes them.
 
 **Where a rule is written, and where it is not.** A rule for one source is written once, in the
-ADR amendment that decides it. A card does not restate it. A card ends with one line, "Rules that
-rest on these facts", naming each rule and where it is decided, so that a reader of the card finds
+ADR amendment or the issue that decides it. A card does not restate it. Its Delivery facts section
+ends with one line, "Rules that rest on these facts", naming each rule and where it is decided, so that a reader of the card finds
 the rule and a reader of the rule finds its facts.
 
 **Keeping a card current.** A card is updated by whoever learns something about its source. A
 measurement, an incident or an answer from the provider that teaches us something goes into the
 card in the same pull request as the work that found it, with its date. A fact that turns out
-wrong is corrected in place, and the card says what the wrong reading was. There is no calendar
-review: nobody has the time for one, and a card that is only updated on a date is out of date
-between dates.
+wrong is corrected in place, and the card says what the wrong reading was; an assumption that is
+refuted is kept and marked refuted, as the amendment of 2026-12-12 says. This replaces the review
+"at the same cadence as the deployment guide" in this ADR's Consequences and Implementation
+notes: there is no calendar review, because nobody has the time for one and a card that is only
+updated on a date is out of date between dates.
 
 **What we need to know about every source.**
 
