@@ -1533,6 +1533,27 @@ class TestTheEventColumns:
         assert entry["units_without_cells"]["countries"] == {"9999": "country 9999"}
         assert entry["units_without_cells"]["admin1_units"] == 1
 
+    def test_the_countries_without_a_cell_are_listed_from_the_data(
+        self, tmp_path: Path,
+    ) -> None:
+        # GAUL's own list against the grid's codes, not a typed list. The
+        # fixture's list has three countries no cell of this store is
+        # labelled with; coding a cell as the Kuril Islands takes that one
+        # off the list.
+        def absent(name: str, **kwargs: object) -> list[str]:
+            store = tmp_path / f"{name}.zarr"
+            write_store(store, self.ATTRS, **kwargs)
+            r = run(tmp_path / name, store)
+            assert r.returncode == 0, r.stderr
+            index = json.loads((tmp_path / name / "out" / "index.json").read_text())
+            return index["country_coding"]["small_states_absent"]["known_cases"]
+
+        from reference_support import fixture_codes
+
+        assert absent("plain") == ["Kuril Islands", "country 999", "country 9999"]
+        kuril = {c: v for c, v in fixture_codes().items() if v == 249}
+        assert absent("coded", codes=kuril) == ["country 999", "country 9999"]
+
     def test_a_macro_region_gives_the_code_of_a_country_with_events_and_no_cell(
         self, tmp_path: Path,
     ) -> None:

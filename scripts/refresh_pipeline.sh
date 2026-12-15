@@ -294,6 +294,13 @@ uv run python scripts/generate_area_majority_gaul.py \
     --data-dir data/raw/gaul_admin \
     --ledger-path provenance/gaul_admin/ingestion_ledger.jsonl \
     --supplement data/raw/gaul_admin/supplement_azores.geojson
+# The labels just written, recomputed by another route: from GAUL's
+# level-1 file, the country covering most of each cell and then its
+# admin-1 unit (ADR-058 clause 7). Any cell that differs stops the run
+# before anything is built on the labels.
+uv run python scripts/verify_gaul_assignment.py \
+    --data-dir data/raw/gaul_admin \
+    --supplement data/raw/gaul_admin/supplement_azores.geojson
 uv run python scripts/harvest_acled.py
 uv run python scripts/harvest_ghspop.py
 uv run python scripts/harvest_ghsbuilts.py

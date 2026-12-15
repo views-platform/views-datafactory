@@ -819,3 +819,142 @@ class TestCellPolygonMapRed:
         assert result[1] == 0
         assert result[2] == 0
 
+
+
+# ---------------------------------------------------------------------------
+# The rule (ADR-039 as amended 2026-12-14, ADR-058 clause 1): country first
+# ---------------------------------------------------------------------------
+
+
+class TestCountryFirst:
+    """A cell goes to the country covering most of it, then to the admin-1
+    unit covering most of it within that country, then to that unit's
+    largest district. Every case here is one the old rule, the single
+    largest district, answers differently."""
+
+    #: One cell, [0, 0.5] x [0, 0.5], at the equator: ground area and
+    #: square degrees agree to four digits there.
+    CELL = (1, 0.25, 0.25)
+
+    @staticmethod
+    def _strip(x0: float, x1: float) -> Polygon:
+        return box(x0, 0.0, x1, 0.5)
+
+    def test_the_country_with_most_of_the_cell_not_the_largest_district(
+        self,
+    ) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        # 40% one district of country 9; 30% + 30% two districts of country 5
+        polys = [self._strip(0, 0.2), self._strip(0.2, 0.35), self._strip(0.35, 0.5)]
+        units = [(9, 90, 900), (5, 50, 501), (5, 50, 500)]
+
+        result = cpm([self.CELL], polys, units)
+
+        assert units[result[1]][0] == 5
+        # of country 5's two equal districts, the lower code
+        assert result[1] == 2
+        # the single largest polygon is country 9's
+        assert cpm([self.CELL], polys)[1] == 0
+
+    def test_the_admin1_unit_with_most_of_the_cell_within_the_country(
+        self,
+    ) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        # Country 5: admin-1 unit 51 has districts of 22% and 20%, unit 50
+        # one district of 30%. Country 9 has 28%.
+        polys = [
+            self._strip(0, 0.15), self._strip(0.15, 0.26),
+            self._strip(0.26, 0.36), self._strip(0.36, 0.5),
+        ]
+        units = [(5, 50, 500), (5, 51, 510), (5, 51, 511), (9, 90, 900)]
+
+        result = cpm([self.CELL], polys, units)
+
+        # unit 51 (42%) beats unit 50 (30%), and its larger district wins
+        assert result[1] == 1
+        assert units[result[1]] == (5, 51, 510)
+
+    def test_a_country_is_the_sum_of_its_admin1_units_too(self) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        # Country 9: one unit, 40%. Country 5: three units of 20% each.
+        polys = [self._strip(0, 0.2), self._strip(0.2, 0.3),
+                 self._strip(0.3, 0.4), self._strip(0.4, 0.5)]
+        units = [(9, 90, 900), (5, 52, 520), (5, 51, 510), (5, 50, 500)]
+
+        result = cpm([self.CELL], polys, units)
+
+        # country 5 by 60%; its three units tie, so the lowest code
+        assert units[result[1]] == (5, 50, 500)
+
+    @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+    def test_two_countries_with_half_the_cell_each_the_lower_code(
+        self, order: tuple[int, int],
+    ) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        halves = [self._strip(0, 0.25), self._strip(0.25, 0.5)]
+        codes = [(7, 70, 700), (3, 30, 300)]
+        polys = [halves[i] for i in order]
+        units = [codes[i] for i in order]
+
+        result = cpm([self.CELL], polys, units)
+
+        assert units[result[1]][0] == 3
+
+    def test_ground_area_decides_not_square_degrees(self) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        # A cell at 60 degrees north, [10, 10.5] x [60, 60.5]. Country 9
+        # has the southern band, country 5 the northern, which is taller
+        # in degrees (0.2505 against 0.2495) and smaller on the ground,
+        # because a degree of longitude is shorter further north.
+        cell = (1, 10.25, 60.25)
+        south = box(10.0, 60.0, 10.5, 60.2495)
+        north = box(10.0, 60.2495, 10.5, 60.5)
+        assert north.area > south.area
+
+        result = cpm([cell], [north, south], [(5, 50, 500), (9, 90, 900)])
+
+        assert result[1] == 1
+
+    def test_without_units_the_largest_polygon_wins(self) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        polys = [self._strip(0, 0.2), self._strip(0.2, 0.35), self._strip(0.35, 0.5)]
+        assert cpm([self.CELL], polys)[1] == 0
+
+    def test_a_cell_touched_by_one_polygon_only(self) -> None:
+        cpm = _import_compute_cell_polygon_map()
+        assert cpm([self.CELL], [self._strip(0.1, 0.2)], [(9, 90, 900)])[1] == 0
+        # touching the cell's edge without covering any of it
+        assert cpm([self.CELL], [box(0.5, 0, 1, 0.5)], [(9, 90, 900)])[1] == -1
+        # two polygons that only touch it
+        assert cpm(
+            [self.CELL], [box(0.5, 0, 1, 0.5), box(-0.5, 0, 0, 0.5)],
+            [(9, 90, 900), (5, 50, 500)],
+        )[1] == -1
+
+
+class TestTheMonthlyRunChecksTheLabels:
+    """ADR-058 clause 7: the labels are recomputed by another route before
+    anything is built on them."""
+
+    def test_the_check_runs_straight_after_the_labels_are_written(self) -> None:
+        text = _PIPELINE_SCRIPT.read_text()
+        commands = [
+            " ".join(c.split())
+            for c in text.replace("\\\n", " ").splitlines()
+            if c.strip() and not c.lstrip().startswith("#")
+        ]
+        generate = (
+            "uv run python scripts/generate_area_majority_gaul.py "
+            "--data-dir data/raw/gaul_admin "
+            "--ledger-path provenance/gaul_admin/ingestion_ledger.jsonl "
+            "--supplement data/raw/gaul_admin/supplement_azores.geojson"
+        )
+        check = (
+            "uv run python scripts/verify_gaul_assignment.py "
+            "--data-dir data/raw/gaul_admin "
+            "--supplement data/raw/gaul_admin/supplement_azores.geojson"
+        )
+        assert "set -euo pipefail" in commands
+        assert commands.count(check) == 1
+        # the very next command: nothing reads the labels in between
+        assert commands[commands.index(generate) + 1] == check
