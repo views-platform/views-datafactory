@@ -1,4 +1,4 @@
-# Product Development Plan v12 — current through v1.23, 11 registry sources, 79 Features, on PyPI
+# Product Development Plan v12 — current through v1.24, 11 registry sources, 79 Features, on PyPI
 
 **Date:** 2026-06-29 (v1.10 addendum 2026-07-31)
 **Supersedes:** product_development_plan11.md (2026-05-08)
@@ -6,6 +6,48 @@
 **Goal:** A data factory that training scripts can depend on — robust subsetting, multiple output formats, verified parity, and data across conflict, population, built environment, democracy, and human development. Counted three ways, because one number was never right: **11** harvest entries in the source registry, **8** distinct upstream providers (UCDP is three entries, one provider), **6** sources wired into `assemble_grid.py`. Earlier revisions said "9 data sources", which matched none of these — see C-164's 2026-07-31 addendum.
 
 ---
+
+## v1.24 Addendum (2026-12-15)
+
+**v1.24.0 (events are counted where they happened).** Epic #775, ADR-058, found as #763. Published
+to PyPI before the server is redeployed, so that no consumer environment keeps an older reader when
+the corrected labels are served.
+
+**What shipped.**
+
+- **Every event row carries its own GAUL country and admin-1 unit**, found from the event's
+  coordinates and checked by a second route through another boundary file (#766, #771).
+- **An imprecise UCDP event is spread over its own unit**, not over the unit its cell is labelled
+  with (#767).
+- **The compiler writes a table by country, admin-1 unit and month** beside each event source's
+  grid, from the same placed rows (#772, #768).
+- **The served country and admin-1 tables count events.** The UCDP and ACLED columns of
+  `reference/country_month.csv` and `reference/admin1_month.parquet` come from those tables, units
+  with events and no cell have rows, and `contract_version` is 1.2.0 (#773).
+- **The reader's `country_month` output takes its event columns from the served table**, after
+  matching the table's build to the store's; on an older store it warns and adds up cells as
+  before (#785).
+- **A cell's label is the country covering most of the cell, then the admin-1 unit within it**, by
+  exact ground area. 288 cells change country (#769, which also closes #471).
+- **Each rule has a check that does not share its code**, written in the story of the rule it
+  checks, and each stops the monthly run.
+- **Removed:** the ranking function the monthly run never called, with a test that could not fail
+  (#774), and the ACLED compile script nothing ran (#769).
+
+**What this release does not fix.**
+
+- Nothing here is served until the deploy and the next run. Until then the new reader returns the
+  same sums as today, with a warning.
+- An older reader on the redeployed store adds up cells by the corrected labels, which is further
+  from the events than today (Burundi 289,176 deaths 1989-2024 where the events give 50,934).
+  Consumers raise their floor to 1.24.0 before the deploy (#770).
+- A consumer that adds up cells by label in its own code is not reached by this release. The FAO
+  API does so for its history files and for its forecasts.
+- Population and built-up area per country still add up cells by label.
+- The reference export has run end to end only on a local store for 2018-2026 without V-Dem, SHDI
+  and population. The first run on the server is its first full run (#770).
+- A review of every year, country and admin-1 unit for unexpected results is filed, not done (#781).
+- `index.json` does not yet state each table's valid months per source (#729).
 
 ## v1.23 Addendum (2026-12-13)
 

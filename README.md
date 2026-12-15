@@ -396,8 +396,13 @@ uv run python scripts/harvest_acled.py             # fetch ACLED events
 uv run python scripts/harvest_ghspop.py            # fetch GHS-POP rasters
 uv run python scripts/harvest_ghsbuilts.py         # fetch GHS-BUILT-S rasters
 uv run python scripts/consolidate_ucdp.py          # three-source UCDP consolidation
-uv run python scripts/build_viewpoint.py           # apply production_parity profile
-uv run python scripts/compile_grid.py --unit-table # UCDP → grid.npy and unit_month.parquet
+uv run python scripts/generate_event_units.py --store data/consolidated/ucdp_store.parquet \
+    --out data/crosswalks/event_units_ucdp.parquet \
+    --supplement data/raw/gaul_admin/supplement_azores.geojson   # each event's own GAUL units
+uv run python scripts/build_viewpoint.py --profile kgi_kti_activity \
+    --event-units data/crosswalks/event_units_ucdp.parquet       # the profile the monthly run uses
+uv run python scripts/compile_grid.py --source data/viewpoint/kgi_kti_activity.parquet \
+    --unit-table                                                 # UCDP → grid.npy and unit_month.parquet
 uv run python scripts/run_acled_pipeline.py --skip-to compile  # ACLED → grid.npy and unit_month.parquet
 uv run python scripts/run_ghspop_pipeline.py       # GHS-POP viewpoint + compile
 uv run python scripts/run_ghsbuilts_pipeline.py    # GHS-BUILT-S viewpoint + compile
