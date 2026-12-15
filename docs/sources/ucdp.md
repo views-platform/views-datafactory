@@ -69,6 +69,8 @@ What we know about how UCDP delivers its updates, and how we know it. These are 
 | The harvest finds candidate and .9 updates by asking for each number in turn from January 2018, and stops at the first number that returns no events or an error. | observed | `discover_versions` and `discover_dot9_versions`. Whether UCDP's numbering can have holes is unknown (#751). The local candidate copy lacks `20.0.12` and `22.0.2`. |
 | The API needs a token. | observed | `get_ucdp_token` reads `UCDP_API_TOKEN`; requests send it as `x-ucdp-access-token`. |
 
+**Rules that rest on these facts.** UCDP's last complete month, read from the names of its updates: ADR-052, amendment of 2026-12-13. This card states the facts only.
+
 ## Units (#728)
 
 Published in the store's `feature_units` attribute; declared in `PIPELINE_SOURCES`.
