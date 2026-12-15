@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pyarrow as pa
@@ -151,6 +151,41 @@ def _fetch_time_per_batch(table: pa.Table, store: Path) -> dict[str, str]:
     }
 
 
+def _newest_event_per_year(event_dates: list, store: Path) -> dict[str, str]:
+    """The newest event date of each calendar year among ``event_dates``.
+
+    Keyed by the year as text, each value an ISO date. This is how far
+    ACLED's data reaches in each year the store holds, which is what
+    assembly needs to say through which day ACLED is delivered (ADR-052,
+    amendment of 2026-12-15, #825). ACLED delivers in weeks and never
+    says a period is complete; the newest event date is the one thing a
+    fetch shows about it.
+
+    Per calendar year of the event, not per fetched batch: a batch label
+    can cover several years, and after consolidation a batch's rows need
+    not reach its last year.
+
+    Raises:
+        ValueError: A row's date cannot be read as a date. A year's newest
+            date must never be guessed around a row that names no day.
+    """
+    newest: dict[int, date] = {}
+    for raw in event_dates:
+        try:
+            day = date.fromisoformat(str(raw)[:10])
+        except ValueError:
+            err_msg = (
+                f"A row in {store} has the event date {raw!r}, which is not "
+                f"a date, so how far ACLED's data reaches cannot be "
+                f"declared; check ACLED consolidation"
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg) from None
+        if day.year not in newest or day > newest[day.year]:
+            newest[day.year] = day
+    return {str(year): newest[year].isoformat() for year in sorted(newest)}
+
+
 def build_acled_v1(
     config: AcledViewpointConfig,
 ) -> ViewpointResult:
@@ -209,6 +244,13 @@ def build_acled_v1(
         "Read ACLED consolidated store: %d events from %s",
         n_input,
         config.consolidated_path,
+    )
+
+    # How far ACLED's data reaches, taken over every event read and before
+    # the event-type filter: it is a fact about the source, not about the
+    # selection this profile makes (#825).
+    newest_event_per_year = _newest_event_per_year(
+        table.column("event_date").to_pylist(), config.consolidated_path,
     )
 
     # Each row's own GAUL country and admin-1 unit, by its coordinates
@@ -279,6 +321,7 @@ def build_acled_v1(
             if config.event_type_filter is not None else None
         ),
         "acled_fetched_per_batch": fetched_per_batch,
+        "acled_newest_event_per_year": newest_event_per_year,
     })
 
     config.output_path.parent.mkdir(parents=True, exist_ok=True)

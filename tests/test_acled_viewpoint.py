@@ -243,7 +243,12 @@ class TestBuildAcledV1Beige:
 class TestBuildAcledV1Red:
 
     def test_malformed_event_date(self, tmp_path: Path) -> None:
-        """Non-ISO event_date produces truncated date_month."""
+        """An event date that names no day stops the build (#825).
+
+        Until then such a row went through with a cut-off piece of text as
+        its month ("2020/01", "bad"). The builder now reads every date to
+        declare how far ACLED's data reaches, and refuses one it cannot
+        read."""
         store_path = tmp_path / "store" / "store.parquet"
         _make_consolidated_store(store_path, n=3)
 
@@ -265,11 +270,9 @@ class TestBuildAcledV1Red:
             ledger_path=tmp_path / "prov" / "ledger.jsonl",
         )
 
-        build_acled_v1(config)
-        vp = pq.read_table(config.output_path)
-        months = vp.column("date_month").to_pylist()
-        assert months[0] == "2020/01"
-        assert months[1] == "bad"[:7]
+        with pytest.raises(ValueError, match="is not a date"):
+            build_acled_v1(config)
+        assert not config.output_path.exists()
 
     def test_filter_eliminates_all_events(
         self, tmp_path: Path,
