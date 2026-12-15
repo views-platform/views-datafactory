@@ -21,13 +21,13 @@
 | Authentication | None |
 | Features produced | `gaul0_code`, `gaul1_code`, `gaul2_code` in the grid. The names and `iso3_code` are harvested too, and served in the reference files, not the grid |
 | Grid layers | Harvest → Assembly (skips consolidation, viewpoint, compilation) |
-| Assignment method | Area-majority spatial join ([ADR-039](../ADRs/039_area_majority_gaul_assignment.md)) |
+| Assignment method | The country covering most of the cell, then the admin-1 unit, then the district ([ADR-039](../ADRs/039_area_majority_gaul_assignment.md) as amended, ADR-058) |
 | Selection ADR | [ADR-031](../ADRs/031_gaul_admin_boundaries.md) |
 | Provenance ledger | `provenance/gaul_admin/ingestion_ledger.jsonl` |
 
 ## Description
 
-GAUL provides global administrative boundary polygons at three levels: country (admin-0), first-level subdivision (admin-1), and second-level subdivision (admin-2). The harvester downloads GAUL shapefiles, and a precomputed area-majority spatial join (ADR-039) assigns each 0.5° PRIO-GRID cell to the GAUL polygon with the largest intersection area.
+GAUL provides global administrative boundary polygons at three levels: country (admin-0), first-level subdivision (admin-1), and second-level subdivision (admin-2). The harvester downloads GAUL shapefiles, and a precomputed table (ADR-039) gives each 0.5° PRIO-GRID cell the country covering most of it, then the admin-1 unit covering most of it within that country, then that unit's district, by ground area.
 
 This enables country-month and sub-national aggregation of grid-level forecasts — essential for translating 0.5° grid outputs into policy-relevant geographic units.
 

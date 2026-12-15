@@ -6,10 +6,12 @@ Usage:
     uv run python scripts/generate_area_majority_gaul.py --data-dir data/raw/gaul_admin
     uv run python scripts/generate_area_majority_gaul.py --dry-run
 
-Replaces centroid-in-polygon with area-majority spatial join:
-for each 0.5° PRIO-GRID cell, assigns the GAUL polygon with the
-largest intersection area. Recovers 9,481 coastal cells globally
-whose centroids fall in water (C-149, ADR-039).
+For each 0.5° PRIO-GRID cell: the GAUL country covering most of the
+cell, then the admin-1 unit covering most of it within that country,
+then that unit's district covering most of it (ADR-039 as amended on
+2026-12-14, ADR-058 clause 1). Areas are measured on the sphere. A cell
+is labelled whenever any GAUL polygon covers part of it, which labels
+the 9,481 coastal cells whose centroids fall in water.
 
 Produces seven Parquet files with (gid, value) schema:
     gaul0_code.parquet  — GAUL country code (int32)
@@ -63,22 +65,26 @@ _INT32 = pa.int32()
 _UTF8 = pa.utf8()
 
 
-#: Edges are cut into segments no longer than this before a piece is
-#: projected. A straight edge in degrees is a curve in the projection; at
-#: 0.02 degrees the error of a cell-sized piece is below one part in 10^7.
-_MAX_SEGMENT_DEG = 0.02
 #: Two areas that agree to this many significant digits are a tie, decided
-#: by the lower code. Sums of the same pieces in another order differ in
-#: the last digits; a real difference between two units never is this small.
+#: by the lower code. The areas themselves are exact to about 15 digits;
+#: sums of the same pieces in another order differ in the last few.
 _TIE_DIGITS = 10
 
 
-def _equal_area(coords: np.ndarray) -> np.ndarray:
-    """Lambert's cylindrical equal-area projection: x = longitude,
-    y = sin(latitude), in degrees. Areas keep their ratios on the sphere."""
-    return np.column_stack([
-        coords[:, 0], np.degrees(np.sin(np.radians(coords[:, 1]))),
-    ])
+def _ring_area(coords: np.ndarray) -> float:
+    """The area a ring encloses on the sphere, up to one constant factor.
+
+    The line integral of sin(latitude) d(longitude) around the ring, with
+    each edge taken as the straight line in degrees that GAUL's polygons
+    and the cell's box are made of. Exact for such edges: no projection
+    and no cutting into segments. ``np.sinc`` gives the mean of sin along
+    an edge, sin(mid) * sin(half) / half, and is 1 for an edge along a
+    parallel.
+    """
+    lat = np.radians(coords[:, 1])
+    half = 0.5 * np.diff(lat)
+    mean_sin = np.sin(0.5 * (lat[1:] + lat[:-1])) * np.sinc(half / np.pi)
+    return abs(float(np.sum(np.diff(coords[:, 0]) * mean_sin)))
 
 
 def _ground_area(piece) -> float:  # noqa: ANN001
@@ -86,12 +92,17 @@ def _ground_area(piece) -> float:  # noqa: ANN001
 
     Square degrees are not area: a degree of longitude is shorter the
     further from the equator, so within one cell a northern piece counts
-    for more than it covers (#471).
+    for more than it covers (#471). Lines and points, which an
+    intersection can return beside polygons, have none.
     """
-    if piece.is_empty:
-        return 0.0
-    fine = shapely.segmentize(piece, _MAX_SEGMENT_DEG)
-    return float(shapely.transform(fine, _equal_area).area)
+    total = 0.0
+    for part in shapely.get_parts(piece):
+        if part.geom_type == "Polygon" and not part.is_empty:
+            total += _ring_area(np.asarray(part.exterior.coords))
+            total -= sum(_ring_area(np.asarray(h.coords)) for h in part.interiors)
+        elif part.geom_type in ("MultiPolygon", "GeometryCollection"):
+            total += _ground_area(part)
+    return total
 
 
 def _largest(areas: dict):  # noqa: ANN202
@@ -109,8 +120,10 @@ def _compute_cell_polygon_map(
     ADR-039 as amended on 2026-12-14, ADR-058 clause 1. A cell's country is
     the one covering most of the cell, adding up all of that country's
     districts in it. Its admin-1 unit is the one covering most of the cell
-    within that country, and its district the largest of that unit. Areas
-    are ground areas (``_ground_area``); a tie goes to the lower code.
+    within that country, and its district the one covering most of it
+    within that unit, adding up a district given as several polygons. Areas
+    are ground areas (``_ground_area``); a tie goes to the lower code. The
+    polygon returned is the district's largest piece in the cell.
 
     Taking the single largest district and inheriting its country, as this
     function did before, gives a cell that is 40% one district of country A
@@ -157,22 +170,25 @@ def _compute_cell_polygon_map(
 
         by_country: dict[int, float] = {}
         by_admin1: dict[tuple[int, int], float] = {}
+        by_district: dict[tuple[int, int, int], float] = {}
         for idx, area in areas.items():
             country, admin1, _ = units[idx]
             by_country[country] = by_country.get(country, 0.0) + area
             by_admin1[(country, admin1)] = (
                 by_admin1.get((country, admin1), 0.0) + area
             )
+            by_district[units[idx]] = by_district.get(units[idx], 0.0) + area
         country = _largest(by_country)
         unit = _largest(
             {key: area for key, area in by_admin1.items() if key[0] == country},
         )
-        # Keyed by (district code, position), so a tie between two
-        # districts goes to the lower code, then to the earlier polygon.
-        _, result[gid] = _largest({
-            (units[idx][2], idx): area
-            for idx, area in areas.items() if units[idx][:2] == unit
-        })
+        district = _largest(
+            {key: area for key, area in by_district.items() if key[:2] == unit},
+        )
+        # The district's largest piece; the earlier polygon on a tie.
+        result[gid] = _largest(
+            {idx: area for idx, area in areas.items() if units[idx] == district},
+        )
 
     return result
 

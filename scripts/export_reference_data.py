@@ -506,8 +506,7 @@ def write_macro_regions(
     the country table. Those rows are written rather than dropped, because
     the reader package drops them silently and that is the behaviour this
     file exists to expose (#659, #660). A country with events and no cell
-    (The Gambia in africa) is named and has its code: its rows belong in its
-    region's sum.
+    is named and has its code: its rows belong in its region's sum.
     The country lists are read from ``macro_regions.json``.
     """
     regions: dict[str, list[str]] = json.loads(

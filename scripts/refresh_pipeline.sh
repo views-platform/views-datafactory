@@ -296,8 +296,10 @@ uv run python scripts/generate_area_majority_gaul.py \
     --supplement data/raw/gaul_admin/supplement_azores.geojson
 # The labels just written, recomputed by another route: from GAUL's
 # level-1 file, the country covering most of each cell and then its
-# admin-1 unit (ADR-058 clause 7). Any cell that differs stops the run
-# before anything is built on the labels.
+# admin-1 unit (ADR-058 clause 7). A cell that differs stops the run
+# before anything is built on the labels. It does not check districts,
+# and it accepts either answer where two units are within one part in
+# ten thousand of the cell (six cells today).
 uv run python scripts/verify_gaul_assignment.py \
     --data-dir data/raw/gaul_admin \
     --supplement data/raw/gaul_admin/supplement_azores.geojson
