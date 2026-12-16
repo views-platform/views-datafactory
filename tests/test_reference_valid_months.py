@@ -60,8 +60,21 @@ class TestTheIndexStatesTheStoresMonths:
         _out, index = exported
         meaning = index["valid_months_meaning"]
         assert "were not observed" in meaning
-        assert "only UCDP's is a declared complete month" in meaning
+        assert "not the same kind of month for every source" in meaning
+        assert "acled_delivered_through is the day ACLED's month" in meaning
         assert "last_valid_month_is" in meaning
+
+    def test_acleds_delivered_through_date_travels_with_the_months(
+        self, tmp_path: Path,
+    ) -> None:
+        _out, index = _export(
+            tmp_path, **MONTHS, acled_delivered_through="2026-11-27",
+        )
+        assert index["acled_delivered_through"] == "2026-11-27"
+
+    def test_a_store_without_the_date_publishes_none(self, exported) -> None:
+        _out, index = exported
+        assert "acled_delivered_through" not in index
 
     def test_a_field_the_store_does_not_publish_is_left_out(
         self, tmp_path: Path,
@@ -181,8 +194,14 @@ class TestALastValidMonthSaysWhatItIs:
 
     def test_only_ucdps_is_called_complete(self) -> None:
         assert IS["ucdp"].startswith("the last complete month")
-        assert "No complete month is declared for ACLED" in IS["acled"]
-        assert "reported only in part" in IS["acled"]
+        # ACLED's is derived from a date, and the sentence says ACLED does
+        # not call it complete (ADR-052, amendment of 2026-12-15).
+        assert IS["acled"].startswith(
+            "the last month that ended on or before acled_delivered_through",
+        )
+        assert "minus 7 days" in IS["acled"]
+        assert "ACLED never declares a month complete" in IS["acled"]
+        assert "still revises it" in IS["acled"]
         for source, sentence in IS.items():
             if source not in ("ucdp", "acled"):
                 assert "complete" not in sentence, source

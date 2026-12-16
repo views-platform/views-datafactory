@@ -345,7 +345,10 @@ the server (29 June to 14 December 2026) with the newest of them.
 
 1. For ACLED we state one date, **delivered through: the newest event date among the ACLED events
    we hold, minus 7 days.** Where the year files we hold do not all reach their own 31 December,
-   the newest event date is taken from the oldest file that does not.
+   the newest event date is taken from the oldest file that does not. A year with no event at all
+   between two years we hold is such a gap: we hold ACLED without a gap through 31 December of
+   the year before it. (Built per calendar year of the events, which is what a year file holds:
+   #825.)
 2. `last_valid_acled_month_id` is derived from it: **the last month that ended on or before that
    date.** It is no longer the last month holding any ACLED value.
 3. In the monthly store, ACLED values after that month are zero, as UCDP's are after its last
@@ -398,6 +401,12 @@ their shares flatter the rule. Every share is against a fetch that is not final 
 - When a month's last day is less than 7 days behind the newest event, that month is not named yet,
   although it may be nearly whole (11 November: October held 98.6% and was not named). That is the
   price of the margin, and it ends with ACLED's next weekly upload.
+- A store whose newest ACLED event is 31 December of a year fetched long after it ended, and
+  which holds no newer year, pays the same price and no upload ends it: the years 2020 to 2025,
+  fetched in May 2026, give 24 December 2025 and name November 2025, although December is whole.
+  The rule cannot tell that store from a January fetch whose last December week is half uploaded
+  without reading the day of the fetch, which it must not. On the server this can happen only
+  between the old year's last fetch and the new year's first events.
 - views-postprocessing delivers UCDP deaths only and is not affected. Three grid models in
   views-models take seven ACLED features as inputs (its session's answer of 2026-12-15, #811). None
   is in an ensemble or a delivery. What a consumer does with the months after the bound is its own

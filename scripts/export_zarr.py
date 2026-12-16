@@ -40,7 +40,7 @@ import zarr
 
 from datafactory_provenance.build_identity import resolve_build_identity
 from datafactory_provenance.constants import CONTRACT_VERSION, VIEWS_EPOCH_YEAR
-from datafactory_provenance.skip import ucdp_bound_digest
+from datafactory_provenance.skip import acled_bound_digest, ucdp_bound_digest
 
 # ── What this export publishes ─────────────────────────────────────────
 #
@@ -96,6 +96,9 @@ CONDITIONAL_ATTRS: frozenset[str] = frozenset({
     "feature_units",
     "last_valid_month_id",
     "last_valid_date",
+    # The day through which ACLED is taken as delivered (ADR-052, amendment
+    # of 2026-12-15, #823): written when the store holds ACLED data.
+    "acled_delivered_through",
     # What shaped the numbers (ADR-054 §2): each viewpoint's declared
     # choices and the upstream data it drew on, carried from the viewpoint
     # through compilation and assembly (#676). Written when assembly
@@ -498,6 +501,30 @@ def _attrs_from_provenance(prov: dict) -> dict:
 
         attrs["last_valid_month_id"] = bound
         attrs["last_valid_date"] = str(from_views_month_id(bound))
+    # ACLED's delivered-through date and the month it gives, declared by
+    # assembly from the viewpoint's newest event dates (ADR-052, amendment
+    # of 2026-12-15, #823). Assembly records ``acled_bound_digest`` beside
+    # them only since then: without it the month is the old search's, the
+    # last month holding any ACLED value, and the grid was never cut.
+    if sources.get("acled_digest"):
+        through = prov.get("acled_delivered_through")
+        acled_bound = prov.get("last_valid_acled_month_id")
+        if (
+            not isinstance(through, str)
+            or not isinstance(acled_bound, int)
+            or sources.get("acled_bound_digest")
+            != acled_bound_digest(through, acled_bound)
+        ):
+            raise ValueError(
+                "assembly provenance has ACLED data but no delivered-through "
+                "date declared with its last complete month (its "
+                "acled_bound_digest is missing or does not match "
+                "acled_delivered_through and last_valid_acled_month_id), so "
+                "the month may be the old search's and the grid uncut. "
+                "Reassemble with this release (ADR-052, amendment of "
+                "2026-12-15)."
+            )
+        attrs["acled_delivered_through"] = through
     if first_valid:
         attrs["first_valid_month_ids"] = first_valid
     if last_valid:

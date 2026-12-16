@@ -927,24 +927,31 @@ def event_features(attrs: dict) -> tuple[list[str], list[str]]:
 #: in index.json under the names the store uses (#729).
 VALID_MONTH_FIELDS = (
     "last_valid_month_id", "last_valid_month_ids", "first_valid_month_ids",
+    # The day behind ACLED's last valid month (ADR-052, amendment of
+    # 2026-12-15, #823): a reader working in another period than months
+    # reads its own last complete period off this date.
+    "acled_delivered_through",
 )
 UCDP_SOURCE = "ucdp"
 
 #: What a source's last valid month is. The field has one name for every
-#: source and one meaning for each: only UCDP's is a declared complete month
-#: (ADR-052, amendment of 2026-12-13). A reader that cuts a column at its
-#: source's month must know which kind of month it is cutting at, so each
-#: source's entry carries its sentence.
+#: source and one meaning for each: UCDP's is a complete month declared from
+#: its update names (ADR-052, amendment of 2026-12-13); ACLED's is derived
+#: from its delivered-through date (amendment of 2026-12-15). A reader that
+#: cuts a column at its source's month must know which kind of month it is
+#: cutting at, so each source's entry carries its sentence.
 LAST_VALID_MONTH_IS = {
     UCDP_SOURCE: (
         "the last complete month, declared from UCDP's own update names. "
         "The table's UCDP columns are zero after it."
     ),
     "acled": (
-        "the last month holding any ACLED event. No complete month is "
-        "declared for ACLED: this month can be one ACLED has reported only "
-        "in part, and then its counts are too low. The table's ACLED "
-        "columns are zero after it."
+        "the last month that ended on or before acled_delivered_through, "
+        "which is the newest ACLED event date held without a gap before "
+        "it, minus 7 days. ACLED "
+        "never declares a month complete: this month has had its weekly "
+        "deliveries, and ACLED still revises it. The table's ACLED columns "
+        "are zero after it."
     ),
     "vdem": (
         "the last month V-Dem observed. After it the table holds each "
@@ -994,7 +1001,7 @@ def table_sources(columns: list[str], attrs: dict) -> dict[str, dict]:
     source's are the event features that are not ACLED's (``event_features``).
     The months are the store's; a month the store does not state is left out.
     A last valid month comes with what it is for that source
-    (``LAST_VALID_MONTH_IS``): it is a complete month for UCDP only.
+    (``LAST_VALID_MONTH_IS``): the kind of month differs by source.
     """
     ucdp, _acled = event_features(attrs)
     features = {UCDP_SOURCE: ucdp}
@@ -1100,7 +1107,11 @@ def read_event_tables(
     frames, made_from = [], {}
     for source, path, features, last_month in (
         ("ucdp", ucdp, ucdp_features, attrs.get("last_valid_month_id")),
-        ("acled", acled, acled_features, None),
+        (
+            "acled", acled, acled_features,
+            (attrs.get("last_valid_month_ids") or {}).get(
+                "last_valid_acled_month_id"),
+        ),
     ):
         if not features:
             continue
@@ -1759,9 +1770,10 @@ def build_index(
         **({"valid_months_meaning": (
             "Copied from the store this set was made with. "
             "last_valid_month_id is UCDP's; last_valid_month_ids and "
-            "first_valid_month_ids hold one entry per other source. A last "
-            "valid month is not the same kind of month for every source: "
-            "only UCDP's is a declared complete month. Each table's entry "
+            "first_valid_month_ids hold one entry per other source; "
+            "acled_delivered_through is the day ACLED's month is derived "
+            "from. A last valid month is not the same kind of month for "
+            "every source. Each table's entry "
             "under files lists, per source, its columns, these months and "
             "what the last one is (sources, last_valid_month_is). In "
             f"{COUNTRY_MONTH_FILE} and {ADMIN1_MONTH_FILE} a UCDP or ACLED "
@@ -2123,6 +2135,7 @@ def check_against_event_files(
     served: Path, admin1: Path, ucdp_viewpoint: Path | None,
     acled_viewpoint: Path | None, ucdp_last_month: int | None,
     made_from: dict, columns: list[str],
+    acled_last_month: int | None = None,
 ) -> list[str]:
     """Compare both tables with the event files, before publishing.
 
@@ -2164,7 +2177,7 @@ def check_against_event_files(
 
     problems = verify_country_table.check(
         served, ucdp_viewpoint, acled_viewpoint, ucdp_last_month, columns,
-        admin1_path=admin1,
+        admin1_path=admin1, acled_last_month=acled_last_month,
     )
     if problems:
         raise ValueError(
@@ -2401,6 +2414,8 @@ def main() -> int:
             staging / COUNTRY_MONTH_FILE, staging / ADMIN1_MONTH_FILE,
             args.ucdp_viewpoint, args.acled_viewpoint,
             attrs.get("last_valid_month_id"), events.made_from, events.features,
+            acled_last_month=(attrs.get("last_valid_month_ids") or {}).get(
+                "last_valid_acled_month_id"),
         )
         for filename, table in ((COUNTRY_MONTH_FILE, country_table),
                                 (ADMIN1_MONTH_FILE, admin1_table)):

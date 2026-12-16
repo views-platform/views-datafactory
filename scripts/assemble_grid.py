@@ -35,7 +35,7 @@ import shutil
 import sys
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 
@@ -331,6 +331,111 @@ def ucdp_last_complete_month_id(ucdp_versions: dict[str, list[str]]) -> int:
     return max(months)
 
 
+#: Days taken off ACLED's newest event date to get its delivered-through
+#: date (ADR-052, amendment of 2026-12-15). The newest week in a fetch is the
+#: one that can be half uploaded and is the least complete when it is not;
+#: one week back, every measured fetch held at least 92.6% of the events.
+ACLED_DELIVERY_MARGIN_DAYS = 7
+
+
+def acled_newest_event_held(
+    newest_event_per_year: dict[str, str],
+    fetched_per_batch: dict[str, str],
+) -> date:
+    """The newest ACLED event date held without a gap before it.
+
+    We hold ACLED one year at a time, each year fetched at its own time. In
+    the first weeks of January the new year can hold events while the old
+    year was last fetched in December; the newest event held is then a
+    January date, and December is not whole. So the date is taken from the
+    oldest year that does not reach its own 31 December, and from the
+    newest year when all do (ADR-052, amendment of 2026-12-15, #823).
+
+    Args:
+        newest_event_per_year: What the ACLED viewpoint declares as
+            ``acled_newest_event_per_year``: year as text to ISO date.
+        fetched_per_batch: What it declares as ``acled_fetched_per_batch``:
+            batch label to the ISO instant of its fetch.
+
+    Raises:
+        ValueError: Nothing is declared; a date cannot be read or lies in
+            another year than its key; or the date is later than the newest
+            fetch, which no real event can be. The rule must never guess.
+    """
+    if not newest_event_per_year:
+        raise ValueError(
+            "The ACLED viewpoint does not say how far ACLED's data reaches "
+            "(it declares no acled_newest_event_per_year), so ACLED's "
+            "delivered-through date cannot be worked out. Rebuild the ACLED "
+            "viewpoint with this release and recompile."
+        )
+    newest: dict[int, date] = {}
+    for year_text, day_text in newest_event_per_year.items():
+        try:
+            year, day = int(year_text), date.fromisoformat(str(day_text))
+        except ValueError:
+            raise ValueError(
+                f"The ACLED viewpoint declares {day_text!r} as the newest "
+                f"event date of {year_text!r}, which cannot be read as a "
+                f"year and a date. Rebuild the ACLED viewpoint and recompile."
+            ) from None
+        if day.year != year:
+            raise ValueError(
+                f"The ACLED viewpoint declares {day_text} as the newest "
+                f"event date of {year}, which is another year. Rebuild the "
+                f"ACLED viewpoint and recompile."
+            )
+        newest[year] = day
+
+    held = newest[max(newest)]
+    for year in range(min(newest), max(newest) + 1):
+        if year not in newest:
+            # No event of this year at all: we hold nothing after the year
+            # before it, which the loop has just found whole.
+            held = date(year - 1, 12, 31)
+            break
+        if newest[year] < date(year, 12, 31):
+            held = newest[year]
+            break
+
+    try:
+        fetches = [datetime.fromisoformat(v) for v in fetched_per_batch.values()]
+    except (TypeError, ValueError):
+        fetches = []
+    if not fetches or any(f.tzinfo is None for f in fetches):
+        raise ValueError(
+            "The ACLED viewpoint declares no readable fetch time "
+            "(acled_fetched_per_batch), so its newest event date cannot be "
+            "checked against the day it was fetched. Rebuild the ACLED "
+            "viewpoint and recompile."
+        )
+    last_fetch = max(fetches).astimezone(UTC).date()
+    if held > last_fetch:
+        raise ValueError(
+            f"ACLED's newest event date {held} is later than its newest "
+            f"fetch ({last_fetch}). No event can be dated after it was "
+            f"fetched, so one event carries a wrong date; find it in the "
+            f"ACLED event file before publishing."
+        )
+    return held
+
+
+def acled_delivered_through(newest_event_held: date) -> date:
+    """The day through which ACLED is taken as delivered: 7 days before the
+    newest event date held (ADR-052, amendment of 2026-12-15)."""
+    return newest_event_held - timedelta(days=ACLED_DELIVERY_MARGIN_DAYS)
+
+
+def acled_last_complete_month_id(delivered_through: date) -> int:
+    """The last month that ended on or before ``delivered_through``, as a
+    VIEWS month id (ADR-052, amendment of 2026-12-15)."""
+    month_end = (delivered_through + timedelta(days=1)).day == 1
+    year, month = delivered_through.year, delivered_through.month
+    if not month_end:
+        year, month = (year, month - 1) if month > 1 else (year - 1, 12)
+    return (year - 1980) * 12 + month
+
+
 def _composite_parquet_digest(directory: Path) -> str | None:
     """SHA-256 digest of sorted Parquet files in *directory*."""
     from datafactory_provenance import compute_content_digest, compute_file_digest
@@ -567,6 +672,21 @@ def main() -> int:
         ucdp_last_complete_month = ucdp_last_complete_month_id(
             (ucdp_viewpoint or {}).get("ucdp_versions") or {},
         )
+        # ACLED's delivered-through date and the month it gives, from what
+        # the viewpoint declares (ADR-052, amendment of 2026-12-15, #823).
+        # Also before any work, for the same reason.
+        acled_newest_event: date | None = None
+        acled_through: date | None = None
+        acled_last_complete_month: int | None = None
+        if has_acled:
+            acled_newest_event = acled_newest_event_held(
+                (acled_viewpoint or {}).get("acled_newest_event_per_year") or {},
+                (acled_viewpoint or {}).get("acled_fetched_per_batch") or {},
+            )
+            acled_through = acled_delivered_through(acled_newest_event)
+            acled_last_complete_month = acled_last_complete_month_id(
+                acled_through,
+            )
     except ValueError as exc:
         print(f"FAIL: {exc}")
         return 1
@@ -582,6 +702,15 @@ def main() -> int:
     from datafactory_provenance import ucdp_bound_digest as _bound_digest
 
     ucdp_bound_digest = _bound_digest(ucdp_last_complete_month)
+    from datafactory_provenance import acled_bound_digest as _acled_bound_digest
+
+    acled_bound_digest = (
+        _acled_bound_digest(
+            acled_through.isoformat(), acled_last_complete_month,
+        )
+        if acled_through is not None and acled_last_complete_month is not None
+        else None
+    )
     acled_viewpoint_digest = _declaration_digest(acled_viewpoint)
     vdem_viewpoint_digest = _declaration_digest(vdem_viewpoint)
     # What the registry declares about the features (their aggregation
@@ -650,6 +779,10 @@ def main() -> int:
         # zeroed). An output assembled under another bound, or before the
         # bound was declared at all, records no matching key and rebuilds.
         current_digests["ucdp_bound_digest"] = ucdp_bound_digest
+        # The same for ACLED: its values after its last complete month are
+        # zeroed, so an output assembled before that rule rebuilds.
+        if acled_bound_digest is not None:
+            current_digests["acled_bound_digest"] = acled_bound_digest
 
         static_digest = _composite_parquet_digest(config.static_dir)
         if static_digest is not None:
@@ -742,8 +875,58 @@ def main() -> int:
             if acled_result is None:
                 return 1
             acled_grid, acled_features, acled_offset = acled_result
+            # Where ACLED's last complete month sits on the time axis, and
+            # that ACLED's own months reach it.
+            acled_bound_at = np.where(
+                to_views_month_id(time_steps) == acled_last_complete_month
+            )[0]
+            acled_last_idx = acled_offset + acled_grid.shape[0] - 1
+            if (
+                len(acled_bound_at) != 1
+                or not acled_offset <= int(acled_bound_at[0]) <= acled_last_idx
+            ):
+                print(
+                    f"FAIL: ACLED's last complete month "
+                    f"{acled_last_complete_month} (delivered through "
+                    f"{acled_through}) is not among the months the ACLED "
+                    f"grid covers ({time_steps[acled_offset]} to "
+                    f"{time_steps[acled_last_idx]}). Before the first, the "
+                    f"store would hold no complete month of ACLED; after the "
+                    f"last, it would name months the grid does not hold. "
+                    f"Check the ACLED fetch and the years ACLED was compiled "
+                    f"over."
+                )
+                return 1
+            acled_bound_idx = int(acled_bound_at[0])
+            newest_year_held = max(
+                int(y) for y in acled_viewpoint["acled_newest_event_per_year"]
+            )
+            if acled_newest_event.year != newest_year_held:
+                print(
+                    f"NOTE: ACLED events are held up to {newest_year_held}, "
+                    f"but {acled_newest_event.year} decides the "
+                    f"delivered-through date: it is the oldest year that "
+                    f"does not reach its own 31 December (newest event "
+                    f"{acled_newest_event}). Fetch that year again to move "
+                    f"the date."
+                )
+            if acled_newest_event.weekday() != 4:
+                print(
+                    f"WARNING: ACLED's newest event date "
+                    f"{acled_newest_event} is a "
+                    f"{acled_newest_event:%A}, not a Friday. ACLED's weekly "
+                    f"files end on a Friday; an event with a wrong date, or "
+                    f"a change in how ACLED delivers, would show like this."
+                )
+            print(
+                f"ACLED delivered through: {acled_through} (newest event "
+                f"{acled_newest_event} minus {ACLED_DELIVERY_MARGIN_DAYS} "
+                f"days); last complete month {acled_last_complete_month} "
+                f"({time_steps[acled_bound_idx]})"
+            )
         else:
             acled_grid, acled_features, acled_offset = None, [], 0
+            acled_bound_idx = -1
         n_acled = len(acled_features)
 
         if has_ghspop:
@@ -951,15 +1134,26 @@ def main() -> int:
                 f"month"
             )
 
-            # Copy ACLED channels (temporal slice, rest stays zero)
+            # Copy ACLED channels through ACLED's last complete month only
+            # (ADR-052, amendment of 2026-12-15). The months after it hold
+            # weeks ACLED has delivered in part or not at all; they stay
+            # zero, as the new file starts.
             if acled_grid is not None:
-                acled_end = acled_offset + acled_grid.shape[0]
+                acled_end = min(
+                    acled_offset + acled_grid.shape[0], acled_bound_idx + 1,
+                )
+                acled_keep = acled_end - acled_offset
                 assembled[
                     acled_offset:acled_end,
                     :, :,
                     n_ucdp:n_ucdp + n_acled,
-                ] = acled_grid
+                ] = acled_grid[:acled_keep]
+                n_acled_dropped = int(np.count_nonzero(acled_grid[acled_keep:]))
                 del acled_grid
+                print(
+                    f"Left out {n_acled_dropped} ACLED values after the "
+                    f"last complete month"
+                )
 
             # Copy GHS-POP channels (temporal slice, rest stays zero)
             if ghspop_grid is not None:
@@ -1094,30 +1288,19 @@ def main() -> int:
         last_valid_acled_month_id: int | None = None
         first_valid_acled_month_id: int | None = None
         if has_acled:
-            acled_grid_ro = np.load(
-                config.acled_grid_dir / "grid.npy", mmap_mode="r",
-            )
             acled_ts = np.load(config.acled_grid_dir / "time_steps.npy")
             first_valid_acled_month_id = int(
                 to_views_month_id(acled_ts[0])
             )
-            acled_has_data = acled_grid_ro.sum(axis=(1, 2, 3)) > 0
-            acled_valid = np.where(acled_has_data)[0]
-            if len(acled_valid) > 0:
-                acled_last = int(acled_valid[-1])
-                acled_last_dt = acled_ts[acled_last]
-                last_valid_acled_month_id = int(
-                    to_views_month_id(acled_last_dt)
-                )
-                print(
-                    f"Last valid ACLED month: "
-                    f"{last_valid_acled_month_id} ({acled_last_dt})"
-                )
+            # Declared from the delivered-through date, not searched for:
+            # the last month holding any ACLED value is a month delivered
+            # in part (ADR-052, amendment of 2026-12-15).
+            last_valid_acled_month_id = acled_last_complete_month
+            print(f"Last valid ACLED month: {last_valid_acled_month_id}")
             print(
                 f"First valid ACLED month: "
                 f"{first_valid_acled_month_id} ({acled_ts[0]})"
             )
-            del acled_grid_ro
 
         # GHS-POP data boundary
         last_valid_ghspop_month_id: int | None = None
@@ -1265,6 +1448,7 @@ def main() -> int:
                 "acled_digest": acled_digest,
                 "acled_viewpoint": acled_viewpoint,
                 "acled_viewpoint_digest": acled_viewpoint_digest,
+                "acled_bound_digest": acled_bound_digest,
                 "acled_features": acled_features or None,
                 "acled_temporal_offset": (
                     acled_offset if has_acled else None
@@ -1333,6 +1517,8 @@ def main() -> int:
             provenance["first_valid_acled_month_id"] = (
                 first_valid_acled_month_id
             )
+        if acled_through is not None:
+            provenance["acled_delivered_through"] = acled_through.isoformat()
         if last_valid_ghspop_month_id is not None:
             provenance["last_valid_ghspop_month_id"] = (
                 last_valid_ghspop_month_id

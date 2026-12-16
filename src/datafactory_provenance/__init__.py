@@ -37,6 +37,7 @@ from datafactory_provenance.pipeline_lock import (
 from datafactory_provenance.registry import Registry
 from datafactory_provenance.skip import (
     SkipVerdict,
+    acled_bound_digest,
     check_assembly_skip,
     check_export_skip,
     ucdp_bound_digest,
@@ -51,6 +52,7 @@ from datafactory_provenance.source_registry import (
 )
 
 __all__ = [
+    "acled_bound_digest",
     "DIGEST_SCHEME",
     "FRESHNESS_SLO_HOURS",
     "LEDGER_VERSION",
