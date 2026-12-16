@@ -1,4 +1,4 @@
-# Product Development Plan v12 — current through v1.24, 11 registry sources, 79 Features, on PyPI
+# Product Development Plan v12 — current through v1.25, 11 registry sources, 79 Features, on PyPI
 
 **Date:** 2026-06-29 (v1.10 addendum 2026-07-31)
 **Supersedes:** product_development_plan11.md (2026-05-08)
@@ -6,6 +6,35 @@
 **Goal:** A data factory that training scripts can depend on — robust subsetting, multiple output formats, verified parity, and data across conflict, population, built environment, democracy, and human development. Counted three ways, because one number was never right: **11** harvest entries in the source registry, **8** distinct upstream providers (UCDP is three entries, one provider), **6** sources wired into `assemble_grid.py`. Earlier revisions said "9 data sources", which matched none of these — see C-164's 2026-07-31 addendum.
 
 ---
+
+## v1.25 Addendum (2026-12-16)
+
+**v1.25.0 (ACLED gets a declared bound; the follow-ups of the border-cell epic).** Epic #805.
+Contract 1.4.0 (1.3.0 was merged and never released on its own).
+
+- **ACLED is delivered through a date read from the fetch** (ADR-052, amendment of 2026-12-15;
+  #811, #825, #823). The delivered-through date is the newest ACLED event date held without a gap
+  before it, minus 7 days; `last_valid_acled_month_id` is the last month that ended on or before
+  it; the store and both tables hold zero for ACLED after it. Published as
+  `acled_delivered_through`. Decided from a comparison of the 18 fetches of 2026 kept on the
+  server (`reports/investigation_acled_delivery/`). Run on the server's own ACLED store before
+  this release: delivered through 2026-12-04, November 2026.
+- **`reference/index.json` states each table's valid months per source** (#729, #585; contract
+  1.3.0). The reference step with this code was rehearsed on the server's store before this
+  release and reproduced the served country table byte for byte.
+- **ADR-033: what we need to know about a source before we trust it** (ten needs, put to three
+  consumer sessions); a rule is written once and a card points to it.
+- **ACLED harvest**: a year that ended is fetched once more from 20 January (#814); a run that
+  would fetch several past years unasked stops (#817); the duplicate-id check reads ACLED's own
+  id field (#821).
+- **Reader**: a `country_month` request for a whole-world region names the countries with events
+  and no cell (#797); refused credentials are reported only on a real HTTP 401 (#789).
+- **Tests** can no longer write into `data/` or `provenance/` unnoticed (#741).
+
+Not proven on real data before the release: the part of assembly that cuts ACLED, and the
+reference step with that cut switched on. The laptop has too little free disk for a real
+assembly. Open after it: #832 (the reader does not warn past ACLED's month), #833 (the freshness
+rule and long pauses), #822 (ACLED's licence of 1 November 2026, for the maintainer).
 
 ## v1.24 Addendum (2026-12-15)
 

@@ -168,6 +168,49 @@ def test_ucdps_bound_does_not_zero_acled(tmp_path: Path) -> None:
     assert table["ged_sb_count"].sum() == sum(v for c, *_, v in rows if c != -1) > 0
 
 
+def _acled_store(tmp_path: Path, last_valid_acled: int) -> Path:
+    """A store whose one event feature is ACLED's, with ACLED's own bound."""
+    store = tmp_path / "grid.zarr"
+    rs.write_store(
+        store,
+        {
+            **ATTRS,
+            "source_features": {"acled_features": ["ged_sb_count"]},
+            "last_valid_month_ids": {"last_valid_acled_month_id": last_valid_acled},
+        },
+    )
+    return store
+
+
+# ACLED's own bound cuts ACLED's table (ADR-052, amendment of 2026-12-15).
+def test_the_export_zeroes_acled_after_acleds_last_valid_month(
+    tmp_path: Path,
+) -> None:
+    store = _acled_store(tmp_path, last_valid_acled=480)
+    rows, features = rs.label_sums(store, "acled")  # events in month 481
+    assert sum(v for *_, v in rows) > 0
+    acled = tmp_path / "compiled" / "acled" / "unit_month.parquet"
+    rs.write_event_table(acled, rows, features)
+    _zero_the_events(store)  # as assembly leaves the grid after ACLED's bound
+    r = rs.run(tmp_path, store, events=tmp_path / "compiled" / "unit_month.parquet")
+    assert r.returncode == 0, r.stderr
+    table = pd.read_csv(tmp_path / "out" / "country_month.csv")
+    assert (table["ged_sb_count"] == 0).all()
+    index = json.loads((tmp_path / "out" / "index.json").read_text())
+    entry = index["files"]["country_month.csv"]["sources"]["acled"]
+    assert entry["last_valid_month_id"] == 480
+
+
+# The other way: an ACLED bound the grid does not follow stops the export.
+def test_an_acled_bound_the_grid_does_not_follow_stops_the_export(
+    tmp_path: Path,
+) -> None:
+    store = _acled_store(tmp_path, last_valid_acled=480)
+    r = rs.run(tmp_path, store)  # the grid still holds the events of 481
+    assert r.returncode == 1, r.stdout
+    assert "monthly total(s) of the event tables differ" in r.stderr
+
+
 # T9: a month the store has events in and the table has no row for.
 def test_a_table_without_any_row_for_a_month_with_events_is_refused(
     tmp_path: Path,

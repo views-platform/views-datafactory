@@ -119,6 +119,11 @@ REGIONS: dict[str, list[str]] = {
 }
 
 
+#: The regions that cover the whole world, so that a country missing from
+#: their rows is missing for a reason other than the region asked for.
+WHOLE_WORLD_REGIONS: tuple[str, ...] = ("global", "land", "land_gaul")
+
+
 def list_regions() -> list[str]:
     """List available predefined region names.
 

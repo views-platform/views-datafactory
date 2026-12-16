@@ -186,7 +186,10 @@ source ~/.profile
 ```bash
 tmux new -s pipeline
 cd ~/views-datafactory
-bash scripts/refresh_pipeline.sh
+# First run on a new server: ACLED must be fetched in full, which the
+# harvest refuses unless told (see "ACLED API courtesy" above). Write to
+# ACLED first, then:
+ACLED_SEVERAL_PAST_YEARS=1 bash scripts/refresh_pipeline.sh
 ```
 
 This takes about **six hours**. Watch the output — each step prints PASS or
@@ -208,8 +211,20 @@ before any step runs.
 
 **ACLED API courtesy:** The ACLED harvester fetches data year-by-year.
 On monthly cron runs only the current year is fetched (~80 pages).
-When redeploying outside the monthly cron (especially after a data
-wipe), the full date range is re-fetched (~480 pages across 6 years).
+Once a year the previous year is fetched one more time, so that all of
+December is in it (#814): by the first run on or after 20 January, in
+practice the scheduled run of the 21st. A run before that day keeps the year as it is. The
+extra fetch is about as large as a December run (~80 pages), on top of
+the few pages of the new year.
+A first harvest on a new server, or after a data wipe, has to fetch every
+year (~560 pages across 7 years). The harvest does not do that by
+itself: a run that would fetch more than one past year stops at step 1,
+before any request, and says so (#817). So a lost ledger or a cleared
+data folder shows as a stopped run, not as a burst on ACLED's service.
+To let it go ahead, after writing to ACLED, start the pipeline with
+`ACLED_SEVERAL_PAST_YEARS=1 bash scripts/refresh_pipeline.sh`, or run
+`uv run python scripts/harvest_acled.py --several-past-years` first.
+`--force` fetches every year too and does not stop.
 If doing a full re-fetch, email Katayoun at ACLED with a heads-up:
 "We're redeploying our data pipeline and will fetch ACLED data in full.
 This is a one-time operation, not our regular monthly cron."
@@ -1189,7 +1204,10 @@ After completing all steps, verify the migration:
 ```bash
 # 1. Pipeline runs as views-deploy
 su - views-deploy -c "cd views-datafactory && uv run pytest"
-# Expected: all tests pass (currently ~1157)
+# Expected: all tests pass. Run it only while no pipeline run is going:
+# every test fails if a file under data/ or provenance/ changes while it
+# runs, which is how a test that writes into the production folders is
+# caught (#741), and a running pipeline changes those files too.
 
 # 2. Cron is in views-deploy's crontab
 crontab -u views-deploy -l | grep refresh_pipeline

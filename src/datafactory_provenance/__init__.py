@@ -18,6 +18,7 @@ from datafactory_provenance.digests_and_ledgers import (
     file_lock,
     last_digest,
     last_digest_for_version,
+    last_fetch_time_for_version,
 )
 from datafactory_provenance.health import (
     FRESHNESS_SLO_HOURS,
@@ -36,6 +37,7 @@ from datafactory_provenance.pipeline_lock import (
 from datafactory_provenance.registry import Registry
 from datafactory_provenance.skip import (
     SkipVerdict,
+    acled_bound_digest,
     check_assembly_skip,
     check_export_skip,
     ucdp_bound_digest,
@@ -50,6 +52,7 @@ from datafactory_provenance.source_registry import (
 )
 
 __all__ = [
+    "acled_bound_digest",
     "DIGEST_SCHEME",
     "FRESHNESS_SLO_HOURS",
     "LEDGER_VERSION",
@@ -77,6 +80,7 @@ __all__ = [
     "last_digest",
     "pipeline_lock",
     "last_digest_for_version",
+    "last_fetch_time_for_version",
     "read_last_entries",
     "report_ledger",
     "ucdp_bound_digest",

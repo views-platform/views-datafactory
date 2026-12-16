@@ -357,14 +357,47 @@ def last_digest_for_version(
     Returns:
         The digest string, or None if no matching entry is found.
     """
-    entries = _read_ledger_entries(ledger_path)
-    for entry in reversed(entries):
+    entry = _last_fetched_entry(ledger_path, version, version_field, digest_field)
+    return None if entry is None else entry[digest_field]
+
+
+def _last_fetched_entry(
+    ledger_path: Path, version: str, version_field: str, digest_field: str,
+) -> dict[str, Any] | None:
+    """The newest ledger entry of a fetch of ``version`` that left a digest.
+
+    Skips failed fetches and "cached" entries, which record that nothing
+    was fetched.
+    """
+    for entry in reversed(_read_ledger_entries(ledger_path)):
         if entry.get(version_field) != version:
             continue
         outcome = entry.get("outcome")
         if outcome is not None and outcome not in _VALID_CACHE_OUTCOMES:
             continue
-        digest: str | None = entry.get(digest_field)
-        if digest is not None:
-            return digest
+        if entry.get(digest_field) is not None:
+            return entry
     return None
+
+
+def last_fetch_time_for_version(
+    ledger_path: Path,
+    version: str,
+    *,
+    version_field: str = "version",
+    digest_field: str = "content_digest",
+) -> datetime | None:
+    """When the fetch that ``last_digest_for_version`` reads was recorded.
+
+    Returns:
+        The entry's timestamp, or None when there is no such entry, or its
+        timestamp is absent or not a date with a time zone.
+    """
+    entry = _last_fetched_entry(ledger_path, version, version_field, digest_field)
+    if entry is None:
+        return None
+    try:
+        recorded = datetime.fromisoformat(str(entry.get("timestamp")))
+    except ValueError:
+        return None
+    return recorded if recorded.tzinfo is not None else None

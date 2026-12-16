@@ -420,6 +420,9 @@ ACLED_VIEWPOINT = {
         "2020_2025": "2026-05-06T12:07:26.294400+00:00",
         "2026_2026": "2026-05-07T14:54:18.909288+00:00",
     },
+    # Chosen so that ACLED's last complete month is July 2020, the last
+    # planted ACLED month: 7 days before 7 August is 31 July.
+    "acled_newest_event_per_year": {"2020": "2020-08-07"},
 }
 
 

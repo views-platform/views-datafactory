@@ -1758,6 +1758,16 @@ class TestZarrSourceMetadata:
             )
 
 
+def _http_error(status: int) -> OSError:
+    """An OSError that carries an HTTP status, as urllib's HTTPError does."""
+    from urllib.error import HTTPError
+
+    return HTTPError(
+        "http://fake/grid.zarr/.zmetadata", status, "from the test",
+        {}, None,  # type: ignore[arg-type]
+    )
+
+
 class TestZarrAuthErrorMapping:
     """Characterization before the #346 split: the zarr loader's
     OSError→PermissionError/FileNotFoundError mapping (~line 150)
@@ -1774,7 +1784,7 @@ class TestZarrAuthErrorMapping:
         with (
             patch(
                 "xarray.open_zarr",
-                side_effect=OSError("HTTP 401 Unauthorized"),
+                side_effect=_http_error(401),
             ),
             pytest.raises(PermissionError, match="netrc"),
         ):
@@ -1810,7 +1820,9 @@ class TestZarrAuthErrorMapping:
         from datafactory_query.backends_zarr import _load_grid_from_zarr
 
         class FakeClientResponseError(Exception):
-            pass
+            """As aiohttp's: the status is an attribute of the error."""
+
+            status = 401
 
         with (
             patch(
@@ -1821,6 +1833,93 @@ class TestZarrAuthErrorMapping:
                 ),
             ),
             pytest.raises(PermissionError, match="netrc"),
+        ):
+            _load_grid_from_zarr("http://fake/grid.zarr")
+
+    @pytest.mark.parametrize("url", [
+        "http://fake:40193/grid.zarr",
+        "http://fake/v401/grid.zarr",
+        "http://fake/Unauthorized/grid.zarr",
+    ])
+    def test_the_digits_401_in_the_address_are_not_a_refusal(
+        self, url: str,
+    ) -> None:
+        """#789: the error's text repeats the address. A connection that
+        fails at such an address is a store that cannot be opened."""
+        from unittest.mock import patch
+
+        from datafactory_query.backends_zarr import _load_grid_from_zarr
+
+        with (
+            patch(
+                "xarray.open_zarr",
+                side_effect=ConnectionRefusedError(f"Cannot connect to {url}"),
+            ),
+            pytest.raises(FileNotFoundError, match="Cannot open zarr store"),
+        ):
+            _load_grid_from_zarr(url)
+
+    def test_another_status_at_such_an_address_is_not_a_refusal(self) -> None:
+        from unittest.mock import patch
+
+        from datafactory_query.backends_zarr import _load_grid_from_zarr
+
+        class FakeClientResponseError(Exception):
+            status = 500
+
+        error = FakeClientResponseError(
+            "500, message='Internal Server Error', "
+            "url='http://fake:40193/v401/grid.zarr/.zmetadata'",
+        )
+        with (
+            patch("xarray.open_zarr", side_effect=error),
+            pytest.raises(FakeClientResponseError),
+        ):
+            _load_grid_from_zarr("http://fake:40193/v401/grid.zarr")
+
+    def test_a_refusal_wrapped_in_another_error_is_still_a_refusal(
+        self,
+    ) -> None:
+        from unittest.mock import patch
+
+        from datafactory_query.backends_zarr import _load_grid_from_zarr
+
+        wrapped = OSError("could not read the store")
+        wrapped.__cause__ = _http_error(401)
+        with (
+            patch("xarray.open_zarr", side_effect=wrapped),
+            pytest.raises(PermissionError, match="netrc"),
+        ):
+            _load_grid_from_zarr("http://fake/grid.zarr")
+
+    def test_a_refusal_being_handled_when_the_error_is_raised_is_not_its_cause(
+        self,
+    ) -> None:
+        """``__context__`` is the error under way, not the reason."""
+        from unittest.mock import patch
+
+        from datafactory_query.backends_zarr import _load_grid_from_zarr
+
+        unrelated = OSError("connection reset")
+        unrelated.__context__ = _http_error(401)
+        with (
+            patch("xarray.open_zarr", side_effect=unrelated),
+            pytest.raises(FileNotFoundError, match="Cannot open zarr store"),
+        ):
+            _load_grid_from_zarr("http://fake/grid.zarr")
+
+    def test_a_status_401_in_the_text_alone_is_not_a_refusal(self) -> None:
+        """What the old rule did: it read the text."""
+        from unittest.mock import patch
+
+        from datafactory_query.backends_zarr import _load_grid_from_zarr
+
+        with (
+            patch(
+                "xarray.open_zarr",
+                side_effect=OSError("HTTP 401 Unauthorized"),
+            ),
+            pytest.raises(FileNotFoundError, match="Cannot open zarr store"),
         ):
             _load_grid_from_zarr("http://fake/grid.zarr")
 
@@ -1967,7 +2066,7 @@ class TestNoCredentialInQueryErrorPaths:
         with (
             patch(
                 "xarray.open_zarr",
-                side_effect=OSError("HTTP 401 Unauthorized"),
+                side_effect=_http_error(401),
             ),
             pytest.raises(PermissionError) as ei,
         ):

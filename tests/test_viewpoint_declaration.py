@@ -349,12 +349,15 @@ def _acled_store(
     *,
     batches: list[str | None] | None = None,
     event_types: list[str] | None = None,
+    event_dates: list[str | None] | None = None,
 ) -> Path:
     n = len(harvested)
     path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.table({
         "event_id_cnty": [f"SOM{i:04d}" for i in range(n)],
-        "event_date": ["2020-03-15"] * n,
+        "event_date": pa.array(
+            event_dates or ["2020-03-15"] * n, type=pa.string(),
+        ),
         "event_type": event_types or ["Battles"] * n,
         "latitude": [2.0] * n,
         "longitude": [45.0] * n,
@@ -406,7 +409,90 @@ class TestAcledViewpointDeclares:
                 "2020_2025": "2026-05-06T12:07:26.294400+00:00",
                 "2026_2026": "2026-12-21T00:05:00+00:00",
             },
+            "acled_newest_event_per_year": {"2020": "2020-03-15"},
         }
+
+    def test_each_year_declares_its_newest_event_date(
+        self, tmp_path: Path,
+    ) -> None:
+        # ACLED never says how far it is delivered; the newest event date
+        # is what a fetch shows (ADR-052, amendment of 2026-12-15). Per
+        # calendar year of the event, whatever batch a row came in: 2024
+        # and 2025 share a batch here, 2026 has its own, fetched later,
+        # and one row of 2025 sits in the newer batch. Not in date order,
+        # so "the last row" is not the answer either.
+        old, new = "2026-06-29T06:53:00+00:00", "2026-12-14T04:55:00+00:00"
+        store = _acled_store(
+            tmp_path / "store.parquet",
+            [new, old, new, old, new, old],
+            batches=[
+                "2026_2026", "2024_2025", "2026_2026", "2024_2025",
+                "2026_2026", "2024_2025",
+            ],
+            event_dates=[
+                "2026-12-04", "2025-12-31", "2026-11-27", "2024-12-30",
+                "2025-02-01", "2025-11-30",
+            ],
+        )
+        config = _acled_build(tmp_path, store)
+        assert _declared(config.output_path)["acled_newest_event_per_year"] == {
+            "2024": "2024-12-30",
+            "2025": "2025-12-31",
+            "2026": "2026-12-04",
+        }
+
+    def test_a_date_with_a_time_after_it_is_read_by_its_day(
+        self, tmp_path: Path,
+    ) -> None:
+        # The month is read from the first seven characters of the same
+        # text; the day is read from the first ten.
+        stamp = "2026-12-14T04:55:00+00:00"
+        store = _acled_store(
+            tmp_path / "store.parquet",
+            [stamp],
+            event_dates=["2026-12-04T00:00:00"],
+        )
+        config = _acled_build(tmp_path, store)
+        assert _declared(config.output_path)["acled_newest_event_per_year"] == {
+            "2026": "2026-12-04",
+        }
+
+    def test_the_newest_event_date_is_not_narrowed_by_the_event_filter(
+        self, tmp_path: Path,
+    ) -> None:
+        # The newest event is a protest, which this profile drops. How far
+        # ACLED is delivered is a fact about the source, so it is still
+        # the declared date.
+        stamp = "2026-12-14T04:55:00+00:00"
+        store = _acled_store(
+            tmp_path / "store.parquet",
+            [stamp, stamp],
+            batches=["2026_2026", "2026_2026"],
+            event_types=["Battles", "Protests"],
+            event_dates=["2026-11-20", "2026-12-04"],
+        )
+        config = _acled_build(tmp_path, store, event_type_filter=("Battles",))
+        assert _declared(config.output_path)["acled_newest_event_per_year"] == {
+            "2026": "2026-12-04",
+        }
+
+    @pytest.mark.parametrize(
+        "bad",
+        # The last two would not be their year's newest date: a row is
+        # refused for what it is, not only when it would decide the answer.
+        ["", "04/12/2026", "2026-13-01", None, "2026-02-30"],
+    )
+    def test_a_date_that_names_no_day_is_refused(
+        self, tmp_path: Path, bad: str | None,
+    ) -> None:
+        stamp = "2026-12-14T04:55:00+00:00"
+        store = _acled_store(
+            tmp_path / "store.parquet",
+            [stamp, stamp],
+            event_dates=["2026-12-04", bad],
+        )
+        with pytest.raises(ValueError, match="is not a date"):
+            _acled_build(tmp_path, store)
 
     @pytest.mark.parametrize(
         "harvested",

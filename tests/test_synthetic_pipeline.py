@@ -560,6 +560,66 @@ class TestZarrExport:
         assert "Both tables equal the event files' own sums (ucdp, acled)" in r.stdout
         return tmp / "out"
 
+    def test_an_acled_event_after_acleds_last_valid_month_is_left_out(
+        self, pipeline: dict, reference: Path,
+        tmp_path_factory: pytest.TempPathFactory,
+    ) -> None:
+        """The store holds zero for ACLED after July 2020, its last valid
+        month (ADR-052, amendment of 2026-12-15). An ACLED event of August
+        is in the event file and in the compiled table; the served tables
+        hold zero for it, and the comparison with the event file leaves it
+        out as the tables do. Without ACLED's month reaching the table or
+        the comparison, the export stops.
+
+        The store is a copy whose UCDP month is moved to August, so that
+        the two sources' months differ: giving UCDP's month to the ACLED
+        comparison would let the August event in, and stop the export."""
+        import shutil
+
+        import pandas as pd
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        import zarr
+        from reference_support import run, write_event_table
+
+        tmp = tmp_path_factory.mktemp("acled_after_its_month")
+        store = tmp / "grid.zarr"
+        shutil.copytree(self._store(pipeline), store)
+        group = zarr.open_group(str(store), mode="r+")
+        assert group.attrs["last_valid_month_id"] == self.JUL
+        assert group.attrs["last_valid_month_ids"][
+            "last_valid_acled_month_id"] == self.JUL
+        group.attrs["last_valid_month_id"] = self.JUL + 1
+        group.attrs["last_valid_date"] = "2020-08"
+        zarr.consolidate_metadata(str(store))
+        files = self._event_files(tmp)
+        events = pq.read_table(files["acled"])
+        late = pa.table({
+            "event_date": ["2020-08-10"],
+            "event_type": ["Battles"],
+            "fatalities": [2],
+            "unit_gaul0_code": pa.array([133], type=pa.int32()),
+            "unit_gaul1_code": pa.array([1330], type=pa.int32()),
+        }).cast(events.schema)
+        pq.write_table(pa.concat_tables([events, late]), files["acled"])
+        write_event_table(tmp / "compiled" / "acled" / "unit_month.parquet", [
+            (133, 1330, self.APR, 4, 8), (133, 1330, self.JUL, 6, 12),
+            (133, 1330, self.JUL + 1, 1, 2),
+        ], ACLED_FEATURES)
+        r = run(
+            tmp, store,
+            definitions=reference.parent / "definitions",
+            events=files["ucdp_units"],
+            extra=("--ucdp-viewpoint", str(files["ucdp"]),
+                   "--acled-viewpoint", str(files["acled"])),
+        )
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        table = pd.read_csv(tmp / "out" / "country_month.csv")
+        august = table[table["month_id"] == self.JUL + 1]
+        assert (august[ACLED_FEATURES] == 0).all().all()
+        july = table[(table["month_id"] == self.JUL) & (table["country_id"] == 133)]
+        assert july["acled_count"].item() == 6
+
     def test_an_event_counts_for_its_own_country_not_its_cells(
         self, reference: Path, by_events: Path,
     ) -> None:

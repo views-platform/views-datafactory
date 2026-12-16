@@ -49,14 +49,26 @@ def main() -> int:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Force re-fetch even if data exists",
+        help="Fetch every year from --start-year to --end-year again, "
+        "whatever is stored, without the stop for several past years. For "
+        "one year: --start-year Y --end-year Y --force.",
+    )
+    parser.add_argument(
+        "--several-past-years",
+        action="store_true",
+        help="Let this run fetch more than one past year: a first harvest "
+        "on a new machine. Several hundred requests; write to ACLED first "
+        "(see the deployment guide). Without it such a run stops before "
+        "any request.",
     )
     args = parser.parse_args()
 
     if args.proof:
         return _proof_of_access(args.start_year, args.end_year)
 
-    return _full_harvest(args.start_year, args.end_year, args.force)
+    return _full_harvest(
+        args.start_year, args.end_year, args.force, args.several_past_years,
+    )
 
 
 def _proof_of_access(start_year: int, end_year: int) -> int:
@@ -125,7 +137,8 @@ def _proof_of_access(start_year: int, end_year: int) -> int:
 
 
 def _full_harvest(
-    start_year: int, end_year: int, force: bool
+    start_year: int, end_year: int, force: bool,
+    several_past_years: bool = False,
 ) -> int:
     """Run the full ACLED harvest pipeline."""
     from datafactory_harvester.sources.acled import (
@@ -148,7 +161,9 @@ def _full_harvest(
             "Force refresh": str(force),
         },
         force_refresh=force,
-        fetch_kwargs={"config": config},
+        fetch_kwargs={
+            "config": config, "several_past_years": several_past_years,
+        },
     )
 
     if result.outcome == "failed":
@@ -182,6 +197,11 @@ def _full_harvest(
         # worse than no reason, which is the defect this story exists to
         # fix, so the line says where to look and the reason above is
         # the authority for this run.
+        if "--several-past-years" in (result.error or ""):
+            # The harvest refused to start (#817): nothing was requested
+            # and no ledger entry was written. The reason above says what
+            # to run; pointing at the ledger would show an older failure.
+            return 1
         print(
             f"[harvest] look in {config.ledger_path} for an entry with "
             "outcome: failed — world-readable, no sudo needed; check its "

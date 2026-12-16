@@ -1,6 +1,6 @@
 [project]
 name = "views-datafactory"
-version = "1.24.1"
+version = "1.25.0"
 description = "Data factory for the VIEWS conflict forecasting platform — provenance, harvesting, consolidation, viewpoint construction, compilation, and assembly."
 authors = [
     { name = "Simon Polichinel von der Maase", email = "simmaa@prio.org" },
@@ -238,7 +238,7 @@ disallow_any_generics = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra -q"
+addopts = "-ra -q -p pytester"
 markers = [
     "falsification: empirical data finding — skipped unless --run-falsification is passed",
     "consumer: purple_alien parity tests — skipped unless --run-consumer is passed",

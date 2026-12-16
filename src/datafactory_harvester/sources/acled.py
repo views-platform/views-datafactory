@@ -55,6 +55,7 @@ from datafactory_provenance import (
     append_ledger_entry,
     compute_content_digest,
     last_digest_for_version,
+    last_fetch_time_for_version,
 )
 
 logger = logging.getLogger(__name__)
@@ -596,13 +597,62 @@ def _recompute_content_digest(snap_path: Path) -> str | None:
     )
 
 
-def _year_is_cached(year: int, config: AcledConfig) -> bool:
-    """Check if a year's snapshot exists with a matching ledger digest.
+def _now() -> datetime.datetime:
+    """The moment of the run. One place, so a run reads the clock once."""
+    return datetime.datetime.now(tz=datetime.UTC)
 
-    The current year is never considered cached because ACLED publishes
-    new events biweekly — the local snapshot is always stale.
+
+#: A past year is fetched once more, by the first run at least this many
+#: days after the year ended: from 20 January, 00:00 UTC.
+#:
+#: Why not earlier. ACLED's weekly file covers Saturday to Friday of the
+#: week before and is published on the following Monday and Tuesday, by
+#: region ("When are ACLED data updated?", read 2026-12-15). But ACLED
+#: uploads nothing for three to four weeks at every year-end: in the six
+#: year turns of a file fetched on 2026-05-06 the uploads stop between 12
+#: and 17 December and resume between 6 and 14 January, and December is
+#: then delivered over about a week (measured 2026-12-15 on the events'
+#: own upload times; see docs/sources/acled.md, Delivery facts). A fetch
+#: before that holds a fraction of December.
+#:
+#: Why this day. The scheduled run starts on the 21st. The day before
+#: makes that run qualify whatever time zone the schedule is kept in. In
+#: the two newest year turns nearly all of December carries an upload time
+#: of 14 January, so this day leaves 6 days.
+#:
+#: This is observed, not promised by ACLED. If a year-end pause runs longer
+#: than any seen so far, this fetch misses part of December and the year
+#: is not fetched again (#814 holds what would close that).
+DAYS_UNTIL_A_YEAR_IS_DELIVERED = 19
+
+
+def _year_is_cached(
+    year: int, config: AcledConfig, now: datetime.datetime | None = None,
+) -> bool:
+    """Whether a year need not be fetched in this run.
+
+    Never the current year: ACLED publishes new events every week. A past
+    year when its snapshot exists and matches its ledger digest, with one
+    exception: a year whose last fetch was before ACLED had delivered all
+    of it (``DAYS_UNTIL_A_YEAR_IS_DELIVERED`` after its end) is fetched
+    once more, by the first run on or after that day. Without this the year
+    froze as the last run of December left it, and the rest of December was
+    never fetched (#814).
+
+    A run before that day keeps the year: fetching it then would not hold
+    all of December either, and the same year would be fetched again later.
+    So each year costs ACLED's service exactly one further fetch. Past
+    years are otherwise left alone, which ACLED asked for in May 2026, when
+    every run fetched every year.
+
+    A year whose fetch time the ledger does not hold stays cached, with a
+    warning. Fetching every such year again is the load ACLED objected to.
+
+    ``now`` is for tests; a run uses the clock.
     """
-    if year >= datetime.datetime.now(tz=datetime.UTC).year:
+    if now is None:
+        now = _now()
+    if year >= now.year:
         return False
     version = f"{year}_{year}"
     snap_path = config.data_dir / f"acled_{year}_{year}.parquet"
@@ -623,7 +673,82 @@ def _year_is_cached(year: int, config: AcledConfig) -> bool:
             year, previous, actual,
         )
         return False
-    return True
+    fetched = last_fetch_time_for_version(config.ledger_path, version)
+    if fetched is None:
+        logger.warning(
+            "Year %d: the ledger does not say when it was fetched, so it "
+            "cannot be told whether ACLED had delivered all of it. Kept as "
+            "it is; to fetch this one year again by hand: "
+            "harvest_acled.py --start-year %d --end-year %d --force "
+            "(--force alone fetches every year).",
+            year, year, year,
+        )
+        return True
+    delivered = datetime.datetime(
+        year + 1, 1, 1, tzinfo=datetime.UTC,
+    ) + datetime.timedelta(days=DAYS_UNTIL_A_YEAR_IS_DELIVERED)
+    if fetched >= delivered:
+        return True
+    if now < delivered:
+        logger.info(
+            "Year %d was last fetched on %s, before ACLED had delivered "
+            "all of it. It is kept for now and fetched once more by the "
+            "first run from %s",
+            year, fetched.date(), delivered.date(),
+        )
+        return True
+    logger.info(
+        "Year %d was last fetched on %s, before ACLED had delivered all "
+        "of it (from %s); fetching it once more",
+        year, fetched.date(), delivered.date(),
+    )
+    return False
+
+
+#: How a run that fetches several past years is allowed: the option of the
+#: two scripts, and the variable the monthly script turns into it.
+SEVERAL_PAST_YEARS_OPTION = "--several-past-years"
+SEVERAL_PAST_YEARS_VARIABLE = "ACLED_SEVERAL_PAST_YEARS"
+
+
+def _refuse_several_past_years(
+    to_fetch: list[int], config: AcledConfig,
+    now: datetime.datetime | None = None,
+) -> None:
+    """Stop a run that would fetch more than one past year without being told to.
+
+    A normal run fetches the current year, and once a year the year just
+    ended. More than one past year means snapshots, or the ledger that
+    says they were fetched, are missing or damaged: a new machine, a
+    cleared folder, a restore without the ledger. Fetching them all is
+    several hundred requests in one run, which is what ACLED asked us to
+    stop in May 2026. That may be what is wanted, but it is then a
+    decision, taken after writing to ACLED, and not something a missing
+    file does by itself.
+
+    The year just ended, when it is due its one further fetch, counts as
+    a past year here too: with one damaged year beside it the run stops.
+
+    Raises:
+        ValueError: ``to_fetch`` holds more than one past year.
+    """
+    this_year = (now or _now()).year
+    past = [year for year in to_fetch if year < this_year]
+    if len(past) <= 1:
+        return
+    msg = (
+        f"This run would fetch {len(past)} past years of ACLED besides the "
+        f"current one: {', '.join(str(year) for year in past)}. A past year "
+        "is fetched when its snapshot in "
+        f"{config.data_dir} or its entry in {config.ledger_path} is missing "
+        "or does not match, and once after the year has ended. A normal run "
+        "fetches at most one. Nothing was requested. If files were lost, "
+        "restore them. If this is a first harvest, write to ACLED first "
+        "(see the deployment guide), then run: uv run python "
+        f"scripts/harvest_acled.py {SEVERAL_PAST_YEARS_OPTION} ; or start "
+        f"the monthly script with {SEVERAL_PAST_YEARS_VARIABLE}=1."
+    )
+    raise ValueError(msg)
 
 
 def _append_failed_fetch_entry(
@@ -749,6 +874,7 @@ def _fetch_single_year(
         REQUIRED_FIELDS,
         FIELD_TYPES,
         digest_fields=DIGEST_FIELDS,
+        id_field="event_id_cnty",
     )
 
     min_date, max_date = date_range(
@@ -787,6 +913,7 @@ def _fetch_single_year(
 
     validate_dgp_assumptions(
         events, ACLED_DGP_CHECKS, source_name="ACLED",
+        id_field="event_id_cnty",
     )
 
     comparison: ComparisonResult | None = None
@@ -833,6 +960,7 @@ def fetch_acled(
     username: str | None = None,
     password: str | None = None,
     force_refresh: bool = False,
+    several_past_years: bool = False,
 ) -> Path:
     """Fetch ACLED data year-by-year: auth, then per-year fetch/skip.
 
@@ -845,12 +973,31 @@ def fetch_acled(
         username: ACLED username (falls back to ACLED_USERNAME env var).
         password: ACLED password (falls back to ACLED_PASSWORD env var).
         force_refresh: If True, re-fetch even if snapshot exists.
+        several_past_years: Let this run fetch more than one past year
+            (``_refuse_several_past_years``). A first harvest on a new
+            machine needs it; the monthly run never does.
 
     Returns:
         Path to the data directory containing per-year snapshots.
+
+    Raises:
+        ValueError: More than one past year would be fetched and neither
+            ``several_past_years`` nor ``force_refresh`` was given. Raised
+            before any request is made.
     """
     if config is None:
         config = AcledConfig()
+
+    now = _now()
+    years = range(config.start_year, config.end_year + 1)
+    kept = {
+        year: not force_refresh and _year_is_cached(year, config, now)
+        for year in years
+    }
+    if not (force_refresh or several_past_years):
+        _refuse_several_past_years(
+            [y for y in years if not kept[y]], config, now,
+        )
 
     resolved_user, resolved_pass = get_acled_credentials(
         username, password
@@ -859,10 +1006,8 @@ def fetch_acled(
     token_state: _TokenState | None = None
 
     results = []
-    for year in range(config.start_year, config.end_year + 1):
-        if not force_refresh and _year_is_cached(
-            year, config
-        ):
+    for year in years:
+        if kept[year]:
             version = f"{year}_{year}"
             logger.info("Year %d cached, skipping", year)
             results.append({

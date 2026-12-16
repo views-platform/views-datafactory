@@ -35,7 +35,7 @@ from datafactory_query.backends_zarr import (
 )
 from datafactory_query.coverage import _warn_pre_coverage
 from datafactory_query.output_format import OutputFormat
-from datafactory_query.regions import load_region_pgids
+from datafactory_query.regions import WHOLE_WORLD_REGIONS, load_region_pgids
 from datafactory_query.temporal import parse_time_range, time_range_to_slice
 
 __all__ = ["load_dataset"]
@@ -339,9 +339,20 @@ def load_dataset(
             )
         if served_counts is None:
             return by_label
-        from datafactory_query.event_counts import with_event_counts
+        from datafactory_query.event_counts import (
+            warn_of_countries_without_cells,
+            with_event_counts,
+        )
 
-        return with_event_counts(by_label, served_counts, month_id_epoch)
+        counted = with_event_counts(by_label, served_counts, month_id_epoch)
+        if region in WHOLE_WORLD_REGIONS:
+            # Only where the caller asked for the world: in a request for
+            # one country or one macro region, every country outside it is
+            # missing too, and naming these few would say nothing.
+            warn_of_countries_without_cells(
+                counted, served_counts, month_id_epoch,
+            )
+        return counted
 
     # output_format == "dataframe"
     return grid_to_dataframe(

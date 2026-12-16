@@ -110,7 +110,9 @@ class TestThePipeline:
     """The synthetic UCDP versions name July 2020 (month 487), the last
     planted month. A stray UCDP value is planted in August, as an event
     ending after its update's month would be, and an ACLED value in the
-    same month to show only UCDP is cut."""
+    same month to show only UCDP is cut. ACLED is declared delivered far
+    enough for August to be its own complete month (its rule is tested in
+    test_acled_delivered_through.py)."""
 
     STRAY_IDX = 7      # August 2020 on the UCDP axis
     ACLED_AUG = 4      # August 2020 on the ACLED axis (starts April)
@@ -127,7 +129,10 @@ class TestThePipeline:
         acled = np.load(acled_dir / "grid.npy")
         acled[self.ACLED_AUG, _synthetic.ROW_A, _synthetic.COL_A, 0] = 5.0
         np.save(acled_dir / "grid.npy", acled)
-        _synthetic.write_compiled_provenance(acled_dir, _synthetic.ACLED_VIEWPOINT)
+        _synthetic.write_compiled_provenance(acled_dir, {
+            **_synthetic.ACLED_VIEWPOINT,
+            "acled_newest_event_per_year": {"2020": "2020-09-30"},
+        })
         r = _run("assemble_grid.py", *_assemble_args(tmp_path))
         assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
         return tmp_path

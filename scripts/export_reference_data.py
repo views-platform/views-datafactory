@@ -923,6 +923,114 @@ def event_features(attrs: dict) -> tuple[list[str], list[str]]:
     )
 
 
+#: The store's statements of the months each source is valid for, published
+#: in index.json under the names the store uses (#729).
+VALID_MONTH_FIELDS = (
+    "last_valid_month_id", "last_valid_month_ids", "first_valid_month_ids",
+    # The day behind ACLED's last valid month (ADR-052, amendment of
+    # 2026-12-15, #823): a reader working in another period than months
+    # reads its own last complete period off this date.
+    "acled_delivered_through",
+)
+UCDP_SOURCE = "ucdp"
+
+#: What a source's last valid month is. The field has one name for every
+#: source and one meaning for each: UCDP's is a complete month declared from
+#: its update names (ADR-052, amendment of 2026-12-13); ACLED's is derived
+#: from its delivered-through date (amendment of 2026-12-15). A reader that
+#: cuts a column at its source's month must know which kind of month it is
+#: cutting at, so each source's entry carries its sentence.
+LAST_VALID_MONTH_IS = {
+    UCDP_SOURCE: (
+        "the last complete month, declared from UCDP's own update names. "
+        "The table's UCDP columns are zero after it."
+    ),
+    "acled": (
+        "the last month that ended on or before acled_delivered_through, "
+        "which is the newest ACLED event date held without a gap before "
+        "it, minus 7 days. ACLED "
+        "never declares a month complete: this month has had its weekly "
+        "deliveries, and ACLED still revises it. The table's ACLED columns "
+        "are zero after it."
+    ),
+    "vdem": (
+        "the last month V-Dem observed. After it the table holds each "
+        "country's last values for as long as country_values.vdem.held "
+        "says, with their age in vdem_age_months."
+    ),
+    "shdi": (
+        "the last month of the last year GDL published. The table's SHDI "
+        "columns are empty after it."
+    ),
+    "ghspop": (
+        "the last month of the grid. Values after the provider's last "
+        "observed epoch are interpolated toward its projected epochs, "
+        "not observed."
+    ),
+    "ghsbuilts": (
+        "the last month of the grid. Values after the provider's last "
+        "observed epoch are interpolated toward its projected epochs, "
+        "not observed."
+    ),
+}
+#: Published for a source this exporter has no sentence for, so that a bound
+#: is never read as a complete month by default.
+LAST_VALID_MONTH_NOT_DESCRIBED = (
+    "not described by this exporter: do not read it as a complete month."
+)
+
+
+def valid_months(attrs: dict) -> dict:
+    """The store's valid-month fields, copied as they are.
+
+    ``last_valid_month_id`` is the base source's (UCDP's) last complete
+    month; the two dicts hold one entry per other source. A field the store
+    does not publish is left out, not invented; a month of 0 and an empty
+    dict are what the store says and are kept.
+    """
+    return {k: attrs[k] for k in VALID_MONTH_FIELDS if attrs.get(k) is not None}
+
+
+def table_sources(columns: list[str], attrs: dict) -> dict[str, dict]:
+    """For each source with a column in a table: its columns and its months.
+
+    A reader that cuts a table at a source's last valid month needs to know
+    which columns are that source's without reading it out of a key such as
+    ``last_valid_acled_month_id``. The columns come from the store:
+    ``source_features`` lists every source but the base one, and the base
+    source's are the event features that are not ACLED's (``event_features``).
+    The months are the store's; a month the store does not state is left out.
+    A last valid month comes with what it is for that source
+    (``LAST_VALID_MONTH_IS``): the kind of month differs by source.
+    """
+    ucdp, _acled = event_features(attrs)
+    features = {UCDP_SOURCE: ucdp}
+    for key, listed in (attrs.get("source_features") or {}).items():
+        features[key.removesuffix("_features")] = list(listed)
+    firsts = attrs.get("first_valid_month_ids") or {}
+    lasts = attrs.get("last_valid_month_ids") or {}
+    sources: dict[str, dict] = {}
+    for source, of_source in features.items():
+        mine = [c for c in columns if c in set(of_source)]
+        if not mine:
+            continue
+        entry: dict = {"columns": mine}
+        first = firsts.get(f"first_valid_{source}_month_id")
+        last = (
+            attrs.get("last_valid_month_id") if source == UCDP_SOURCE
+            else lasts.get(f"last_valid_{source}_month_id")
+        )
+        if first is not None:
+            entry["first_valid_month_id"] = first
+        if last is not None:
+            entry["last_valid_month_id"] = last
+            entry["last_valid_month_is"] = LAST_VALID_MONTH_IS.get(
+                source, LAST_VALID_MONTH_NOT_DESCRIBED,
+            )
+        sources[source] = entry
+    return sources
+
+
 def read_event_table(
     path: Path, source: str, features: list[str], months: set[int],
     last_month: int | None,
@@ -999,7 +1107,11 @@ def read_event_tables(
     frames, made_from = [], {}
     for source, path, features, last_month in (
         ("ucdp", ucdp, ucdp_features, attrs.get("last_valid_month_id")),
-        ("acled", acled, acled_features, None),
+        (
+            "acled", acled, acled_features,
+            (attrs.get("last_valid_month_ids") or {}).get(
+                "last_valid_acled_month_id"),
+        ),
     ):
         if not features:
             continue
@@ -1377,9 +1489,10 @@ def check_admin1_codes_are_named(
 def write_parquet(table: pd.DataFrame, path: Path, from_store: dict) -> None:
     """Write ``table`` as zstd Parquet, stamped with the store's identity.
 
-    The file metadata carries ``from_store`` (contract_version and
-    build_commit), as index.json does, so a copy left behind by an older
-    exporter can be told from a current one.
+    The file metadata carries ``from_store`` (contract_version, build_commit
+    and, when the store publishes one, source_digest), as index.json does,
+    so a copy left behind by an older exporter can be told from a current
+    one and the file alone can be matched to its store.
     """
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -1623,6 +1736,8 @@ def build_index(
     agg_types: dict[str, str],
     events: dict,
     countries_without_cells: list[str],
+    months: dict,
+    sources: dict[str, dict],
 ) -> dict:
     """Describe what was published, so a consumer can discover it.
 
@@ -1647,6 +1762,24 @@ def build_index(
         # The store this set was generated with (#678). A consumer checks
         # these against the store's own attributes before using both.
         **from_store,
+        # The months each source is valid for, as the store states them
+        # (#729). Published here so that a table and its bound travel in one
+        # file: a reader of the tables alone must not serve the zeros after
+        # a source's last valid month as observations.
+        **months,
+        **({"valid_months_meaning": (
+            "Copied from the store this set was made with. "
+            "last_valid_month_id is UCDP's; last_valid_month_ids and "
+            "first_valid_month_ids hold one entry per other source; "
+            "acled_delivered_through is the day ACLED's month is derived "
+            "from. A last valid month is not the same kind of month for "
+            "every source. Each table's entry "
+            "under files lists, per source, its columns, these months and "
+            "what the last one is (sources, last_valid_month_is). In "
+            f"{COUNTRY_MONTH_FILE} and {ADMIN1_MONTH_FILE} a UCDP or ACLED "
+            "column holds zeros after its source's last valid month and "
+            "before its first: those zeros were not observed."
+        )} if months else {}),
         "description": (
             "Reference tables for interpreting the VIEWS data factory grid. "
             f"Every file here is CSV with a header row, except "
@@ -1883,6 +2016,14 @@ def build_index(
             },
             COUNTRY_MONTH_FILE: {
                 "columns": columns[COUNTRY_MONTH_FILE],
+                "sources": sources[COUNTRY_MONTH_FILE],
+                "country_id_is": (
+                    "GAUL 2024's country code, the same number as gaul0_code "
+                    f"on the grid and in {ADMIN1_MONTH_FILE}. It is not the "
+                    "VIEWS country_id of other VIEWS data, although the "
+                    "column has that name: a join of the two on country_id "
+                    "matches rows of different countries and raises no error."
+                ),
                 "agg_types": agg_types,
                 "rows": written[COUNTRY_MONTH_FILE],
                 "region": table_region,
@@ -1911,13 +2052,14 @@ def build_index(
             },
             ADMIN1_MONTH_FILE: {
                 "columns": columns[ADMIN1_MONTH_FILE],
+                "sources": sources[ADMIN1_MONTH_FILE],
                 "rows": written[ADMIN1_MONTH_FILE],
                 "format": (
                     "Parquet, zstd-compressed. It needs a Parquet reader: "
                     "pandas with pyarrow installed, R's arrow package, or "
-                    "DuckDB. Its file metadata carries the contract_version "
-                    "and build_commit of the store it was built from; check "
-                    "them against this index."
+                    "DuckDB. Its file metadata carries the contract_version, "
+                    "build_commit and source_digest of the store it was "
+                    "built from; check them against this index."
                 ),
                 "region": admin1_region,
                 "describes": (
@@ -1993,6 +2135,7 @@ def check_against_event_files(
     served: Path, admin1: Path, ucdp_viewpoint: Path | None,
     acled_viewpoint: Path | None, ucdp_last_month: int | None,
     made_from: dict, columns: list[str],
+    acled_last_month: int | None = None,
 ) -> list[str]:
     """Compare both tables with the event files, before publishing.
 
@@ -2034,7 +2177,7 @@ def check_against_event_files(
 
     problems = verify_country_table.check(
         served, ucdp_viewpoint, acled_viewpoint, ucdp_last_month, columns,
-        admin1_path=admin1,
+        admin1_path=admin1, acled_last_month=acled_last_month,
     )
     if problems:
         raise ValueError(
@@ -2258,27 +2401,35 @@ def main() -> int:
                                   strict=False))
         check_admin1_codes_are_named(admin1_table, tables["gaul1_admin1.csv"])
         country_table.to_csv(staging / COUNTRY_MONTH_FILE, index=False)
-        write_parquet(admin1_table, staging / ADMIN1_MONTH_FILE, from_store)
+        # With the digest of the store's data, when it publishes one: the
+        # commit names the code, and the same code writes a new store every
+        # month. A reader matching a table to a store compares all three
+        # (ADR-058, third amendment).
+        identity = {**from_store, "source_digest": attrs.get("source_digest")}
+        write_parquet(
+            admin1_table, staging / ADMIN1_MONTH_FILE,
+            {k: v for k, v in identity.items() if v is not None},
+        )
         checked_against = check_against_event_files(
             staging / COUNTRY_MONTH_FILE, staging / ADMIN1_MONTH_FILE,
             args.ucdp_viewpoint, args.acled_viewpoint,
             attrs.get("last_valid_month_id"), events.made_from, events.features,
+            acled_last_month=(attrs.get("last_valid_month_ids") or {}).get(
+                "last_valid_acled_month_id"),
         )
         for filename, table in ((COUNTRY_MONTH_FILE, country_table),
                                 (ADMIN1_MONTH_FILE, admin1_table)):
             written[filename] = len(table)
             print(f"  {filename:<24} {len(table):>6} rows  "
                   f"{(staging / filename).stat().st_size:>8} bytes")
+        columns = {COUNTRY_MONTH_FILE: list(country_table.columns),
+                   ADMIN1_MONTH_FILE: list(admin1_table.columns)}
         index = build_index(
-            # With the digest of the store's data, when it publishes one:
-            # the commit names the code, and the same code writes a new
-            # store every month. A reader matching a table to a store
-            # compares all three (ADR-058, third amendment).
-            written, {**from_store, "source_digest": attrs.get("source_digest")},
-            n_cells_of_country, n_units,
-            {COUNTRY_MONTH_FILE: list(country_table.columns),
-             ADMIN1_MONTH_FILE: list(admin1_table.columns)},
+            written, identity, n_cells_of_country, n_units, columns,
             definitions,
+            months=valid_months(attrs),
+            sources={name: table_sources(of_table, attrs)
+                     for name, of_table in columns.items()},
             no_country=sum(
                 code_of[g] == NO_UNIT_CODE for g in cells_of_region["land"]
             ),

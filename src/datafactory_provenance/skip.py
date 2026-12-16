@@ -23,6 +23,7 @@ __all__ = [
     "SkipVerdict",
     "check_assembly_skip",
     "check_export_skip",
+    "acled_bound_digest",
     "ucdp_bound_digest",
 ]
 
@@ -39,6 +40,22 @@ def ucdp_bound_digest(month_id: int) -> str:
     """
     return compute_content_digest(
         f"last_complete_month_from_update_names:{month_id}".encode(),
+    )
+
+
+def acled_bound_digest(delivered_through: str, month_id: int) -> str:
+    """The digest assembly records for ACLED's delivered-through date.
+
+    Assembly works out the date and the last complete month from what the
+    ACLED viewpoint declares (ADR-052, amendment of 2026-12-15) and records
+    this digest as a skip input, so an output assembled before the rule,
+    whose ACLED values were never cut, is rebuilt. The export recomputes it
+    from the date and the month beside it and refuses provenance where they
+    disagree. One function, so the two cannot drift apart.
+    """
+    return compute_content_digest(
+        f"acled_delivered_through:{delivered_through}:"
+        f"last_complete_month:{month_id}".encode(),
     )
 
 
