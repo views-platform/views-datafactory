@@ -25,14 +25,14 @@ A harvest is not successful unless the fetched event count is within tolerance o
 
 For paginated APIs that report a `TotalCount` (or equivalent):
 1. After pagination completes, assert `len(fetched) >= TotalCount * (1 - tolerance)`.
-2. The tolerance accounts for known API inconsistencies (e.g., UCDP excludes ~1000 type_of_violence=4 events from results while counting them in TotalCount).
+2. The tolerance accounts for known API inconsistencies (e.g., UCDP excludes ~1000 type_of_violence=4 events from results while counting them in TotalCount). **Amended 2026-12-21: this example was wrong; see the amendment at the end.**
 3. Violations raise `ValueError` and halt the pipeline.
 
 ### Dual-threshold assertions for datasets with fixed-offset inconsistencies
 
 When an API has a known fixed-count inconsistency (not proportional to dataset size), a percentage-only threshold fails for small datasets. Use a dual threshold: the shortfall must exceed BOTH a percentage AND an absolute count.
 
-Current implementation for UCDP: shortfall must exceed both 1% AND 1100 events. This tolerates the ~1000 type_of_violence=4 offset for candidate versions (200-2300 events) while catching genuine truncation like the page_size=50000 bug (50,000-event shortfall).
+**Amended 2026-12-21: the gap was our own paging error, and UCDP now needs an exact count; see the amendment at the end.** Current implementation for UCDP: shortfall must exceed both 1% AND 1100 events. This tolerates the ~1000 type_of_violence=4 offset for candidate versions (200-2300 events) while catching genuine truncation like the page_size=50000 bug (50,000-event shortfall).
 
 ### Rate-limit recovery at the pagination layer
 
@@ -155,3 +155,19 @@ comparison can never be repeated — `reports/investigation_acled_cursor/finding
 - ADR-018 (Operational Resilience Policy)
 - `reports/post_mortems/2026-04-25_stale_zarr_store.md`
 - `reports/technical_risk_register.md` C-137, C-138, C-139
+
+---
+
+## Amendment 2026-12-21: the 1,000-event gap was our own paging error (#850)
+
+Decided by the maintainer on 2026-12-21.
+
+**What this ADR said.** A UCDP download passed when it was short by up to 1% or 1,100 events. The reason given was that UCDP counts about 1,000 events of type_of_violence 4 that it does not hand out.
+
+**What was true.** UCDP numbers its pages from 0, and the download began at page 1. Every UCDP download since March 2026 lost its first 1,000 events, and a release of 1,000 events or fewer came back empty. The stated reason was never checked. The tolerance was set to fit it, so the check passed the very error it was written to catch. UCDP's `TotalCount` equals the events it hands out (checked on release 26.0.11).
+
+**The rule now.** A UCDP download passes only when it holds exactly `TotalCount` events, each id once. Anything else stops the run. The dual threshold above no longer applies to UCDP. A future gap gets no tolerance until its cause has been shown with UCDP's own data and written here.
+
+**Repair.** Every UCDP release cached on the server was downloaded short. Each one is downloaded again once, after the release that carries this fix. 35 older monthly releases are no longer offered by UCDP and cannot be repaired; the build does not use them, because .9 releases replace them.
+
+**What this does not change.** ACLED's count check, the rate-limit handling, and the rest of this ADR.
