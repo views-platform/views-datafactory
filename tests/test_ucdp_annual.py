@@ -7,6 +7,7 @@ fetch_ucdp_annual orchestration flow.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -251,11 +252,17 @@ class _PagedApi:
     """
 
     def __init__(
-        self, events: list[dict], size: int, *, total_count: int | None = None,
+        self,
+        events: list[dict],
+        size: int,
+        *,
+        total_count: int | None = None,
+        alter: Callable[[dict], None] | None = None,
     ) -> None:
         self.events = events
         self.size = size
         self.total_count = len(events) if total_count is None else total_count
+        self.alter = alter
         self.pages_asked: list[int] = []
 
     def __call__(self, *_args: object, **kwargs: object) -> MagicMock:
@@ -265,11 +272,14 @@ class _PagedApi:
         response = MagicMock()
         response.status_code = 200
         response.raise_for_status = MagicMock()
-        response.json.return_value = {
+        body = {
             "TotalCount": self.total_count,
             "TotalPages": -(-self.total_count // self.size),
             "Result": self.events[page * self.size:(page + 1) * self.size],
         }
+        if self.alter is not None:
+            self.alter(body)
+        response.json.return_value = body
         return response
 
 
@@ -338,6 +348,37 @@ class TestTheCountMustBeExact:
         result = _fetch_from(api, tmp_path, max_pages=1)
         assert len(result) == 1000
         assert api.pages_asked == [0]
+
+    def test_a_missing_total_count_stops_the_download(
+        self, tmp_path: Path,
+    ) -> None:
+        """Without a count there is nothing to check the download against."""
+        api = _PagedApi(
+            _numbered_events(500), size=1000,
+            alter=lambda body: body.update(TotalCount=None),
+        )
+        with pytest.raises(ValueError, match="TotalCount is None"):
+            _fetch_from(api, tmp_path)
+
+    def test_an_event_without_id_stops_the_download(
+        self, tmp_path: Path,
+    ) -> None:
+        events = _numbered_events(500)
+        del events[7]["id"]
+        api = _PagedApi(events, size=1000)
+        with pytest.raises(ValueError, match="1 of 500 downloaded events have no id"):
+            _fetch_from(api, tmp_path)
+
+    def test_a_malformed_first_page_stops_the_download(
+        self, tmp_path: Path,
+    ) -> None:
+        """The envelope of page 0 is checked before anything is counted."""
+        api = _PagedApi(
+            _numbered_events(500), size=1000,
+            alter=lambda body: body.pop("TotalPages"),
+        )
+        with pytest.raises(ValueError, match="envelope missing keys"):
+            _fetch_from(api, tmp_path)
 
 
 # ---- Rate-Limit Backoff (v1.2.6 fix) ----

@@ -255,6 +255,13 @@ def fetch_paginated(
 
     Returns:
         List of raw event dicts.
+
+    Raises:
+        ValueError: If the first page's envelope is malformed, if
+            ``TotalCount`` is not an integer, if an event has no ``id``,
+            or if a full download (``max_pages`` unset) does not hold
+            exactly ``TotalCount`` events with each id once.
+        requests.HTTPError: If a request fails after all retries.
     """
     api_token = get_ucdp_token(token)
     url = f"{config.base_url}/{config.version}"
@@ -271,6 +278,7 @@ def fetch_paginated(
     page = 0
     total_pages = None
     total_count: int | None = None
+    pages_fetched = 0
 
     while True:
         params["page"] = page
@@ -303,7 +311,7 @@ def fetch_paginated(
                     logger.warning(
                         "Rate limited at page %d (attempt %d/%d), "
                         "backing off %.0fs",
-                        page,
+                        page + 1,
                         rate_attempt + 1,
                         _RATE_LIMIT_MAX_RETRIES,
                         delay,
@@ -319,7 +327,15 @@ def fetch_paginated(
 
         if total_pages is None:
             total_pages = data.get("TotalPages", 1)
-            total_count = data.get("TotalCount", 0)
+            raw_count = data.get("TotalCount")
+            if not isinstance(raw_count, int) or isinstance(raw_count, bool):
+                err_msg = (
+                    f"UCDP {config.version}: TotalCount is {raw_count!r}, "
+                    f"expected an integer. The download cannot be checked."
+                )
+                logger.error(err_msg)
+                raise ValueError(err_msg)
+            total_count = raw_count
             logger.info(
                 "UCDP GED %s: %d events across %d pages (%d-%d)",
                 config.version,
@@ -334,6 +350,7 @@ def fetch_paginated(
             break
 
         all_events.extend(results)
+        pages_fetched += 1
         if page % _LOG_EVERY_N_PAGES == 0 or page == 0:
             logger.info(
                 "Page %d/%d (%d events so far)",
@@ -356,12 +373,21 @@ def fetch_paginated(
     # each id once (ADR-027, amendment of 2026-12-21). Partial fetches
     # (max_pages set) are not checked.
     if max_pages is None and total_count is not None:
-        n_unique = len({event.get("id") for event in all_events})
+        n_without_id = sum(1 for event in all_events if event.get("id") is None)
+        if n_without_id:
+            err_msg = (
+                f"UCDP {config.version}: {n_without_id} of {len(all_events)} "
+                f"downloaded events have no id. The download cannot be checked."
+            )
+            logger.error(err_msg)
+            raise ValueError(err_msg)
+        n_unique = len({event["id"] for event in all_events})
         if len(all_events) != total_count or n_unique != total_count:
             err_msg = (
                 f"Fetch count mismatch for UCDP {config.version}: the API "
                 f"reports {total_count} events, the download holds "
-                f"{len(all_events)} events with {n_unique} distinct ids. "
+                f"{len(all_events)} events with {n_unique} distinct ids, "
+                f"from {pages_fetched} of {total_pages} pages. "
                 f"Pages may have been skipped, repeated or shifted."
             )
             logger.error(err_msg)
