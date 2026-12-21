@@ -151,10 +151,13 @@ class TestTheIndexStatesOnlyWhatIsTrue:
     ) -> None:
         # #667: the country table lists units the served regions never
         # contain. Fixture: 2 countries + 11 disputed units, of which the
-        # Kuril Islands are outside every served region.
+        # Kuril Islands are outside every served region, + the 2 countries
+        # GAUL lists with no cell and no event (999, 9999), which have rows
+        # too (ADR-058, amendment of 2026-12-21).
         n_named = len(__import__("reference_support").generator().DISPUTED_UNITS)
         describes = index["files"]["gaul0_countries.csv"]["describes"]
-        assert f"Of its {2 + n_named} units, {2 + n_named - 1} have cells" in describes
+        n_units, with_cells = 2 + n_named + 2, 2 + n_named - 1
+        assert f"Of its {n_units} units, {with_cells} have cells" in describes
 
     def test_a_disputed_code_that_names_another_unit_is_refused(
         self, tmp_path: Path,
@@ -396,9 +399,13 @@ class TestTheCountryMonthTable:
         assert region_name == "gaul_coded"
         table = pd.read_csv(out / "country_month.csv")
         region = pd.read_csv(out / f"region_{region_name}.csv")
-        cells = region.groupby("gaul0_code").size()
+        cells = region.groupby("gaul0_code").size().astype(float)
         counted = table.set_index("country_id")["ged_sb_count"] / CELL_VALUE
-        assert counted.sort_index().to_dict() == cells.astype(float).to_dict()
+        # A GAUL country with no cell has a row of zeros (ADR-058,
+        # amendment of 2026-12-21).
+        assert counted.sort_index().to_dict() == cells.reindex(
+            counted.index, fill_value=0.0).sort_index().to_dict()
+        assert set(counted.index) - set(cells.index) == {999, 9999}
 
     def test_a_coded_cell_outside_land_is_counted(self, out: Path) -> None:
         # The Kuril Islands' cell is coded and off land in the fixture. Under
@@ -435,7 +442,8 @@ class TestTheCountryMonthTable:
         summed = table.set_index("country_id")[CELL_FEATURE] / CELL_VALUE
         cells = region.groupby("gaul0_code").size().astype(float)
         assert summed.dropna().sort_index().to_dict() == cells.to_dict()
-        assert summed[summed.isna()].index.tolist() == [249]
+        # The Kuril Islands, and the two GAUL countries with no cell at all.
+        assert summed[summed.isna()].index.tolist() == [249, 999, 9999]
         assert table.set_index("country_id").loc[249, "ged_sb_count"] == CELL_VALUE
         # The index follows the setting too.
         entry = json.loads((tmp_path / "out_lg" / "index.json").read_text())[
@@ -563,7 +571,10 @@ class TestTheAdmin1MonthTable:
                  zip(region["priogrid_id"], region["gaul0_code"], strict=True)]
         cells = pd.Series(units).value_counts().astype(float).sort_index()
         counted = table.set_index("gaul1_code")["ged_sb_count"] / CELL_VALUE
-        assert counted.sort_index().to_dict() == cells.to_dict()
+        # A GAUL unit with no cell has a row of zeros (ADR-058, amendment of
+        # 2026-12-21).
+        assert counted.sort_index().to_dict() == cells.reindex(
+            counted.index, fill_value=0.0).sort_index().to_dict()
 
     def test_its_columns_are_the_keys_then_the_extensive_features(
         self, out: Path,
@@ -603,10 +614,11 @@ class TestTheAdmin1MonthTable:
         assert entry["columns"] == list(table.columns)
         assert entry["region"] == index["files"]["country_month.csv"]["region"]
         assert "Parquet" in entry["format"]
-        # GAUL's unit list holds every unit gaul1_admin1.csv names plus two
-        # that win no cell anywhere, one of them negative.
+        # GAUL's unit list holds every unit with a cell plus two that win no
+        # cell anywhere, one of them negative. Both have rows (ADR-058,
+        # amendment of 2026-12-21).
         assert entry["units_without_cells"]["count"] == 2
-        assert not set(ADMIN1_WITHOUT_CELLS) & set(table["gaul1_code"])
+        assert set(ADMIN1_WITHOUT_CELLS) <= set(table["gaul1_code"])
         assert index["files"]["region_gaul_coded.csv"]["added_up_by"] == [
             "admin1_month.parquet", "country_month.csv"]
 
@@ -679,8 +691,11 @@ class TestTheAdmin1MonthTable:
         }).groupby("gaul1_code").sum()
         got = table.set_index("gaul1_code")[["ged_sb_count", "acled_count"]]
         pd.testing.assert_frame_equal(
-            got.sort_index().astype(np.float64), expected, check_names=False)
+            got.loc[expected.index].sort_index().astype(np.float64), expected,
+            check_names=False)
         assert (got.loc[10] == 0).all()
+        # The GAUL units with no cell are kept too, with zeros.
+        assert (got.drop(index=expected.index) == 0).all().all()
 
     def test_an_unnamed_admin1_code_is_refused(self, tmp_path: Path) -> None:
         import zarr
@@ -833,7 +848,11 @@ class TestCountryValues:
     ) -> None:
         table = pd.read_csv(out / "country_month.csv")
         got = table.set_index("country_id")["vdem_v2x_polyarchy"]
-        for code, value in got.items():
+        # A GAUL country with no cell has a row and no V-Dem value, which is
+        # read from cells (ADR-058, amendment of 2026-12-21).
+        with_cells = set(pd.read_csv(out / "region_gaul_coded.csv")["gaul0_code"])
+        assert got[~got.index.isin(with_cells)].isna().all()
+        for code, value in got[got.index.isin(with_cells)].items():
             assert value == pytest.approx(code / 100, rel=1e-6), code
 
     def test_shdi_is_gdls_national_value(self, out: Path) -> None:
@@ -1517,7 +1536,9 @@ class TestTheEventColumns:
         table = pd.read_csv(out / "country_month.csv").set_index("country_id")
         assert table.loc[9999, "ged_sb_count"] == 3.0
         assert pd.isna(table.loc[9999, CELL_FEATURE])
-        assert table[CELL_FEATURE].isna().sum() == 1
+        # The GAUL countries with no cell, events or not, have rows with an
+        # empty cell column (ADR-058, amendment of 2026-12-21).
+        assert set(table.index[table[CELL_FEATURE].isna()]) == {249, 999, 9999}
         admin1 = pd.read_parquet(out / "admin1_month.parquet").set_index("gaul1_code")
         assert admin1.loc[99990, "gaul0_code"] == 9999
         assert admin1.loc[99990, "ged_sb_count"] == 3.0
@@ -1527,8 +1548,10 @@ class TestTheEventColumns:
         assert countries.loc[9999].tolist() == ["country 9999", "X99"]
         units = pd.read_csv(out / "gaul1_admin1.csv").set_index("gaul1_code")
         assert units.loc[99990, "gaul1_name"] == "unit 99990"
+        # Named with or without events: every GAUL unit has rows.
         before = pd.read_csv(tmp_path / "plain" / "out" / "gaul1_admin1.csv")
-        assert len(units) == len(before) + 1
+        assert len(units) == len(before)
+        assert 99990 in set(before["gaul1_code"])
         entry = json.loads((out / "index.json").read_text())["event_columns"]
         assert entry["units_without_cells"]["countries"] == {"9999": "country 9999"}
         assert entry["units_without_cells"]["admin1_units"] == 1
@@ -1590,8 +1613,10 @@ class TestTheEventColumns:
             lines = (tmp_path / out / "macro_regions.csv").read_text().splitlines()
             return dict(line.split(",")[1:] for line in lines[1:])
 
+        # Every GAUL country has rows, events or not (ADR-058, amendment of
+        # 2026-12-21); only a name GAUL does not list has no code.
         assert codes(rows, "plain") == {
-            "Alpha": "1", "country 9999": "", "Nowhere": ""}
+            "Alpha": "1", "country 9999": "9999", "Nowhere": ""}
         assert codes(
             self._moved(rows, 3.0, (-1, -1), (9999, 99990)), "with_events",
         ) == {"Alpha": "1", "country 9999": "9999", "Nowhere": ""}
@@ -1733,8 +1758,9 @@ class TestTheEventColumns:
                           "gaul1_code": [10], "f": [1.0]}),
             ["f"], pd.DataFrame(), {"f": 0.0}, {},
         )
-        with pytest.raises(ValueError, match="in another by another's"):
-            mod.with_event_columns(country, admin1, events)
+        no_more_units = pd.DataFrame({"gaul1_code": [10], "gaul0_code": [1]})
+        with pytest.raises(ValueError, match="in another by another of them"):
+            mod.with_event_columns(country, admin1, events, no_more_units)
 
     def test_the_monthly_run_gives_the_export_the_tables_and_the_event_files(
         self,
