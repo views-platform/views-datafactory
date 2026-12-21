@@ -225,3 +225,8 @@ features from events.
 - *References* says of ADR-039 that "every level comes from the admin-2 join". That changes with ADR-039's
   amendment of 2026-12-14: a cell's country is chosen first, then its admin-1 unit, then its
   district. The build still refuses an admin-1 unit with cells in two countries.
+
+## Amendment 2026-12-21: the row check covers every GAUL unit
+
+The row check of "Add up exactly" now covers every admin-1 unit in GAUL's own list, not only
+those with a cell (ADR-058, amendment of 2026-12-21).
