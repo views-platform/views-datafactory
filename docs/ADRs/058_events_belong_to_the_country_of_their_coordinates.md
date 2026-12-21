@@ -436,3 +436,40 @@ the store. It is made anyway because the frozen reader returned a wrong number t
 model, and it moves the reader toward what ADR-054 wants: the numbers come from what is served,
 not from logic in the installed package.
 
+
+## Amendment 2026-12-21: every GAUL unit has rows
+
+Decided by the maintainer on 2026-12-21 for the FAO delivery (#841, #844).
+
+**What clause 4 said.** The two tables count events by the event's own unit. A unit with events
+and no cell has a row. It did not say what happens to a unit with neither. In the build it had
+no row: 139 of GAUL 2024's 3,110 admin-1 units (build v1.24.1). All 272 countries had rows, but
+only because each has a cell.
+
+**Clause 4 now also says.** `country_month.csv` and `admin1_month.parquet` have a row for every
+month and every country and admin-1 unit in GAUL 2024's own list (the L1 attribute table, read
+by `read_gaul_admin1_units`), together with the units of the cells and of the events (the four
+Azores supplement codes of ADR-043). A unit without an event has zeros in the event columns: no
+event lies in it. A unit without a cell has empty cell-derived columns (population and the
+rest), as a unit with events and no cell has today. `gaul0_countries.csv` and
+`gaul1_admin1.csv` name every one of them.
+
+**Why the factory, not a consumer.** The factory already reads GAUL's full list. A consumer that
+filled the gaps would need its own copy of the list: the same knowledge in two places, and a
+consumer that must know the producer's geography. Absent rows were also ambiguous: an absent unit
+could mean zero, unknown, or not a GAUL unit. A present row with zeros means one thing.
+
+**What is checked.** Before anything is published, the build checks that the set of admin-1 units
+in the table equals GAUL's list plus the supplement codes, and the same for countries, and the
+nesting check (ADR-057) runs over that full set.
+
+**What this does not change.** No column changes. Zeros after a source's last valid month are
+still unobserved, not observed zeros (`last_valid_month_ids`). The per-cell labels, the spreading
+of imprecise events (#842) and the forecast side are unchanged. The installed reader's
+`country_month` output still has a row only for countries with a cell in the requested region.
+
+**Contract.** `contract_version` 1.5.0: the set of rows of the two tables is re-meant (it is now
+"every GAUL unit"), and their name tables gain entries. Nothing in the store changes.
+
+**Cost.** About 139 × (number of months) more rows in `admin1_month.parquet`; more units with
+empty cell-derived columns, which readers must already expect.
