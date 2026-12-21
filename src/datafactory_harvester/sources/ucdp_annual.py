@@ -56,8 +56,6 @@ _FETCH_DURATION_PRECISION: int = 1  # Decimal places for fetch_duration_s in led
 _RATE_LIMIT_MAX_RETRIES: int = 5
 _YEAR_OFFSET: int = 1999  # v25.1 covers through 2024 → major + 1999
 _RATE_LIMIT_BASE_DELAY: float = 30.0  # seconds; UCDP rate window is ~1 minute
-_TOTALCOUNT_ABS_TOLERANCE: int = 1100
-_TOTALCOUNT_PCT_TOLERANCE: float = 0.01
 
 # ---- UCDP-specific schema definition ----
 
@@ -268,8 +266,11 @@ def fetch_paginated(
     }
 
     all_events: list[dict] = []
-    page = 1
+    # UCDP numbers its pages from 0: a request without `page` and one
+    # with page=0 return the same first page (#850).
+    page = 0
     total_pages = None
+    total_count: int | None = None
 
     while True:
         params["page"] = page
@@ -313,7 +314,7 @@ def fetch_paginated(
 
         data = response.json()
 
-        if page == 1:
+        if page == 0:
             validate_envelope(data)
 
         if total_pages is None:
@@ -333,17 +334,17 @@ def fetch_paginated(
             break
 
         all_events.extend(results)
-        if page % _LOG_EVERY_N_PAGES == 0 or page == 1:
+        if page % _LOG_EVERY_N_PAGES == 0 or page == 0:
             logger.info(
                 "Page %d/%d (%d events so far)",
-                page,
+                page + 1,
                 total_pages,
                 len(all_events),
             )
 
-        if page >= total_pages:
+        if page + 1 >= total_pages:
             break
-        if max_pages is not None and page >= max_pages:
+        if max_pages is not None and page + 1 >= max_pages:
             logger.info("Stopped after %d pages (max_pages limit)", max_pages)
             break
         time.sleep(config.page_delay)
@@ -351,38 +352,20 @@ def fetch_paginated(
 
     logger.info("Fetched %d total events", len(all_events))
 
-    # Assert fetched count against API's TotalCount. The UCDP API
-    # includes type_of_violence=4 events in TotalCount but excludes
-    # them from Result — a consistent offset of ~1000 events across
-    # all versions (annual and candidate). For annual (384K events)
-    # this is 0.26%; for small candidate versions (200–2300 events)
-    # it can be 40–100%. Use both absolute and percentage thresholds:
-    # only raise if shortfall exceeds BOTH 1% AND 1100 events.
-    if max_pages is None and total_count and total_count > 0:
-        shortfall = total_count - len(all_events)
-        shortfall_pct = shortfall / total_count
-        exceeds_pct = shortfall_pct > _TOTALCOUNT_PCT_TOLERANCE
-        exceeds_abs = shortfall > _TOTALCOUNT_ABS_TOLERANCE
-        if exceeds_pct and exceeds_abs:
+    # A download passes only when it holds exactly TotalCount events,
+    # each id once (ADR-027, amendment of 2026-12-21). Partial fetches
+    # (max_pages set) are not checked.
+    if max_pages is None and total_count is not None:
+        n_unique = len({event.get("id") for event in all_events})
+        if len(all_events) != total_count or n_unique != total_count:
             err_msg = (
-                f"Fetch count mismatch: API reports {total_count} "
-                f"events but only {len(all_events)} fetched "
-                f"({shortfall_pct:.1%} shortfall, {shortfall} events). "
-                f"Exceeds both {_TOTALCOUNT_PCT_TOLERANCE:.0%} and "
-                f"{_TOTALCOUNT_ABS_TOLERANCE} absolute tolerance."
+                f"Fetch count mismatch for UCDP {config.version}: the API "
+                f"reports {total_count} events, the download holds "
+                f"{len(all_events)} events with {n_unique} distinct ids. "
+                f"Pages may have been skipped, repeated or shifted."
             )
             logger.error(err_msg)
             raise ValueError(err_msg)
-        if shortfall > 0:
-            logger.info(
-                "TotalCount=%d, fetched=%d (shortfall=%d, %.2f%% "
-                "— within tolerance, likely type_of_violence=4 "
-                "filtering)",
-                total_count,
-                len(all_events),
-                shortfall,
-                shortfall_pct * 100,
-            )
 
     return all_events
 

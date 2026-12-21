@@ -239,62 +239,105 @@ class TestFetchUcdpAnnualBeige:
         assert entry["outcome"] == "failed"
 
 
-# ---- TotalCount Assertion (v1.2.7 dual-threshold fix) ----
+# ---- Pages from 0 and an exact count (#850, ADR-027 amendment 2026-12-21) ----
 
 
-class TestTotalCountAssertionBeige:
+class _PagedApi:
+    """A fake UCDP API that pages as UCDP does: pages are numbered from 0.
 
-    def _fetch_with_inflated_count(
-        self,
-        tmp_path: Path,
-        total_count: int,
-        n_events: int = 3,
-        *,
-        max_pages: int | None = None,
-    ) -> list[dict]:
-        events = _make_events(n_events)
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {
-            "TotalCount": total_count,
-            "TotalPages": 1,
-            "Result": events,
+    A request for page p returns events [p * size, (p + 1) * size). The
+    fakes elsewhere in this file return one response whatever page is
+    asked for, so they could never show where paging starts.
+    """
+
+    def __init__(
+        self, events: list[dict], size: int, *, total_count: int | None = None,
+    ) -> None:
+        self.events = events
+        self.size = size
+        self.total_count = len(events) if total_count is None else total_count
+        self.pages_asked: list[int] = []
+
+    def __call__(self, *_args: object, **kwargs: object) -> MagicMock:
+        params = kwargs.get("params") or {}
+        page = int(params.get("page", 0))  # type: ignore[union-attr]
+        self.pages_asked.append(page)
+        response = MagicMock()
+        response.status_code = 200
+        response.raise_for_status = MagicMock()
+        response.json.return_value = {
+            "TotalCount": self.total_count,
+            "TotalPages": -(-self.total_count // self.size),
+            "Result": self.events[page * self.size:(page + 1) * self.size],
         }
-        mock_resp.raise_for_status = MagicMock()
+        return response
 
-        config = UcdpAnnualConfig(
-            data_dir=tmp_path / "data",
-            ledger_path=tmp_path / "prov" / "ledger.jsonl",
-        )
-        with (
-            patch(
-                "datafactory_http.retry.requests.request",
-                return_value=mock_resp,
-            ),
-            patch.dict("os.environ", {"UCDP_API_TOKEN": "test"}),
-        ):
-            return fetch_paginated(config, max_pages=max_pages)
 
-    def test_type_of_violence_offset_passes(self, tmp_path: Path) -> None:
-        """Shortfall of 1000 passes: exceeds pct but not abs threshold."""
-        result = self._fetch_with_inflated_count(tmp_path, total_count=1003)
-        assert len(result) == 3
+def _fetch_from(api: _PagedApi, tmp_path: Path, **kwargs: object) -> list[dict]:
+    config = UcdpAnnualConfig(
+        data_dir=tmp_path / "data",
+        ledger_path=tmp_path / "prov" / "ledger.jsonl",
+        page_size=api.size,
+    )
+    with (
+        patch("datafactory_http.retry.requests.request", side_effect=api),
+        patch("datafactory_harvester.sources.ucdp_annual.time.sleep"),
+        patch.dict("os.environ", {"UCDP_API_TOKEN": "test"}),
+    ):
+        return fetch_paginated(config, **kwargs)  # type: ignore[arg-type]
 
-    def test_genuine_truncation_raises(self, tmp_path: Path) -> None:
-        """Shortfall exceeding both thresholds raises ValueError."""
+
+def _numbered_events(n: int) -> list[dict]:
+    return [{"id": 647107 + i} for i in range(n)]
+
+
+class TestTheDownloadStartsAtPageZero:
+
+    def test_a_release_of_three_pages_is_downloaded_whole(
+        self, tmp_path: Path,
+    ) -> None:
+        """26.0.11 has 2,211 events: pages 0, 1 and 2 of 1,000."""
+        api = _PagedApi(_numbered_events(2211), size=1000)
+        result = _fetch_from(api, tmp_path)
+        assert [e["id"] for e in result] == [e["id"] for e in api.events]
+        assert api.pages_asked == [0, 1, 2]
+
+    def test_a_release_of_one_page_is_not_empty(self, tmp_path: Path) -> None:
+        api = _PagedApi(_numbered_events(500), size=1000)
+        assert len(_fetch_from(api, tmp_path)) == 500
+        assert api.pages_asked == [0]
+
+    def test_an_empty_release_passes(self, tmp_path: Path) -> None:
+        api = _PagedApi([], size=1000)
+        assert _fetch_from(api, tmp_path) == []
+
+
+class TestTheCountMustBeExact:
+
+    def test_one_page_short_stops_the_download(self, tmp_path: Path) -> None:
+        """The loss of #850: UCDP says 2,211, the download holds 1,211."""
+        api = _PagedApi(_numbered_events(1211), size=1000, total_count=2211)
+        with pytest.raises(ValueError, match=r"reports 2211 events.*holds 1211"):
+            _fetch_from(api, tmp_path)
+
+    def test_one_event_short_stops_the_download(self, tmp_path: Path) -> None:
+        api = _PagedApi(_numbered_events(2210), size=1000, total_count=2211)
         with pytest.raises(ValueError, match="Fetch count mismatch"):
-            self._fetch_with_inflated_count(tmp_path, total_count=50003)
+            _fetch_from(api, tmp_path)
 
-    def test_shortfall_at_exact_boundary_passes(self, tmp_path: Path) -> None:
-        """Shortfall of exactly 1100 passes (> not >=)."""
-        result = self._fetch_with_inflated_count(tmp_path, total_count=1103)
-        assert len(result) == 3
+    def test_a_repeated_id_stops_the_download(self, tmp_path: Path) -> None:
+        """Pages that overlap give the right count but not the right events."""
+        events = _numbered_events(2211)
+        events[1500] = {"id": events[10]["id"]}
+        api = _PagedApi(events, size=1000)
+        with pytest.raises(ValueError, match="2210 distinct ids"):
+            _fetch_from(api, tmp_path)
 
-    def test_max_pages_skips_assertion(self, tmp_path: Path) -> None:
-        """Partial fetches (max_pages set) skip the assertion entirely."""
-        result = self._fetch_with_inflated_count(
-            tmp_path, total_count=50000, max_pages=1,
-        )
-        assert len(result) == 3
+    def test_a_partial_fetch_is_not_checked(self, tmp_path: Path) -> None:
+        api = _PagedApi(_numbered_events(2211), size=1000)
+        result = _fetch_from(api, tmp_path, max_pages=1)
+        assert len(result) == 1000
+        assert api.pages_asked == [0]
 
 
 # ---- Rate-Limit Backoff (v1.2.6 fix) ----
