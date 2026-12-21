@@ -626,15 +626,17 @@ class TestZarrExport:
         by_label = self._served_country_month(reference)
         served = self._served_country_month(by_events)
 
-        # By label, cell B's 99 deaths are country 133's; country 2 has no row.
+        # By label, cell B's 99 deaths are country 133's; country 2 has zero
+        # rows, as every GAUL country has (ADR-058, amendment of 2026-12-21).
         assert by_label.loc[(self.JAN, 133), "ged_sb_best"] == 106
-        assert 2 not in by_label.index.get_level_values("country_id")
+        assert (by_label.xs(2, level="country_id") == 0).all().all()
         assert served.loc[(self.JAN, 133), "ged_sb_best"] == 7
         assert served.loc[(self.JAN, 2), "ged_sb_best"] == 99
         # Nothing else moved, and country 2 has a row for every month.
         moved = [(self.JAN, 133)]
         rest = served.drop(index=2, level="country_id").drop(index=moved)
-        assert rest.equals(by_label.drop(index=moved).astype(rest.dtypes.to_dict()))
+        assert rest.equals(by_label.drop(index=2, level="country_id")
+                           .drop(index=moved).astype(rest.dtypes.to_dict()))
         country_2 = served.xs(2, level="country_id")
         assert len(country_2) == len(by_label.xs(133, level="country_id"))
         assert country_2.to_numpy().sum() == 99
@@ -646,7 +648,11 @@ class TestZarrExport:
 
         served = self._served_country_month(by_events)
         admin1 = pd.read_parquet(by_events / "admin1_month.parquet")
-        assert set(admin1["gaul1_code"]) == {20, 1330}
+        # Every GAUL unit has rows (ADR-058, amendment of 2026-12-21); only
+        # these two have events.
+        assert {20, 1330} <= set(admin1["gaul1_code"])
+        others = admin1[~admin1["gaul1_code"].isin({20, 1330})]
+        assert (others[list(served.columns)] == 0).all().all()
         summed = admin1.groupby(["month_id", "gaul0_code"])[list(served.columns)].sum()
         summed.index.names = served.index.names
         pd.testing.assert_frame_equal(
@@ -783,14 +789,19 @@ class TestZarrExport:
         extensive = [f for f, t in zip(attrs["feature_order"],
                                        attrs["feature_agg_types"], strict=True)
                      if t == "extensive"]
-        served = self._served_country_month(reference)
-        assert list(served.columns) == extensive
-        assert len(served) > 0
+        all_served = self._served_country_month(reference)
+        assert list(all_served.columns) == extensive
+        assert len(all_served) > 0
         read = load_dataset(
             region="global", output_format="country_month",
             features=[*extensive, "gaul0_code"],
             data_dir=str(self._store(pipeline)), reference_dir=reference,
         )
+        # The reader returns the countries with a cell; the served table has
+        # every GAUL country too (ADR-058, amendment of 2026-12-21). Those it
+        # adds have no event here, so nothing is left out of the reader's.
+        served = all_served.loc[read.index]
+        assert (all_served.drop(index=read.index) == 0).all().all()
         pd.testing.assert_frame_equal(
             served.astype(np.float32), read, check_dtype=False,
         )
@@ -871,15 +882,26 @@ class TestZarrExport:
         gaul_coded = self._coded_cells(pipeline)
         tables = mod.sum_unit_tables(self._store(pipeline), gaul_coded)
         country, admin1 = tables.country, tables.admin1
+        # The served tables also have the GAUL units without a cell, with
+        # zeros (ADR-058, amendment of 2026-12-21); the sums over cells are
+        # compared on the units that have cells.
+        country = country.set_index(["month_id", "country_id"])
+        served = self._served_country_month(reference)
         pd.testing.assert_frame_equal(
-            country.set_index(["month_id", "country_id"]),
-            self._served_country_month(reference), check_dtype=False)
+            country, served.loc[country.index], check_dtype=False)
+        assert (served.drop(index=country.index) == 0).all().all()
         # The served event columns are float64, the label sums float32. In
         # this fixture every event lies in the unit that labels its cell,
         # so the values are the same.
-        pd.testing.assert_frame_equal(
-            admin1, pd.read_parquet(reference / "admin1_month.parquet"),
-            check_dtype=False)
+        keys = ["month_id", "gaul1_code"]
+        served_admin1 = pd.read_parquet(reference / "admin1_month.parquet")
+        with_cells = admin1[keys].merge(served_admin1, on=keys, how="left")
+        pd.testing.assert_frame_equal(admin1, with_cells, check_dtype=False)
+        extra = served_admin1.merge(admin1[keys], on=keys, how="left",
+                                    indicator=True)
+        extra = extra[extra["_merge"] == "left_only"]
+        assert (extra[[c for c in admin1.columns if c not in
+                       (*keys, "gaul0_code")]] == 0).all().all()
 
     def test_the_served_country_month_table_is_on_the_grids_month_scale(
         self, pipeline: dict, reference: Path,
