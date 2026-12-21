@@ -96,13 +96,15 @@ terminal is the normal state, not a hang.
 
 ### If step 14 fails
 
-Step 14 is `verify_source_parity.py`. It is the only step that compares our
-numbers to someone else's: our served totals against the annual UCDP release
-held in our own consolidated store, per year and per violence type.
+Step 14 is `verify_source_parity.py`. It compares our served totals against
+our own harvested copy of the annual UCDP release, held in the consolidated
+store, per year and per violence type. It cannot see an event our download
+never received, because that event is missing from both sides; the exact count
+check in `fetch_paginated` catches a short download instead (#850).
 
 **What a failure means.** For a settled year the two should be exactly equal. A
-**negative** remainder means we serve fewer deaths than UCDP published — a short
-harvest, a dropped release, a filter nobody meant to apply. A **positive**
+**negative** remainder means we serve fewer deaths than our copy of the release holds —
+a dropped release or a filter nobody meant to apply. A **positive**
 remainder means we serve deaths UCDP did not — the signature of the 2026-11-17
 defect, where events UCDP had withdrawn were still being published.
 
