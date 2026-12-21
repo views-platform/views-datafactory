@@ -168,6 +168,10 @@ Decided by the maintainer on 2026-12-21.
 
 **The rule now.** A UCDP download passes only when it holds exactly `TotalCount` events, each id once. Anything else stops the run. The dual threshold above no longer applies to UCDP. A future gap gets no tolerance until its cause has been shown with UCDP's own data and written here.
 
-**Repair.** Every UCDP release cached on the server was downloaded short. Each one is downloaded again once, after the release that carries this fix. 35 older monthly releases are no longer offered by UCDP and cannot be repaired; the build does not use them, because .9 releases replace them.
+**Repair.** Every UCDP release cached on the server was downloaded short. Each one is downloaded again once, after the release that carries this fix. 35 older monthly releases are no longer offered by UCDP and cannot be repaired; the build does not use them, because .9 releases replace them. **Corrected 2026-12-22: this sentence was wrong; see the correction below.**
 
 **What this does not change.** ACLED's count check, the rate-limit handling, and the rest of this ADR.
+
+### Correction 2026-12-22 to the amendment above
+
+The Repair paragraph said 35 older monthly releases are no longer offered by UCDP. That was wrong. They are releases of 1,000 events or fewer, so the page-1 download received nothing and logged them as not served. UCDP still serves them: releases 18.0.1, 19.0.1, 20.0.1 and 20.0.6, probed on 2026-12-21, each returned all their events on page 0. The fixed download fetches them in the next run, since no copy of them is cached.
