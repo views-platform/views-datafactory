@@ -1,4 +1,4 @@
-# Product Development Plan v12 — current through v1.25, 11 registry sources, 79 Features, on PyPI
+# Product Development Plan v12 — current through v1.26, 11 registry sources, 79 Features, on PyPI
 
 **Date:** 2026-06-29 (v1.10 addendum 2026-07-31)
 **Supersedes:** product_development_plan11.md (2026-05-08)
@@ -6,6 +6,28 @@
 **Goal:** A data factory that training scripts can depend on — robust subsetting, multiple output formats, verified parity, and data across conflict, population, built environment, democracy, and human development. Counted three ways, because one number was never right: **11** harvest entries in the source registry, **8** distinct upstream providers (UCDP is three entries, one provider), **6** sources wired into `assemble_grid.py`. Earlier revisions said "9 data sources", which matched none of these — see C-164's 2026-07-31 addendum.
 
 ---
+
+## v1.26 Addendum (2026-12-22)
+
+**v1.26.0 (every GAUL unit has rows; UCDP downloads start at page 0).** Epics #845 and #851.
+Contract 1.5.0.
+
+- **Every GAUL country and admin-1 unit gets a row in the reference tables** (ADR-058 and ADR-057,
+  amendments of 2026-12-21; #844, #846). A unit with no cell and no event has rows of zeros
+  instead of no rows.
+- **UCDP downloads start at page 0** (ADR-027, amendment of 2026-12-21; #850). UCDP numbers its
+  pages from 0 and the download began at 1, so every UCDP release downloaded since March 2026
+  lost its first 1,000 events, and a release of 1,000 events or fewer came back empty. The
+  tolerance that let it pass (1% and 1,100 events, justified by an unchecked reason) is gone: a
+  download must hold exactly UCDP's `TotalCount`, each id once, or the run stops. Checked live
+  before the release: 26.0.11 gave 2,211 of 2,211 events, 26.9.11 gave 24,857 of 24,857.
+- **The parity check says what it compares with** (#853): our harvested copy of the annual
+  release, not UCDP's own figures, so it could not see a download loss.
+
+Not proven on real data before the release: the forced download again of every cached UCDP
+release on the server (`harvest_ucdp.py --force`, once, after the deploy), and a full run with
+it. Open after it: #606 (the health check cannot tell "UCDP published nothing" from "we failed
+to look"), #842, #843.
 
 ## v1.25 Addendum (2026-12-16)
 
