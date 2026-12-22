@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Source parity — does what we serve equal what UCDP published?
+"""Source parity — does what we serve equal our harvested copy of UCDP's release?
 
 Nothing else in this repository asks this question. Every other
 check compares one of our stages to another of our stages, which is
@@ -10,15 +10,26 @@ neither created nor destroyed by the pipeline, because the error
 entered at ingestion of a release UCDP later withdrew, which is
 upstream of everything conservation watches.
 
-This script compares the **served grid** against the **annual UCDP
-release in our own consolidated store**, per year and per violence
-type. The annual release file *is* UCDP's published data, so no
-network call to UCDP is made and no rate limit applies: the release
-in our store is pinned, which also means this check is stationary.
+This script compares the **served grid** against **our harvested copy
+of the annual UCDP release**, held in our own consolidated store, per
+year and per violence type. It is not UCDP's published data: it is
+what our download received. No network call to UCDP is made and no
+rate limit applies: the copy in our store is pinned, which also means
+this check is stationary.
 Asserting equality against a third party's *current* web figure
 would go red whenever UCDP revised its back catalogue, and a check
 that goes red for reasons outside the repository trains its reader
 to ignore it (C-320).
+
+What this check cannot see
+--------------------------
+Both sides of the comparison come from our own download. An event the
+download never received is missing from both, so it leaves no
+difference here. From March to December 2026 every UCDP download
+skipped its first page of 1,000 events, and this check passed
+throughout (#850). A short download is caught by the exact count
+check in ``fetch_paginated`` instead (ADR-027, amendment of
+2026-12-21).
 
 What a difference means
 -----------------------
@@ -33,10 +44,10 @@ difference *by design*. This script therefore computes that
 exclusive mass as well and reports the **unexplained** remainder.
 Only the remainder is a finding.
 
-A negative remainder means we serve fewer deaths than the source
-published — a short harvest, a dropped release, a filter nobody
+A negative remainder means we serve fewer deaths than our copy of
+the release holds — a dropped release or a filter nobody
 meant to apply. A positive remainder means we serve deaths the
-source did not publish — the withdrawn-event defect's own
+copy does not hold — the withdrawn-event defect's own
 signature.
 
 The exclusive term is computed from the **newest** ``.9`` version
@@ -285,7 +296,8 @@ def compare(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Compare served UCDP totals against the published release",
+        description="Compare served UCDP totals against our harvested copy "
+                    "of the annual release",
     )
     parser.add_argument(
         "--store", type=Path,
@@ -357,12 +369,13 @@ def main() -> int:
             indent=2,
         ))
     else:
-        print(f"Source parity against UCDP annual release {version}")
+        print(f"Source parity against our harvested copy of UCDP annual "
+              f"release {version}")
         where = f" from {zarr_url}" if zarr_url else " (local grid)"
         print(f"  served read through load_dataset{where}")
         print()
         print(f"{'year':>6} {'feature':>14} {'served':>14} "
-              f"{'published':>14} {'.9 excl':>12} {'unexplained':>13}")
+              f"{'our copy':>14} {'.9 excl':>12} {'unexplained':>13}")
         for r in rows:
             mark = "" if r["ok"] else "   <-- UNEXPLAINED"
             print(f"{r['year']:>6} {r['feature']:>14} {r['served']:>14,.0f} "
@@ -371,15 +384,17 @@ def main() -> int:
         print()
         if failures:
             print(f"FAIL: {len(failures)} of {len(rows)} year/violence-type "
-                  f"totals differ from the published release by more than "
+                  f"totals differ from our harvested copy of release {version} "
+                  f"by more than "
                   f"{args.tolerance:,.0f} deaths after accounting for "
                   f".9-exclusive events.")
             print("A negative remainder means we serve fewer deaths than "
-                  "UCDP published. A positive one means we serve deaths it "
-                  "did not. Neither is a threshold to move.")
+                  "our copy of the release holds. A positive one means we "
+                  "serve deaths it does not. Neither is a threshold to move.")
         else:
-            print(f"PASS: all {len(rows)} year/violence-type totals equal the "
-                  f"published release once .9-exclusive events are counted.")
+            print(f"PASS: all {len(rows)} year/violence-type totals equal our "
+                  f"harvested copy of release {version} once .9-exclusive "
+                  f"events are counted.")
 
     return 1 if failures else 0
 

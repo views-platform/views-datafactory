@@ -57,4 +57,13 @@ VIEWPOINT_DECLARATION_KEY: bytes = b"views_datafactory.viewpoint"
 #: that date. ACLED values after it are zero in the store and in the
 #: country and admin-1 tables, where they were partial counts. The store's
 #: ``acled_viewpoint`` gains ``acled_newest_event_per_year``.
-CONTRACT_VERSION: str = "1.4.0"
+#:
+#: 1.5.0 (#844, ADR-058 amendment of 2026-12-21): re-means the set of
+#: rows of the served ``country_month.csv`` and ``admin1_month.parquet``.
+#: With event columns (every store from 1.2.0 on), each has a row for
+#: every month and every country and admin-1 unit of GAUL's own list (plus
+#: the Azores supplement's units), no longer only for units with a cell or
+#: an event; a unit without an event has zeros in
+#: the event columns. The name tables name every one of them. No column
+#: changes. Nothing in the store changes with this number.
+CONTRACT_VERSION: str = "1.5.0"
