@@ -1,4 +1,4 @@
-# Product Development Plan v12 — current through v1.26, 11 registry sources, 79 Features, on PyPI
+# Product Development Plan v12 — current through v1.27, 11 registry sources, 79 Features, on PyPI
 
 **Date:** 2026-06-29 (v1.10 addendum 2026-07-31)
 **Supersedes:** product_development_plan11.md (2026-05-08)
@@ -6,6 +6,23 @@
 **Goal:** A data factory that training scripts can depend on — robust subsetting, multiple output formats, verified parity, and data across conflict, population, built environment, democracy, and human development. Counted three ways, because one number was never right: **11** harvest entries in the source registry, **8** distinct upstream providers (UCDP is three entries, one provider), **6** sources wired into `assemble_grid.py`. Earlier revisions said "9 data sources", which matched none of these — see C-164's 2026-07-31 addendum.
 
 ---
+
+## v1.27 Addendum (2026-12-23)
+
+**v1.27.0 (spreading weights come from the events the viewpoint emits).** #863, #688.
+Contract 1.5.0, unchanged.
+
+- **The weights that spread imprecise UCDP events are built from the survivorship winners only**
+  (ADR-049 and ADR-053, amendments of 2026-12-23). Before, they also counted every retained
+  candidate release's rows, once per release carrying the event, including rows that never reach
+  the output. So published history moved whenever those rows changed: from v1.25.0 to v1.26.0,
+  about 20,000 country-month deaths in 2018–2025 moved between months, with every country-year
+  total unchanged.
+- **One-time figure change.** Measured on laptop data (a June copy), Ethiopia state-based deaths,
+  Aug/Sep/Oct 2022: 109,409 / 22,351 / 30,339 → 115,211 / 16,280 / 30,620. Country-year totals do
+  not change. The server's store is measured after the run.
+
+Not proven on real data before the release: a full run on the server.
 
 ## v1.26 Addendum (2026-12-22)
 
