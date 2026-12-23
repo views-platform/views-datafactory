@@ -110,9 +110,12 @@ class TestAnEventCountsOnce:
     """#688's minimal case: one event, carried by the annual release and
     by several candidate releases, lends its ``best`` to the weights once."""
 
+    @pytest.mark.parametrize("losers_first", [False, True])
     def test_candidate_copies_of_an_annual_event_change_nothing(
-        self, tmp_path: Path,
+        self, tmp_path: Path, losers_first: bool,
     ) -> None:
+        # losers_first: the copies come before the annual row in the store,
+        # so "the first row of each event" is a loser, not the winner.
         events = _base_events(tmp_path)
         carried = _carried(events)
         copies = [
@@ -122,7 +125,8 @@ class TestAnEventCountsOnce:
 
         alone, alone_entry = _build(tmp_path, "annual_only", events)
         with_copies, copies_entry = _build(
-            tmp_path, "with_copies", events + copies,
+            tmp_path, "with_copies",
+            copies + events if losers_first else events + copies,
         )
 
         assert copies_entry["n_events_read"] == alone_entry["n_events_read"] + 3
@@ -160,12 +164,16 @@ class TestALosingRowMovesNothing:
     @pytest.mark.parametrize(
         "differs_in", ["month", "cell", "month_and_cell"],
     )
+    @pytest.mark.parametrize("loser_first", [False, True])
     def test_adding_a_losing_row_leaves_the_output_byte_identical(
         self, tmp_path: Path, source_type: str, version: str, differs_in: str,
+        loser_first: bool,
     ) -> None:
         # The annual release dates and places the event one way; the
         # losing row another. "month" alone tests the temporal weights,
-        # "cell" alone the spatial ones.
+        # "cell" alone the spatial ones. loser_first puts the losing row
+        # before the annual one in the store, so a builder that took the
+        # first row of each event would take the loser.
         events = _base_events(tmp_path)
         carried = _carried(events)
         changes: dict[str, object] = {
@@ -182,7 +190,9 @@ class TestALosingRowMovesNothing:
 
         without, _ = _build(tmp_path, "without", events, units_events)
         with_loser, entry = _build(
-            tmp_path, "with", events + [loser], units_events,
+            tmp_path, "with",
+            [loser] + events if loser_first else events + [loser],
+            units_events,
         )
 
         assert entry["n_survivorship_discarded"] == 1, (
@@ -190,50 +200,99 @@ class TestALosingRowMovesNothing:
         )
         assert with_loser == without
 
-    def test_the_winning_row_does_move_the_output(self, tmp_path: Path) -> None:
-        # Guards the two tests above against a builder that ignores the
-        # weights: moving the event's own annual row to the empty month
-        # and cell must change where the spread events land.
+    @pytest.mark.parametrize("carried_moved", [False, True])
+    def test_the_spread_follows_the_winning_rows(
+        self, tmp_path: Path, carried_moved: bool,
+    ) -> None:
+        # Guards the byte-identical tests above against a builder that
+        # ignores the weights: the summary event (whole of 2021, admin-1
+        # polygon A) must be split over months in proportion to the
+        # winners' monthly activity, and over cells in proportion to the
+        # winners' located deaths in polygon A. A uniform split, over all
+        # twelve months or over all eight cells of A, fails both.
+        # carried_moved moves one winning row to an empty month and cell:
+        # the split must follow it there.
         events = _base_events(tmp_path)
-        moved = [
-            _copy_of(
-                ev, date_start=EMPTY_MONTH_START, date_end=EMPTY_MONTH_START,
-                priogrid_gid=EMPTY_CELL_OF_A,
-            ) if ev["id"] == CARRIED_ID else ev
-            for ev in events
-        ]
+        if carried_moved:
+            events = [
+                _copy_of(
+                    ev, date_start=EMPTY_MONTH_START,
+                    date_end=EMPTY_MONTH_START, priogrid_gid=EMPTY_CELL_OF_A,
+                ) if ev["id"] == CARRIED_ID else ev
+                for ev in events
+            ]
+        _build(tmp_path, "run", events)
+        out = pq.read_table(tmp_path / "run" / "viewpoint.parquet")
+        summary = out.filter(
+            pc.equal(out.column("id"), synthetic.SUMMARY_EVENT_ID),
+        ).to_pylist()
 
-        before, _ = _build(tmp_path, "before", events, events + moved)
-        after, _ = _build(tmp_path, "after", moved, events + moved)
+        activity: dict[str, float] = {}
+        located: dict[int, float] = {}
+        for ev in events:
+            if ev["where_prec"] <= 2 and ev["date_prec"] <= 2:
+                month = f"{ev['date_start'][:7]}-01"
+                activity[month] = activity.get(month, 0) + ev["best"]
+            cell = ev["priogrid_gid"]
+            if ev["where_prec"] <= 3 and cell in synthetic.GAUL1_POLYGON_A:
+                located[cell] = located.get(cell, 0) + ev["best"]
+        by_month: dict[str, int] = {}
+        by_cell: dict[int, int] = {}
+        for row in summary:
+            month = str(row["date_month"])
+            by_month[month] = by_month.get(month, 0) + row["best"]
+            by_cell[row["priogrid_gid"]] = (
+                by_cell.get(row["priogrid_gid"], 0) + row["best"]
+            )
+        best = synthetic.SUMMARY_EVENT_BEST
 
-        assert before != after
-        spread = pq.read_table(tmp_path / "after" / "viewpoint.parquet")
-        summary = spread.filter(
-            pc.equal(spread.column("id"), synthetic.SUMMARY_EVENT_ID),
+        assert set(by_month) == set(activity), (
+            "the summary event reached months without the winners' activity"
         )
-        assert "2021-10-01" in {
-            str(m) for m in summary.column("date_month").to_pylist()
-        }, "premise: the summary event now has activity in October"
-
+        total = sum(activity.values())
+        for month, value in activity.items():
+            assert abs(by_month[month] - best * value / total) <= 1, month
+        assert set(by_cell) == set(located), (
+            "the summary event reached cells without the winners' located deaths"
+        )
+        total = sum(located.values())
+        for cell, value in located.items():
+            # one rounding per month the event was split into
+            assert abs(by_cell[cell] - best * value / total) <= len(by_month), cell
+        assert len(by_month) < 12 and len(by_cell) < len(synthetic.GAUL1_POLYGON_A), (
+            "premise: a uniform split would reach other months and cells"
+        )
+        if carried_moved:
+            assert EMPTY_MONTH_START[:8] + "01" in by_month
+            assert EMPTY_CELL_OF_A in by_cell
 
 
 class TestARowTheOutputFiltersOutMovesNothing:
     """A winning row that the output filters drop is not emitted either,
     so it must not move other events' spreading (#863)."""
 
-    @pytest.mark.parametrize("priogrid_gid", [None, 0])
-    def test_a_winning_row_without_a_valid_cell_leaves_the_output_byte_identical(
-        self, tmp_path: Path, priogrid_gid: int | None,
+    @pytest.mark.parametrize(
+        "why_dropped", ["priogrid_gid_null", "priogrid_gid_0", "type_of_violence_4"],
+    )
+    def test_a_winning_row_the_output_drops_leaves_the_output_byte_identical(
+        self, tmp_path: Path, why_dropped: str,
     ) -> None:
         # A new, precise, annual event in polygon A, in a month with no
-        # other activity. Its coordinates give it a unit; its cell fails
-        # min_priogrid_gid, so the output drops it.
+        # other activity. Its coordinates give it a unit. Either its cell
+        # fails min_priogrid_gid, or it lies in an empty cell of A with a
+        # type of violence above max_type_of_violence; either way the
+        # output drops it.
         events = _base_events(tmp_path)
         dropped = _copy_of(
             _carried(events), id=CARRIED_ID + 500,
             date_start=EMPTY_MONTH_START, date_end=EMPTY_MONTH_START,
         )
-        dropped["priogrid_gid"] = priogrid_gid
+        if why_dropped == "type_of_violence_4":
+            dropped = _copy_of(
+                dropped, priogrid_gid=EMPTY_CELL_OF_A, type_of_violence=4,
+            )
+        else:
+            dropped["priogrid_gid"] = None if why_dropped.endswith("null") else 0
         units_events = events + [dropped]
 
         without, without_entry = _build(tmp_path, "without", events, units_events)
