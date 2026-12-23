@@ -649,3 +649,14 @@ Two consequences recorded here because this ADR is where the mechanism lives:
 The `date_prec` semantics, the activity-weighted cascade, the uniform fallback, the profile
 production invokes, and the seasonality guard are all untouched. This amendment is about what
 the ADR's numbers mean and where a future number must be read.
+
+## Amendment 2026-12-23: the monthly activity comes from the rows the viewpoint emits (#863, #688)
+
+Decided by the maintainer on 2026-12-23: the fix ships before the 24 December FAO delivery.
+
+§3 changes in one respect: the monthly activity is counted from the rows the viewpoint emits (the
+rows that win survivorship, one per event id, and pass the profile's output filters), not from
+every row left after the stale-version filter. The filter
+(`where_prec` 2 or less and `date_prec` 2 or less), the cascade and the uniform fallback are
+unchanged. ADR-049's amendment of the same date states the rule for both weight maps and the
+reasons.

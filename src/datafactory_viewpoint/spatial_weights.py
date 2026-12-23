@@ -138,8 +138,9 @@ def build_spatial_weight_map(
     are read for the uniform fallback only.
 
     Args:
-        table: Consolidated event table (after stale version filtering),
-            carrying ``unit_gaul0_code`` and ``unit_gaul1_code``.
+        table: One row per event: the rows that won survivorship, which
+            are the rows the viewpoint will emit (#863, #688). It carries
+            ``unit_gaul0_code`` and ``unit_gaul1_code``.
         gaul1_path: Path to gaul1_code.parquet (pgid -> admin-1 label).
         gaul0_path: Path to gaul0_code.parquet (pgid -> country label).
 

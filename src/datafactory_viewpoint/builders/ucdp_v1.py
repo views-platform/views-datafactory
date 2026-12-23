@@ -6,7 +6,10 @@ writes a single Parquet with one row per event-month-cell.
 
 Processing order:
 1. Stale-version filtering (configurable via filter_stale_versions)
-2. Survivorship — one winner per event id (strategy via config)
+2. Survivorship — one winner per event id (strategy via config).
+   The temporal and spatial weights are built from the winners that
+   pass the filters of step 5: one row per event, the row the
+   viewpoint emits (#863, #688)
 3. Temporal distribution — expand summary events (strategy via
    config, with optional per-source-type overrides)
 4. Spatial distribution — expand imprecise events across polygon
@@ -23,6 +26,7 @@ ADR-049 (spatial distribution of imprecise events).
 from __future__ import annotations
 
 import logging
+from itertools import chain
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -121,8 +125,9 @@ def build_ucdp_v1(
     """Build UCDP viewpoint v1 from a consolidated event store.
 
     Uses sorted-group processing to avoid materializing all events
-    as Python dicts simultaneously. Peak memory is ~1 GB instead
-    of ~4 GB for 2.3M events.
+    as Python dicts simultaneously: rows become dicts one event group,
+    or one batch of winners, at a time. The output is still accumulated
+    as Python lists before it is written.
 
     Returns:
         ViewpointResult with record counts and output digest.
@@ -453,11 +458,63 @@ def build_ucdp_v1(
             for src, strat in config.source_distribution_map.items()
         }
 
+    # Survivorship first, over the whole table: one row per event id. The
+    # weights below are built from the winners that also pass the output
+    # filters -- the rows the viewpoint emits (#863, #688). A strategy
+    # returns one of its input dicts unchanged (see survivorship.py); only
+    # its position is kept. Built from every row left after stale
+    # filtering, they counted an event once per release carrying it, and a
+    # row that loses survivorship -- which never reaches the output -- moved
+    # where other events' deaths were spread.
+    table = table.sort_by("id")
+    col_names = table.column_names
+    ids = table.column("id").to_pylist()
+    winner_rows: list[int] = []
+    winner_emitted: list[bool] = []
+    i = 0
+    while i < n_input:
+        # Find end of current group (same event id)
+        current_id = ids[i]
+        j = i + 1
+        while j < n_input and ids[j] == current_id:
+            j += 1
+
+        # Extract group as list of dicts (small: typically 1-5)
+        group_dict = table.slice(i, j - i).to_pydict()
+        group_events = [
+            {col: group_dict[col][k] for col in col_names}
+            for k in range(j - i)
+        ]
+        winner = survivorship_fn(group_events)
+        position = next(
+            (k for k, row in enumerate(group_events) if row is winner), None,
+        )
+        if position is None:
+            err_msg = (
+                f"Survivorship strategy {config.survivorship_strategy!r} "
+                f"returned a row that is not one of event {current_id}'s "
+                f"rows; the weights could not be built from the winners"
+            )
+            logger.error(err_msg)
+            raise RuntimeError(err_msg)
+        winner_rows.append(i + position)
+        # Before spreading, the filters see what the output will: spreading
+        # changes neither type_of_violence nor a well-located row's cell,
+        # and only well-located rows feed the weights.
+        winner_emitted.append(_passes_filters(winner, config))
+        i = j
+    winners = table.take(pa.array(winner_rows, type=pa.int64()))
+    n_groups = winners.num_rows
+    # Only `winners` is read from here on.
+    del table, ids, winner_rows
+    emitted_winners = winners.filter(pa.array(winner_emitted, type=pa.bool_()))
+    del winner_emitted
+
     # Build spatial weight map (if distributing)
     weight_map = None
     if config.spatial_distribution_strategy != "passthrough":
         weight_map = build_spatial_weight_map(
-            table,
+            emitted_winners,
             config.gaul1_crosswalk_path,
             config.gaul0_crosswalk_path,
         )
@@ -471,14 +528,8 @@ def build_ucdp_v1(
         temporal_strategies |= set(config.source_distribution_map.values())
     temporal_weight_map = None
     if "activity_weighted" in temporal_strategies:
-        temporal_weight_map = build_temporal_weight_map(table)
-
-    # Sort by event id for grouped processing
-    table = table.sort_by("id")
-    col_names = table.column_names
-
-    # Get id column as Python list for group boundary detection
-    ids = table.column("id").to_pylist()
+        temporal_weight_map = build_temporal_weight_map(emitted_winners)
+    del emitted_winners
 
     # Prepare output columns (streaming accumulation)
     output_col_names = [
@@ -495,7 +546,6 @@ def build_ucdp_v1(
         col: [] for col in output_col_names
     }
 
-    n_groups = 0
     n_summary = 0
     n_filtered = 0
     n_spatially_distributed = 0
@@ -514,27 +564,11 @@ def build_ucdp_v1(
     n_temporally_distributed = 0
     temporal_weight_key_counts: dict[str, int] = {}
 
-    # Process groups: walk sorted id column, slice per group
-    i = 0
-    while i < n_input:
-        # Find end of current group (same event id)
-        current_id = ids[i]
-        j = i + 1
-        while j < n_input and ids[j] == current_id:
-            j += 1
-
-        # Extract group as list of dicts (small: typically 1-5)
-        group_slice = table.slice(i, j - i)
-        group_dict = group_slice.to_pydict()
-        group_events = [
-            {col: group_dict[col][k] for col in col_names}
-            for k in range(j - i)
-        ]
-
-        # Survivorship: pick winner from group
-        winner = survivorship_fn(group_events)
-        n_groups += 1
-
+    # Distribute each winner, in event-id order, converting a batch of
+    # rows to dicts at a time rather than the whole table at once.
+    for winner in chain.from_iterable(
+        batch.to_pylist() for batch in winners.to_batches(max_chunksize=10_000)
+    ):
         # Distribution: expand summary events
         # Use per-source override if configured, else default
         if source_dist_fns is not None:
@@ -598,8 +632,6 @@ def build_ucdp_v1(
             for col in output_col_names:
                 output_columns[col].append(row.get(col))
             contributed.add((row["_source_type"], row["_source_version"]))
-
-        i = j
 
     logger.info(
         "Processed %d groups: %d summary expanded, "
