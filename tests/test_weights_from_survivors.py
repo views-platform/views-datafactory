@@ -21,20 +21,18 @@ strategies, and compare the output files byte for byte.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
-import pandas as pd
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
+from conftest import load_synthetic_generator
 
 from datafactory_viewpoint.builders.ucdp_v1 import build_ucdp_v1
 from datafactory_viewpoint.viewpoint_config import ViewpointConfig
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-
-import generate_synthetic_data as synthetic  # noqa: E402
+synthetic = load_synthetic_generator()
 
 #: The precise event whose extra rows the tests add. It lies in admin-1
 #: polygon A, which the admin-1 event (where_prec 4) and the summary
@@ -77,7 +75,9 @@ def _build(
     work = tmp_path / name
     store = work / "store.parquet"
     store.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(events).to_parquet(store, index=False)
+    # pyarrow, not pandas: a null priogrid_gid stays an integer null, so
+    # two stores that differ by such a row have the same column types.
+    pq.write_table(pa.Table.from_pylist(events), store)
     gaul = synthetic.write_synthetic_gaul(work / "gaul_admin")
     units = synthetic.write_synthetic_event_units(
         work / "units.parquet", units_events or events,
@@ -93,6 +93,8 @@ def _build(
         distribution_strategy="activity_weighted",
         spatial_distribution_strategy="proportional",
         filter_stale_versions=True,
+        min_priogrid_gid=1,
+        max_type_of_violence=3,
         version="kgi_kti_activity",
     )
     build_ucdp_v1(config)
@@ -213,3 +215,36 @@ class TestALosingRowMovesNothing:
             str(m) for m in summary.column("date_month").to_pylist()
         }, "premise: the summary event now has activity in October"
 
+
+
+class TestARowTheOutputFiltersOutMovesNothing:
+    """A winning row that the output filters drop is not emitted either,
+    so it must not move other events' spreading (#863)."""
+
+    @pytest.mark.parametrize("priogrid_gid", [None, 0])
+    def test_a_winning_row_without_a_valid_cell_leaves_the_output_byte_identical(
+        self, tmp_path: Path, priogrid_gid: int | None,
+    ) -> None:
+        # A new, precise, annual event in polygon A, in a month with no
+        # other activity. Its coordinates give it a unit; its cell fails
+        # min_priogrid_gid, so the output drops it.
+        events = _base_events(tmp_path)
+        dropped = _copy_of(
+            _carried(events), id=CARRIED_ID + 500,
+            date_start=EMPTY_MONTH_START, date_end=EMPTY_MONTH_START,
+        )
+        dropped["priogrid_gid"] = priogrid_gid
+        units_events = events + [dropped]
+
+        without, without_entry = _build(tmp_path, "without", events, units_events)
+        with_dropped, entry = _build(
+            tmp_path, "with", events + [dropped], units_events,
+        )
+
+        assert entry["n_groups"] == without_entry["n_groups"] + 1, (
+            "premise: the added row is its own event and wins survivorship"
+        )
+        assert entry["n_filtered"] == without_entry["n_filtered"] + 1, (
+            "premise: the output filters drop the added row"
+        )
+        assert with_dropped == without

@@ -4,6 +4,12 @@ Each strategy is a function: list[dict] -> dict.
 Given all versions of the same event (same id, different source
 versions), the strategy picks the winning record.
 
+A strategy returns one of its input dicts itself, unchanged -- not a
+copy and not a new dict. The builder keeps only the winner's position
+among the inputs and reads the row again from the table (#863), so a
+change made to the dict is not carried through, and a dict that is not
+one of the inputs stops the build.
+
 Adding a new strategy means adding a function here with the
 @_registry.decorator — no changes to the builder (OCP).
 """

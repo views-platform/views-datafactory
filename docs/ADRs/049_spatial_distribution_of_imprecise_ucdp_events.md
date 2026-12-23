@@ -508,8 +508,9 @@ times in the weights. A candidate row with another month or cell than the annual
 to a month or cell where the output shows no such event. That row loses survivorship and never
 reaches the output, but it moved where other events' deaths were spread (#688).
 
-**§3 now reads, for both weight maps.** The weights are counted from the rows that win
-survivorship: one row per event id, the row the viewpoint emits. The filters on which rows count
+**§3 now reads, for both weight maps.** The weights are counted from the rows the viewpoint emits:
+the rows that win survivorship (one row per event id) and also pass the output filters of the
+profile (`min_priogrid_gid`, `max_type_of_violence`). The filters on which of those rows count
 are unchanged: `where_prec` 3 or less for the spatial weights; `where_prec` 2 or less and
 `date_prec` 2 or less for the monthly activity. The cascade keys of ADR-053 §3, the distribution
 strategies and the uniform fallbacks are unchanged.
@@ -519,19 +520,25 @@ retained row, they moved when rows that never reach the output changed: v1.26.0 
 every candidate release in full (#850) and moved about 20,000 country-month deaths in 2018–2025
 with no output event changing (#863).
 
-**What it changes.** Published figures move once, in the months and cells of spread events. Every
-event keeps its own best, low and high estimates, so country-year totals do not change. Country-month
-totals move from 2018 on, the first year with retained candidate releases (#863). Earlier years
-move only between cells and admin-1 units of one country: the spatial weights pool all years
-(ADR-058), so candidate rows of 2018 and later also set the weights of earlier imprecise events in
-the same unit.
+**What it changes.** Published figures move once, in the months and cells of spread events.
 
-Measured on 2026-12-23 on the laptop's copy of the consolidated store (June 2026, annual release
-25.1; months older than the server's), Ethiopia only, production profile, state-based deaths by
-month: August 2022 109,409 → 115,211, September 22,351 → 16,280, October 30,339 → 30,620. The
-"before" figures equal the served v1.25.0 figures quoted on #863. Country-year totals: no change in
-any year. Country-month totals: no change before 2021. Cell-months: changes in every year from
-1989, at most 168 deaths in a year before 2020.
+- Every event keeps its own best, low and high estimates and stays in its own country, so
+  country-year totals do not change.
+- Country-month totals can move from 2018 on, the first year with retained candidate releases
+  (#863, measured there on the served tables).
+- Earlier years can move only between cells and admin-1 units of one country. The spatial weights
+  pool all years (ADR-058), so candidate rows of 2018 and later also set the weights of earlier
+  imprecise events in the same unit.
+- Every output digest changes, even where no figure moves. The weights are now summed in event-id
+  order rather than store order, so a floating-point sum can differ in its last bit.
+
+One country, measured on 2026-12-23 on the laptop's copy of the consolidated store (June 2026,
+annual release 25.1; months older than the server's data), production profile. Ethiopia,
+state-based deaths by month: August 2022 109,409 → 115,211, September 22,351 → 16,280, October
+30,339 → 30,620. The "before" figures equal the served v1.25.0 figures quoted on #863. In Ethiopia
+on that copy, country-month totals change only from 2021 on, and cell-months change in every year
+from 1989, by at most 168 deaths a year before 2020. The size of the change on the server's store
+has not been measured.
 
 **What it does not change.** The spatial weights still pool all years (ADR-058). History can
 therefore still move when a new release adds or revises events, now only through rows the
@@ -539,4 +546,4 @@ viewpoint emits. Freezing the weights at the annual boundary is a separate optio
 not decided here.
 
 **Where.** `build_ucdp_v1` runs survivorship over the whole table first, then builds both weight
-maps from the winners, then spreads each winner. Tested in `tests/test_weights_from_survivors.py`.
+maps from the winners that pass the output filters, then spreads each winner. Tested in `tests/test_weights_from_survivors.py`.

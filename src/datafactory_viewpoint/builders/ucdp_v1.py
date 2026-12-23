@@ -7,8 +7,9 @@ writes a single Parquet with one row per event-month-cell.
 Processing order:
 1. Stale-version filtering (configurable via filter_stale_versions)
 2. Survivorship — one winner per event id (strategy via config).
-   The temporal and spatial weights are built from the winners only:
-   one row per event, the row the viewpoint emits (#863, #688)
+   The temporal and spatial weights are built from the winners that
+   pass the filters of step 5: one row per event, the row the
+   viewpoint emits (#863, #688)
 3. Temporal distribution — expand summary events (strategy via
    config, with optional per-source-type overrides)
 4. Spatial distribution — expand imprecise events across polygon
@@ -124,8 +125,9 @@ def build_ucdp_v1(
     """Build UCDP viewpoint v1 from a consolidated event store.
 
     Uses sorted-group processing to avoid materializing all events
-    as Python dicts simultaneously. Peak memory is ~1 GB instead
-    of ~4 GB for 2.3M events.
+    as Python dicts simultaneously: rows become dicts one event group,
+    or one batch of winners, at a time. The output is still accumulated
+    as Python lists before it is written.
 
     Returns:
         ViewpointResult with record counts and output digest.
@@ -456,9 +458,11 @@ def build_ucdp_v1(
             for src, strat in config.source_distribution_map.items()
         }
 
-    # Survivorship first, over the whole table: one row per event id, the
-    # row the viewpoint will emit. The weights below are built from these
-    # rows only (#863, #688). Built from every row left after stale
+    # Survivorship first, over the whole table: one row per event id. The
+    # weights below are built from the winners that also pass the output
+    # filters -- the rows the viewpoint emits (#863, #688). A strategy
+    # returns one of its input dicts unchanged (see survivorship.py); only
+    # its position is kept. Built from every row left after stale
     # filtering, they counted an event once per release carrying it, and a
     # row that loses survivorship -- which never reaches the output -- moved
     # where other events' deaths were spread.
@@ -466,6 +470,7 @@ def build_ucdp_v1(
     col_names = table.column_names
     ids = table.column("id").to_pylist()
     winner_rows: list[int] = []
+    winner_emitted: list[bool] = []
     i = 0
     while i < n_input:
         # Find end of current group (same event id)
@@ -493,15 +498,23 @@ def build_ucdp_v1(
             logger.error(err_msg)
             raise RuntimeError(err_msg)
         winner_rows.append(i + position)
+        # Before spreading, the filters see what the output will: spreading
+        # changes neither type_of_violence nor a well-located row's cell,
+        # and only well-located rows feed the weights.
+        winner_emitted.append(_passes_filters(winner, config))
         i = j
     winners = table.take(pa.array(winner_rows, type=pa.int64()))
     n_groups = winners.num_rows
+    # Only `winners` is read from here on.
+    del table, ids, winner_rows
+    emitted_winners = winners.filter(pa.array(winner_emitted, type=pa.bool_()))
+    del winner_emitted
 
     # Build spatial weight map (if distributing)
     weight_map = None
     if config.spatial_distribution_strategy != "passthrough":
         weight_map = build_spatial_weight_map(
-            winners,
+            emitted_winners,
             config.gaul1_crosswalk_path,
             config.gaul0_crosswalk_path,
         )
@@ -515,7 +528,8 @@ def build_ucdp_v1(
         temporal_strategies |= set(config.source_distribution_map.values())
     temporal_weight_map = None
     if "activity_weighted" in temporal_strategies:
-        temporal_weight_map = build_temporal_weight_map(winners)
+        temporal_weight_map = build_temporal_weight_map(emitted_winners)
+    del emitted_winners
 
     # Prepare output columns (streaming accumulation)
     output_col_names = [
