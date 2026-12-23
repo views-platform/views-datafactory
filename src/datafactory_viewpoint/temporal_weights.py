@@ -89,9 +89,9 @@ def build_temporal_weight_map(table: pa.Table) -> TemporalWeightMap:
     """Build monthly activity indicators from the consolidated table.
 
     Args:
-        table: Consolidated event table, after stale-version filtering so
-            that the indicator reflects the same events the viewpoint
-            will emit.
+        table: One row per event: the rows that won survivorship, which
+            are the rows the viewpoint will emit (#863, #688). A table
+            with several rows per event counts that event once per row.
 
     Returns:
         A :class:`TemporalWeightMap` over :data:`CASCADE_KEYS`.

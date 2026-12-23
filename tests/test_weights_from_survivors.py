@@ -1,0 +1,215 @@
+"""The spreading weights come from the rows the viewpoint emits (#863, #688).
+
+``build_ucdp_v1`` spreads an imprecise event over months and cells in
+proportion to observed activity. That activity is counted from events.
+Each event id must count once, through the one row that survivorship
+keeps (annual > .9 > candidate under ``dot9_wins``): the row the
+viewpoint will emit. A row that loses survivorship never reaches the
+output, so it must not move where any other event's deaths land.
+
+Before #863 the weights were counted from every row left after the
+stale-version filter. An event carried by the annual release and by
+three candidate releases counted four times, and a candidate row with
+another month or cell than the annual one pulled deaths toward a month
+or a cell the output never shows.
+
+The tests run the builder end to end on the synthetic geography of
+``scripts/generate_synthetic_data.py`` with the production profile's
+strategies, and compare the output files byte for byte.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+import pytest
+
+from datafactory_viewpoint.builders.ucdp_v1 import build_ucdp_v1
+from datafactory_viewpoint.viewpoint_config import ViewpointConfig
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import generate_synthetic_data as synthetic  # noqa: E402
+
+#: The precise event whose extra rows the tests add. It lies in admin-1
+#: polygon A, which the admin-1 event (where_prec 4) and the summary
+#: event (where_prec 5) are spread over, and it is dated in a month the
+#: summary event's span covers.
+CARRIED_ID = synthetic.PRECISE_EVENT_ID_BASE + 1
+
+#: A month inside the summary event's 2021 span in which no synthetic
+#: precise event is dated, so activity counted there can only come from
+#: a row added by a test.
+EMPTY_MONTH_START = "2021-10-05"
+
+#: A cell of polygon A that no precise event lies in.
+EMPTY_CELL_OF_A = synthetic.GAUL1_POLYGON_A[6]
+
+
+def _base_events(tmp_path: Path) -> list[dict]:
+    return synthetic.write_synthetic_ucdp_events(tmp_path / "base.parquet")
+
+
+def _copy_of(event: dict, **changes: object) -> dict:
+    row = dict(event)
+    if "priogrid_gid" in changes:
+        lat, lon = synthetic._centroid(int(changes["priogrid_gid"]))  # type: ignore[arg-type]
+        row["latitude"], row["longitude"] = lat, lon
+    row.update(changes)
+    return row
+
+
+def _build(
+    tmp_path: Path, name: str, events: list[dict],
+    units_events: list[dict] | None = None,
+) -> tuple[bytes, dict]:
+    """Build the viewpoint from ``events`` with the production strategies.
+
+    The units table is written from ``units_events`` (default ``events``):
+    two runs a test compares pass the same list, so that they differ only
+    in their events. Returns the output file's bytes and the ledger entry.
+    """
+    work = tmp_path / name
+    store = work / "store.parquet"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(events).to_parquet(store, index=False)
+    gaul = synthetic.write_synthetic_gaul(work / "gaul_admin")
+    units = synthetic.write_synthetic_event_units(
+        work / "units.parquet", units_events or events,
+    )
+    config = ViewpointConfig(
+        consolidated_path=store,
+        output_path=work / "viewpoint.parquet",
+        ledger_path=work / "ledger.jsonl",
+        event_units_path=units,
+        gaul0_crosswalk_path=gaul["gaul0_code"],
+        gaul1_crosswalk_path=gaul["gaul1_code"],
+        survivorship_strategy="dot9_wins",
+        distribution_strategy="activity_weighted",
+        spatial_distribution_strategy="proportional",
+        filter_stale_versions=True,
+        version="kgi_kti_activity",
+    )
+    build_ucdp_v1(config)
+    entry = json.loads(config.ledger_path.read_text().splitlines()[-1])
+    return config.output_path.read_bytes(), entry
+
+
+def _carried(events: list[dict]) -> dict:
+    return next(ev for ev in events if ev["id"] == CARRIED_ID)
+
+
+class TestAnEventCountsOnce:
+    """#688's minimal case: one event, carried by the annual release and
+    by several candidate releases, lends its ``best`` to the weights once."""
+
+    def test_candidate_copies_of_an_annual_event_change_nothing(
+        self, tmp_path: Path,
+    ) -> None:
+        events = _base_events(tmp_path)
+        carried = _carried(events)
+        copies = [
+            _copy_of(carried, _source_type="candidate", _source_version=v)
+            for v in ("23.0.6", "24.0.3", "25.0.11")
+        ]
+
+        alone, alone_entry = _build(tmp_path, "annual_only", events)
+        with_copies, copies_entry = _build(
+            tmp_path, "with_copies", events + copies,
+        )
+
+        assert copies_entry["n_events_read"] == alone_entry["n_events_read"] + 3
+        assert copies_entry["n_survivorship_discarded"] == 3, (
+            "premise: the three candidate rows reach survivorship and lose"
+        )
+        assert copies_entry["temporal_activity_pool_events"] == (
+            alone_entry["temporal_activity_pool_events"]
+        ), "the event's best entered the temporal activity more than once"
+        assert with_copies == alone
+
+    def test_the_pool_holds_one_row_per_event(self, tmp_path: Path) -> None:
+        events = _base_events(tmp_path)
+        carried = _carried(events)
+        copies = [
+            _copy_of(carried, _source_type="candidate", _source_version=v)
+            for v in ("23.0.6", "24.0.3")
+        ]
+        precise = sum(
+            1 for ev in events if ev["where_prec"] <= 2 and ev["date_prec"] <= 2
+        )
+
+        _, entry = _build(tmp_path, "pool", events + copies)
+
+        assert entry["temporal_activity_pool_events"] == precise
+
+
+class TestALosingRowMovesNothing:
+    """A row that loses survivorship has no effect on any number."""
+
+    @pytest.mark.parametrize(
+        ("source_type", "version"),
+        [("candidate", "25.0.11"), ("dot9", "25.0.9")],
+    )
+    @pytest.mark.parametrize(
+        "differs_in", ["month", "cell", "month_and_cell"],
+    )
+    def test_adding_a_losing_row_leaves_the_output_byte_identical(
+        self, tmp_path: Path, source_type: str, version: str, differs_in: str,
+    ) -> None:
+        # The annual release dates and places the event one way; the
+        # losing row another. "month" alone tests the temporal weights,
+        # "cell" alone the spatial ones.
+        events = _base_events(tmp_path)
+        carried = _carried(events)
+        changes: dict[str, object] = {
+            "_source_type": source_type, "_source_version": version,
+        }
+        if "month" in differs_in:
+            changes["date_start"] = EMPTY_MONTH_START
+            changes["date_end"] = EMPTY_MONTH_START
+        if "cell" in differs_in:
+            changes["priogrid_gid"] = EMPTY_CELL_OF_A
+        loser = _copy_of(carried, **changes)
+        # Both runs see the loser's coordinate in the units table.
+        units_events = events + [loser]
+
+        without, _ = _build(tmp_path, "without", events, units_events)
+        with_loser, entry = _build(
+            tmp_path, "with", events + [loser], units_events,
+        )
+
+        assert entry["n_survivorship_discarded"] == 1, (
+            "premise: the added row reaches survivorship and loses"
+        )
+        assert with_loser == without
+
+    def test_the_winning_row_does_move_the_output(self, tmp_path: Path) -> None:
+        # Guards the two tests above against a builder that ignores the
+        # weights: moving the event's own annual row to the empty month
+        # and cell must change where the spread events land.
+        events = _base_events(tmp_path)
+        moved = [
+            _copy_of(
+                ev, date_start=EMPTY_MONTH_START, date_end=EMPTY_MONTH_START,
+                priogrid_gid=EMPTY_CELL_OF_A,
+            ) if ev["id"] == CARRIED_ID else ev
+            for ev in events
+        ]
+
+        before, _ = _build(tmp_path, "before", events, events + moved)
+        after, _ = _build(tmp_path, "after", moved, events + moved)
+
+        assert before != after
+        spread = pq.read_table(tmp_path / "after" / "viewpoint.parquet")
+        summary = spread.filter(
+            pc.equal(spread.column("id"), synthetic.SUMMARY_EVENT_ID),
+        )
+        assert "2021-10-01" in {
+            str(m) for m in summary.column("date_month").to_pylist()
+        }, "premise: the summary event now has activity in October"
+
