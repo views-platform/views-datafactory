@@ -495,7 +495,7 @@ no well-located fatality at all.
 
 ## Amendment 2026-12-23: the weights come from the rows the viewpoint emits (#863, #688)
 
-Pending the maintainer's decision.
+Decided by the maintainer on 2026-12-23: the fix ships before the 24 December FAO delivery.
 
 It changes §3 of this ADR and §3 of ADR-053 (the monthly activity that spreads an event over
 months). ADR-053 carries a pointer to this amendment.

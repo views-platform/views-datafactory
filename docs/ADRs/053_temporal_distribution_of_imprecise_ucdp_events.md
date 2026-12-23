@@ -652,7 +652,7 @@ the ADR's numbers mean and where a future number must be read.
 
 ## Amendment 2026-12-23: the monthly activity comes from the rows the viewpoint emits (#863, #688)
 
-Pending the maintainer's decision.
+Decided by the maintainer on 2026-12-23: the fix ships before the 24 December FAO delivery.
 
 §3 changes in one respect: the monthly activity is counted from the rows the viewpoint emits (the
 rows that win survivorship, one per event id, and pass the profile's output filters), not from
