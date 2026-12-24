@@ -159,7 +159,7 @@ class TestALosingRowMovesNothing:
 
     @pytest.mark.parametrize(
         ("source_type", "version"),
-        [("candidate", "25.0.11"), ("dot9", "25.0.9")],
+        [("candidate", "25.0.11"), ("dot9", "25.9.9")],
     )
     @pytest.mark.parametrize(
         "differs_in", ["month", "cell", "month_and_cell"],

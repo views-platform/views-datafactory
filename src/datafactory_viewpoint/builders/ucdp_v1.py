@@ -84,6 +84,29 @@ STRIPPED_FIELDS: set[str] = {
     "_harvest_digest", "_harvest_timestamp",
 }
 
+#: How many start months a .9 release covers. UCDP's .9 release
+#: ``YY.9.MM`` holds the events that start in the 13 months ending in
+#: month MM of 20YY: ``26.9.11`` starts November 2025 and ends November
+#: 2026 (checked on UCDP's API for 26.9.1, 26.9.3, 26.9.10 and 26.9.11,
+#: 2026-12-24; 92 of the 98 local releases from 18.9.1 to 26.9.2 begin
+#: exactly there, the rest hold a few older stray events). Read from the
+#: name, never from the dates in the file: 26.9.11 holds events ending
+#: in December 2026, a month it does not cover (#870).
+DOT9_WINDOW_MONTHS = 13
+
+#: The largest share of the candidate rows it judges that the per-month
+#: .9 rule may remove before the build refuses (#870). It judges a
+#: candidate row whose start month a .9 release decides, from a candidate
+#: release not newer than that .9 release, and whose event id is in no
+#: annual release. Measured shares of such rows that the deciding .9
+#: release does not hold: 7.8% on UCDP's releases of 2026-12-24 (1,406
+#: of 18,034 rows in 26.0.1 to 26.0.10, decided by 26.9.11); 20% over all
+#: local releases from 2018 to 26.9.2, and up to 29% for a single
+#: deciding release after 2023. A .9 download that lost most of its
+#: events, or event ids renumbered by UCDP, removes most rows; half is
+#: above everything measured since 2022 and well below that.
+MAX_WITHDRAWN_CANDIDATE_SHARE = 0.5
+
 
 def _passes_filters(
     row: dict, config: ViewpointConfig,
@@ -117,6 +140,188 @@ def _ordered_versions(versions: list[str]) -> list[str]:
     file that declares them.
     """
     return sorted(versions, key=lambda v: (_parse_version(v), v))
+
+
+def _release_month(version: str, kind_digit: int) -> int | None:
+    """The month a ``YY.<kind_digit>.MM`` release completes, or None.
+
+    Counted as ``year * 12 + month - 1``, the same count as
+    :func:`_start_months`. Candidate releases are ``YY.0.MM`` and .9
+    releases ``YY.9.MM``; the version is read with ``_parse_version``,
+    as everywhere else in the viewpoint.
+    """
+    if not all(p.isdigit() for p in version.split(".")):
+        return None
+    parts = _parse_version(version)
+    if len(parts) != 3 or parts[1] != kind_digit or not 1 <= parts[2] <= 12:
+        return None
+    return (2000 + parts[0]) * 12 + parts[2] - 1
+
+
+def _start_months(date_start: pa.ChunkedArray) -> pa.ChunkedArray:
+    """Each row's start month as ``year * 12 + month - 1``; null stays null."""
+    text = pc.cast(date_start, pa.string())
+    year = pc.cast(pc.utf8_slice_codeunits(text, 0, 4), pa.int64())
+    month = pc.cast(pc.utf8_slice_codeunits(text, 5, 7), pa.int64())
+    return pc.add(pc.multiply(year, 12), pc.subtract(month, 1))
+
+
+def _keep_what_the_covering_dot9_holds(table: pa.Table) -> pa.Table:
+    """For each start month, the newest .9 release covering it decides (#870).
+
+    A .9 release ``YY.9.MM`` covers the ``DOT9_WINDOW_MONTHS`` start
+    months ending in month MM of 20YY. Within a month it decides:
+
+    - a .9 row survives only if it comes from that release;
+    - a candidate row survives if its event id is in that release, if
+      its candidate release is newer than that release (which cannot
+      have withdrawn what was published after it), or if its id is in an
+      annual release (the annual release wins its own period, steps a0
+      and b);
+    - every other candidate row is an event UCDP withdrew or re-issued
+      under a new id, and is dropped.
+
+    A row whose start month no .9 release covers, or with no start date,
+    is not touched. Coverage comes from the release name and the start
+    date only: an event that starts before a window and ends inside it is
+    not covered by that window.
+
+    Raises:
+        ValueError: A .9 name does not give a window (not ``YY.9.MM``),
+            two .9 names give the same window, a candidate row in a
+            decided month has a name that is not ``YY.0.MM``, or the rule
+            would remove more than ``MAX_WITHDRAWN_CANDIDATE_SHARE`` of
+            the candidate rows it judges.
+    """
+    types = table.column("_source_type")
+    versions = table.column("_source_version")
+    is_dot9 = pc.equal(types, "dot9")
+    dot9_names = sorted(pc.filter(versions, is_dot9).unique().to_pylist())
+    if not dot9_names:
+        return table
+
+    release: dict[str, int] = {}
+    for name in dot9_names:
+        month = _release_month(name, 9)
+        if month is None:
+            raise ValueError(
+                f"UCDP .9 release {name!r} is not named YY.9.MM, so the "
+                f"window of start months it covers cannot be read (#870). "
+                f"Check docs/sources/ucdp.md (Delivery facts) and whether "
+                f"UCDP changed its naming."
+            )
+        release[name] = month
+    by_month: dict[int, list[str]] = {}
+    for name, month in release.items():
+        by_month.setdefault(month, []).append(name)
+    same_window = sorted(n for ns in by_month.values() if len(ns) > 1 for n in ns)
+    if same_window:
+        raise ValueError(
+            f"UCDP .9 releases {same_window} name the same month, so which "
+            f"one decides its window cannot be told (#870)."
+        )
+
+    # Oldest first, so a newer release overwrites the months it shares.
+    decider: dict[int, str] = {}
+    for name in sorted(release, key=release.__getitem__):
+        end = release[name]
+        for month in range(end - DOT9_WINDOW_MONTHS + 1, end + 1):
+            decider[month] = name
+    months = sorted(decider)
+    row_decider = pc.take(
+        pa.array([decider[m] for m in months], pa.string()),
+        pc.index_in(
+            _start_months(table.column("date_start")),
+            value_set=pa.array(months, pa.int64()),
+        ),
+    )
+    covered = pc.is_valid(row_decider)
+
+    # .9 rows: only the deciding release's rows survive in a covered month.
+    keep_dot9 = pc.or_kleene(
+        pc.invert(covered), pc.equal(versions, row_decider),
+    )
+
+    # Candidate rows in a covered month.
+    is_candidate = pc.equal(types, "candidate")
+    judged_mask = pc.and_(is_candidate, covered)
+    candidate_names = pc.filter(versions, judged_mask).unique().to_pylist()
+    candidate_release = {n: _release_month(n, 0) for n in candidate_names}
+    unreadable = sorted(n for n, m in candidate_release.items() if m is None)
+    if unreadable:
+        raise ValueError(
+            f"UCDP candidate releases {unreadable} are not named YY.0.MM, so "
+            f"whether they are newer than the .9 release deciding their "
+            f"months cannot be told (#870)."
+        )
+    names = sorted(candidate_release)
+    row_candidate_month = pc.take(
+        pa.array([candidate_release[n] for n in names], pa.int64()),
+        pc.index_in(versions, value_set=pa.array(names, pa.string())),
+    )
+    deciders = sorted(release)
+    row_decider_month = pc.take(
+        pa.array([release[n] for n in deciders], pa.int64()),
+        pc.index_in(row_decider, value_set=pa.array(deciders, pa.string())),
+    )
+    newer = pc.fill_null(
+        pc.greater(row_candidate_month, row_decider_month), False,
+    )
+    ids = table.column("id")
+    annual_ids = pc.filter(ids, pc.equal(types, "annual")).unique()
+    in_annual = pc.is_in(ids, value_set=annual_ids)
+    in_decider = pa.repeat(pa.scalar(False), table.num_rows)
+    for name in sorted(set(pc.filter(row_decider, judged_mask).to_pylist())):
+        release_ids = pc.filter(
+            ids, pc.and_(is_dot9, pc.equal(versions, name)),
+        ).unique()
+        in_decider = pc.or_(
+            in_decider,
+            pc.and_(
+                pc.fill_null(pc.equal(row_decider, name), False),
+                pc.is_in(ids, value_set=release_ids),
+            ),
+        )
+    judged = pc.and_(
+        judged_mask, pc.invert(pc.or_(newer, in_annual)),
+    )
+    withdrawn = pc.and_(judged, pc.invert(in_decider))
+
+    n_judged = pc.sum(pc.cast(judged, pa.int64())).as_py() or 0
+    n_withdrawn = pc.sum(pc.cast(withdrawn, pa.int64())).as_py() or 0
+    n_withdrawn_events = len(pc.filter(ids, withdrawn).unique())
+    if n_judged and n_withdrawn > MAX_WITHDRAWN_CANDIDATE_SHARE * n_judged:
+        err_msg = (
+            f"The .9 rule would remove {n_withdrawn} of the {n_judged} "
+            f"candidate rows it judges ({n_withdrawn / n_judged:.0%}), above "
+            f"the bound of {MAX_WITHDRAWN_CANDIDATE_SHARE:.0%} (#870). A .9 "
+            f"download that lost events, or event ids renumbered by UCDP, "
+            f"would look like this. Check the .9 releases deciding these "
+            f"months (newest: {max(release, key=release.__getitem__)}) "
+            f"before building."
+        )
+        logger.error(err_msg)
+        raise ValueError(err_msg)
+
+    keep = pc.and_(
+        pc.or_(pc.invert(is_dot9), keep_dot9),
+        pc.invert(withdrawn),
+    )
+    n_before = table.num_rows
+    table = table.filter(keep)
+    logger.info(
+        "The newest .9 release covering each start month decides it "
+        "(%d .9 releases, newest %s): removed %d candidate rows (%d events) "
+        "of the %d judged, and %d .9 rows of a release that does not "
+        "decide their month",
+        len(release),
+        max(release, key=release.__getitem__),
+        n_withdrawn,
+        n_withdrawn_events,
+        n_judged,
+        n_before - table.num_rows - n_withdrawn,
+    )
+    return table
 
 
 def build_ucdp_v1(
@@ -201,7 +406,9 @@ def build_ucdp_v1(
         #   a) Determining the annual's temporal coverage
         #   b) Dropping candidate/.9 rows whose event id doesn't
         #      appear in the annual
-        #   c) Keeping only the latest .9 version
+        #   c) Letting the newest .9 release that covers a start
+        #      month decide it: older .9 rows and candidate rows it
+        #      does not hold are dropped (#870)
         source_types = table.column("_source_type")
         source_versions = table.column("_source_version")
         n_before = table.num_rows
@@ -393,21 +600,9 @@ def build_ucdp_v1(
             )
             table = table.filter(keep)
 
-        # (c) For .9 sources: keep only the latest version
-        source_types = table.column("_source_type")
-        source_versions = table.column("_source_version")
-        dot9_mask = pc.equal(source_types, "dot9")
-        dot9_versions = pc.filter(source_versions, dot9_mask)
-        if len(dot9_versions) > 0:
-            latest_dot9 = max(
-                dot9_versions.unique().to_pylist(),
-                key=_parse_version,
-            )
-            keep = pc.or_(
-                pc.not_equal(source_types, "dot9"),
-                pc.equal(source_versions, latest_dot9),
-            )
-            table = table.filter(keep)
+        # (c) For each start month, the newest .9 release covering it
+        # decides: older .9 rows and withdrawn candidate rows go (#870).
+        table = _keep_what_the_covering_dot9_holds(table)
 
         n_stale = n_before - table.num_rows
         if n_stale > 0:
