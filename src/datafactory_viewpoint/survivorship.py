@@ -69,8 +69,11 @@ def annual_wins(versions: list[dict]) -> dict:
     candidate version wins.
 
     While the UCDP builder filters stale versions, its step (c) has
-    already left one version per event, so this choice decides nothing
-    there (ADR-023, amendment of 2026-12-24, #870); it matters only with
+    already kept only each event's latest version (ADR-023, amendment of
+    2026-12-24, #870), so this choice decides only between rows left side
+    by side: two rows of one release with the same start month, or annual
+    rows of releases whose names cannot be ordered (step a0 then
+    supersedes nothing). Otherwise it matters with
     ``filter_stale_versions=False``.
     """
     annuals = [
@@ -97,8 +100,11 @@ def dot9_wins(versions: list[dict]) -> dict:
     content). Last resort: latest individual candidate version.
 
     While the UCDP builder filters stale versions, its step (c) has
-    already left one version per event, so this choice decides nothing
-    there (ADR-023, amendment of 2026-12-24, #870); it matters only with
+    already kept only each event's latest version (ADR-023, amendment of
+    2026-12-24, #870), so this choice decides only between rows left side
+    by side: two rows of one release with the same start month, or annual
+    rows of releases whose names cannot be ordered (step a0 then
+    supersedes nothing). Otherwise it matters with
     ``filter_stale_versions=False``.
     """
     annuals = [

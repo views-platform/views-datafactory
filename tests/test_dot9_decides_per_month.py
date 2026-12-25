@@ -1289,7 +1289,7 @@ def test_warns_that_another_strategy_chooses_nothing_with_stale_filtering(
     )
     with caplog.at_level("WARNING"):
         build_ucdp_v1(config)
-    assert "'annual_wins' chooses nothing" in caplog.text
+    assert "'annual_wins' chooses almost nothing" in caplog.text
 
 
 def test_a_latest_version_step_b_drops_for_its_missing_end_date_ends_the_event(
@@ -1309,3 +1309,45 @@ def test_a_latest_version_step_b_drops_for_its_missing_end_date_ends_the_event(
     out, entry = _build(tmp_path, events)
     assert 118 not in set(out.column("id").to_pylist())
     assert entry["n_withdrawn_by_newer_dot9"] == 1
+
+
+# ---- Seventh review (2026-12-25) ----
+
+
+def test_a_null_id_is_not_annual_held_when_an_annual_row_has_a_null_id() -> None:
+    """`is_in` matches a null against a null in the value set. A candidate
+    row with no id, from 2019 (outside every window), must not be taken
+    as held by an annual release because an annual row also lacks an id:
+    it is left alone, not dropped as an older version."""
+    events = [*_filler(), _event(0, "annual", "26.1", "2019-05-01"),
+              _event(0, "candidate", "19.0.6", "2019-06-01")]
+    events[-2]["id"] = None
+    events[-1]["id"] = None
+    versions = _step_c(pa.Table.from_pylist(events))
+    assert versions.older.to_pylist()[-1] is False
+    assert versions.withdrawn.to_pylist()[-1] is False
+
+
+def test_a_latest_version_ending_on_the_annual_cutoff_day_ends_the_event(
+    tmp_path: Path,
+) -> None:
+    """The annual period runs through 2025-12-31. Event 119's latest
+    version (26.9.11) ends exactly that day and the annual release lacks
+    it: step (b) drops it, so the event goes and its January candidate row
+    counts as withdrawn. Event 120's latest version ends one day later: it
+    is kept, and its candidate row counts as an older version."""
+    events = [
+        *_filler(),
+        _event(9400, "annual", "26.1", "2025-12-31"),
+        _event(119, "candidate", "26.0.1", "2026-01-10"),
+        _event(119, "dot9", NEWEST, "2025-12-31", "2025-12-31"),
+        _event(120, "candidate", "26.0.1", "2026-01-11"),
+        _event(120, "dot9", NEWEST, "2025-12-31", "2026-01-01"),
+    ]
+    out, entry = _build(tmp_path, events)
+    kept = set(out.column("id").to_pylist())
+    assert 119 not in kept
+    assert 120 in kept
+    assert entry["n_withdrawn_by_newer_dot9"] == 1
+    # The 20 filler candidate rows and event 120's candidate row.
+    assert entry["n_older_versions_dropped"] == 21

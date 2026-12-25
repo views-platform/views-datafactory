@@ -279,9 +279,11 @@ the fix.
   2026-12-25. Within one release, the row with the later start month is the latest. A candidate
   release newer by month than every .9 release holding the id therefore wins over an older .9
   release: the latest version wins. **While stale filtering is on, the survivorship strategy
-  therefore chooses nothing**: the docstrings of `dot9_wins` and `annual_wins` and the profiles say
-  so, and the build warns when a configuration names another strategy than `dot9_wins` together
-  with stale filtering.
+  therefore chooses almost nothing**: only between rows step (c) leaves side by side (two rows of
+  one release with the same start month, or annual rows of releases whose names cannot be ordered,
+  when step a0 supersedes nothing). The docstrings of `dot9_wins` and `annual_wins` and the
+  profiles say so, and the build warns when a configuration names another strategy than
+  `dot9_wins` together with stale filtering.
 - **A .9 release is newer than the candidate release of its own month.** 26.9.11 judges 26.0.11.
   Evidence: all 2,211 events of 26.0.11 are in 26.9.11 (checked 2026-12-24); on all 72 local and
   downloaded pairs `YY.0.M` and `YY.9.M` (2020 to 26.0.11) no candidate event was missing from its

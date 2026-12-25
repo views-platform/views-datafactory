@@ -5,11 +5,20 @@ survivorship rules, temporal and spatial distribution, then
 writes a single Parquet with one row per event-month-cell.
 
 Processing order:
-1. Stale-version filtering (configurable via filter_stale_versions)
-2. Survivorship — one winner per event id (strategy via config).
-   The temporal and spatial weights are built from the winners that
-   pass the filters of step 5: one row per event, the row the
-   viewpoint emits (#863, #688)
+1. Stale-version filtering (configurable via filter_stale_versions):
+   the latest annual release supersedes older ones (a0); candidate and
+   .9 rows of events no annual release holds are dropped inside the
+   annual period (a, b); then, per event id (c, #870): the latest version
+   is chosen among the rows as read, the event is withdrawn when step (b)
+   drops that version or the newest .9 release strictly newer than its
+   latest dated version, covering that version's start month, does not
+   hold it, and a kept event keeps only the rows of its latest version
+   (an annual-held event its annual rows)
+2. Survivorship — one winner per event id (strategy via config). After
+   step 1 it chooses only where an event still has several rows. The
+   temporal and spatial weights are built from the winners that pass the
+   filters of step 5: one row per event, the row the viewpoint emits
+   (#863, #688)
 3. Temporal distribution — expand summary events (strategy via
    config, with optional per-source-type overrides)
 4. Spatial distribution — expand imprecise events across polygon
@@ -251,7 +260,7 @@ def _refuse_unreadable_names(
     """
     types = table.column("_source_type")
     ids = table.column("id")
-    not_annual = pc.invert(pc.is_in(ids, value_set=annual_ids))
+    not_annual = pc.invert(pc.is_in(ids, value_set=annual_ids, skip_nulls=True))
     for kind, names in unreadable.items():
         if not names:
             continue
@@ -478,7 +487,9 @@ def _withdrawn_and_older_versions(
     is_dot9 = pc.equal(types, "dot9")
     is_candidate = pc.equal(types, "candidate")
     could_be_judged = pc.or_(is_dot9, is_candidate)
-    in_annual = pc.is_in(ids, value_set=annual_ids)
+    # `skip_nulls`: a null id is held by no annual release, even when an
+    # annual row has a null id too.
+    in_annual = pc.is_in(ids, value_set=annual_ids, skip_nulls=True)
     annual_held = pc.and_(could_be_judged, in_annual)
     decidable = pc.and_(could_be_judged, pc.invert(in_annual))
     pre_ids = before_annual.column("id")
@@ -530,7 +541,7 @@ def _withdrawn_and_older_versions(
     # latest dated version.
     pre_contender = pc.fill_null(pc.and_(
         pc.is_valid(pre_ids),
-        pc.invert(pc.is_in(pre_ids, value_set=annual_ids)),
+        pc.invert(pc.is_in(pre_ids, value_set=annual_ids, skip_nulls=True)),
     ), False)
     pre_code = pc.fill_null(pc.add(before_annual.column("start"), 1), 0)
     pre_version_key = pc.add(pc.multiply(pre_rank, START_SPACE), pre_code)
@@ -792,6 +803,10 @@ def build_ucdp_v1(
 ) -> ViewpointResult:
     """Build UCDP viewpoint v1 from a consolidated event store.
 
+    The steps are listed in the module docstring; stale-version
+    filtering, step (c) included, is described in ADR-023 and its
+    amendment of 2026-12-24 (#870).
+
     Uses sorted-group processing to avoid materializing all events
     as Python dicts simultaneously: rows become dicts one event group,
     or one batch of winners, at a time. The output is still accumulated
@@ -870,10 +885,15 @@ def build_ucdp_v1(
         #       ones for the span it covers (#595)
         #   a) Determining the annual's temporal coverage
         #   b) Dropping candidate/.9 rows whose event id doesn't
-        #      appear in the annual
-        #   c) Dropping a candidate or .9 row when the newest .9
-        #      release at least as new that covers its start month
-        #      holds no row with its id (#870)
+        #      appear in the annual, inside the annual period
+        #   c) Deciding per event id (#870): its latest version is
+        #      chosen among the rows as read, before a0 and b; the
+        #      event is withdrawn, every row, when step (b) drops that
+        #      version, or when the newest .9 release strictly newer
+        #      than its latest dated version and covering that
+        #      version's start month does not hold it; a kept event
+        #      keeps only its latest version's rows, an annual-held
+        #      event its annual rows
         source_types = table.column("_source_type")
         source_versions = table.column("_source_version")
         n_before = table.num_rows
@@ -1093,9 +1113,9 @@ def build_ucdp_v1(
         # version's start month no longer holds it; a kept event keeps
         # only its latest version, so the row the rule read is the row
         # the viewpoint emits (#870).
-        annual_id_array = pc.filter(
+        annual_id_array = pc.drop_null(pc.filter(
             table.column("id"), pc.equal(table.column("_source_type"), "annual"),
-        ).unique()
+        ).unique())
         _refuse_unreadable_names(table, annual_id_array, {
             "dot9": unreadable_dot9, "candidate": unreadable_candidates,
         })
@@ -1157,13 +1177,15 @@ def build_ucdp_v1(
     # Look up strategies
     survivorship_fn = get_survivorship(config.survivorship_strategy)
     if config.filter_stale_versions and config.survivorship_strategy != "dot9_wins":
-        # Step (c) has already left one version per event (#870), so the
-        # strategy chooses nothing; say so rather than let a profile imply
-        # that its choice matters.
+        # Step (c) has already chosen each event's version (#870), so the
+        # strategy chooses only between rows step (c) leaves side by side;
+        # say so rather than let a profile imply that its choice matters.
         logger.warning(
-            "Survivorship strategy %r chooses nothing while stale filtering is "
-            "on: step (c) keeps one version per event (ADR-023, amendment of "
-            "2026-12-24)",
+            "Survivorship strategy %r chooses almost nothing while stale "
+            "filtering is on: step (c) keeps only each event's latest version "
+            "(ADR-023, amendment of 2026-12-24). It still picks between rows "
+            "left side by side: two rows of one release with the same start "
+            "month, or annual rows of releases whose names cannot be ordered",
             config.survivorship_strategy,
         )
     distribution_fn = get_distribution(config.distribution_strategy)
