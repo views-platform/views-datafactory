@@ -67,6 +67,14 @@ def annual_wins(versions: list[dict]) -> dict:
     Survivorship rule per ADR-015: annual is authoritative for
     months it covers. For the trailing window, the latest
     candidate version wins.
+
+    While the UCDP builder filters stale versions, its step (c) has
+    already kept only each event's latest version (ADR-023, amendment of
+    2026-12-24, #870), so this choice decides only between rows left side
+    by side: two rows of one release with the same start month, or annual
+    rows of releases whose names cannot be ordered (step a0 then
+    supersedes nothing). Otherwise it matters with
+    ``filter_stale_versions=False``.
     """
     annuals = [
         v for v in versions if v.get("_source_type") == "annual"
@@ -90,6 +98,14 @@ def dot9_wins(versions: list[dict]) -> dict:
     Prefers annual (authoritative, curated) when available.
     Falls back to .9 (UCDP's own consolidation with exclusive
     content). Last resort: latest individual candidate version.
+
+    While the UCDP builder filters stale versions, its step (c) has
+    already kept only each event's latest version (ADR-023, amendment of
+    2026-12-24, #870), so this choice decides only between rows left side
+    by side: two rows of one release with the same start month, or annual
+    rows of releases whose names cannot be ordered (step a0 then
+    supersedes nothing). Otherwise it matters with
+    ``filter_stale_versions=False``.
     """
     annuals = [
         v for v in versions

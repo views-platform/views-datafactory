@@ -772,7 +772,10 @@ class TestBuildUcdpV1Green:
 
         result = build_ucdp_v1(cfg)
 
-        assert result.n_events_input == 2
+        # Since #870 the candidate row goes in step (c), as an older
+        # version of an event the annual release holds; survivorship would
+        # have discarded it the same way.
+        assert result.n_events_input == 1
         assert result.n_events_output == 1
 
         table = pq.read_table(cfg.output_path)
@@ -1278,11 +1281,23 @@ class TestBuildUcdpV1Beige:
             _config(tmp_path / "control", control_store)
         )
 
-        assert null_result.n_events_input == 2
+        # Since #870 step (c) keeps only an event's latest version, here
+        # the annual row, so the .9 row is dropped there as an older
+        # version. What this test guards is that steps (a0) and (b) do not
+        # drop it first: it must reach step (c) in both stores.
+        def reached_step_c(ledger: Path) -> int:
+            entry = json.loads(ledger.read_text().strip().splitlines()[-1])
+            return int(entry["n_older_versions_dropped"])
+
+        assert null_result.n_events_input == 1
         assert (
             null_result.n_events_input
             == control_result.n_events_input
         )
+        assert reached_step_c(tmp_path / "provenance" / "ledger.jsonl") == 1
+        assert reached_step_c(
+            tmp_path / "control" / "provenance" / "ledger.jsonl"
+        ) == 1
 
     def test_non_numeric_annual_version_blocks_supersession(
         self, tmp_path: Path

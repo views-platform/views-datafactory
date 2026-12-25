@@ -223,3 +223,172 @@ which now carries the first fixtures in the suite with two annual versions prese
 
 The consolidation layer still preserves every vintage (ADR-013, ADR-017). Supersession is a
 viewpoint decision, which is where ADR-013 places it. Nothing is deleted from `data/raw/`.
+
+---
+
+## Amendment 2026-12-24 — a row goes when a newer .9 release covering it withdrew the event (#870)
+
+Decided by the maintainer on 2026-12-24.
+
+**§Decision item 3's rule *Latest .9 only* is replaced.** The annual rules (*Annual coverage
+boundary*, *Within annual period*, and *Latest annual only* from the amendment of 2026-11-17) are
+unchanged and still run first.
+
+### 1. The gap
+
+*Latest .9 only* kept the newest .9 release and never compared candidate rows with it. Survivorship
+(`dot9_wins`) replaces a candidate row only when a .9 or annual row carries the same event id. A
+candidate event that UCDP withdrew, or re-issued under a new id, therefore stayed in the newest
+months. Measured on UCDP's releases downloaded complete on 2026-12-24: candidate releases 26.0.1 to
+26.0.10 held 1,395 events (3,485 deaths, type of violence 1 to 3) that .9 release 26.9.11 does not
+hold, all starting inside its window; Nigeria carried 2,093 of the deaths. The same class of fault
+as #594, which was fixed for annual releases only.
+
+Keeping only the newest .9 release had a second fault. Once the newest window no longer reaches a
+month, that month fell back to candidate releases alone: the withdrawn events returned and the
+events only the .9 release holds disappeared.
+
+### 2. The rule now applied
+
+The rule decides per event id, not per row: judging rows one by one lost events (an older .9
+release withdrawing a candidate row while a newer one held the event as a stray) and kept others
+(an older row surviving because its judge held the id, while that judge's own row had been
+withdrawn by a newer release). Coordinator's decision, 2026-12-25, on the maintainer's approval of
+the fix.
+
+- **A .9 release's window comes from its name.** `YY.9.MM` covers the events that *start* in the 13
+  months ending in month MM of 20YY (`DOT9_WINDOW_MONTHS`). The window is never read from the dates
+  in the file: 26.9.11 holds events ending in December 2026, a month it does not cover.
+- **An event's latest version** is its row from the newest release holding it, chosen among the
+  rows as read, before the annual steps. An annual release outranks every release for its period,
+  as steps a0 and b already ensure; otherwise releases are ordered by the month they complete, and
+  a .9 release outranks the candidate release of its own month.
+- **If step (b) drops that latest version** (it lies in the annual period and no annual release
+  holds the id), the event goes: a newer release placed it where the annual release says it is
+  not. Choosing the latest version after step (b) let a stale older row survive instead.
+- **Its judge** is the newest .9 release strictly newer than the release of its latest *dated*
+  version, whose window covers that version's start month. An event with no dated version is kept.
+- **The event is withdrawn**, every row of it, if and only if a judge exists, the judge holds the id
+  at no start month, and no annual release holds it. What a judge holds is read from its own
+  download, before the annual steps (`_versions_before_annual`); a judge can hold the event when
+  the latest version is undated and its own release is the judge.
+- **A kept event keeps only the rows of its latest version** (an event an annual release holds
+  keeps its annual rows). Every older row of the id is dropped, so the row the rule reads is the row
+  the viewpoint emits; survivorship can no longer pick a stale older .9 row, which `dot9_wins`
+  (any .9 over any candidate) and `annual_wins` (version tuples) could. Coordinator's decision,
+  2026-12-25. Within one release, the row with the later start month is the latest. A candidate
+  release newer by month than every .9 release holding the id therefore wins over an older .9
+  release: the latest version wins. **While stale filtering is on, the survivorship strategy
+  therefore chooses almost nothing**: only between rows step (c) leaves side by side (two rows of
+  one release with the same start month, or annual rows of releases whose names cannot be ordered,
+  when step a0 supersedes nothing). The docstrings of `dot9_wins` and `annual_wins` and the
+  profiles say so, and the build warns when a configuration names another strategy than
+  `dot9_wins` together with stale filtering.
+- **A .9 release is newer than the candidate release of its own month.** 26.9.11 judges 26.0.11.
+  Evidence: all 2,211 events of 26.0.11 are in 26.9.11 (checked 2026-12-24); on all 72 local and
+  downloaded pairs `YY.0.M` and `YY.9.M` (2020 to 26.0.11) no candidate event was missing from its
+  .9 release (checked 2026-12-25). A separate check guards the premise: the build logs how many
+  distinct events of a same-month candidate release its .9 release lacks, and refuses when that is
+  more than 5% of them and at least 20 (`SAME_MONTH_MAX_SHARE`, `SAME_MONTH_MIN_EVENTS`).
+- **Cases the tests pin** (`tests/test_dot9_decides_per_month.py`):
+  - an event a newer .9 release re-dated across a window boundary keeps the newer values;
+  - a stray of the newest .9 release before its window is kept, and so is an older .9 release's
+    event that no newer window covers (the third gate dropped the latter; under the event rule it is
+    the best evidence there is);
+  - a candidate withdrawn by 26.9.11 but held by 26.9.10 is withdrawn with the 26.9.10 row;
+  - an annual-held event is kept;
+  - a same-month candidate is judged by its .9 release;
+  - a candidate release newer than every covering .9 release keeps its events, also when its rows
+    lie after every window, and its row is emitted rather than an older .9 row of the same event;
+  - within one release, the later start month is the latest version;
+  - a candidate row of October 2025 whose event 26.9.10 re-dated to December 2025, where 26.9.11
+    does not hold it, is withdrawn with it (the row rule had kept it);
+  - an event 26.9.11 re-dated into the annual period, where the annual release lacks it, goes (it
+    used to survive through its stale candidate row);
+  - an undated latest version is judged by the event's latest dated version; with none, it is kept;
+  - a same-month candidate and its .9 release dating the event differently emit the .9 row;
+  - an older .9 release that covers a month and lacks an event does not withdraw it when a newer
+    release holds it as a stray there;
+  - a chain of re-dated rows is judged by its latest version;
+  - the newest judge decides, not an older one that held the event;
+  - judges are ordered by the month they complete, not by the text of their names.
+- **The names, dates and ids must be readable where they can matter.** Two .9 names for the same
+  month stop the build. A .9 or candidate name that is not `YY.9.MM` or `YY.0.MM` with a two-digit
+  year stops it when that release has rows the rule must rank (rows left after the annual steps,
+  of events no annual release holds), also in a store with no .9 release; a .9 error names the
+  harvested file. Otherwise the build warns and goes on: such a release ranks nothing.
+  An event id outside 0 to 2**40 on any candidate or .9 row, or in the .9 downloads, stops the
+  build, because the rule packs those ids. On a candidate or .9 row of an event no annual release
+  holds, starting in the span the windows cover, a missing event id or a candidate name that is
+  not `YY.0.MM` stops it; and so does such a row's text start date that does not begin with a
+  zero-padded `YYYY-MM-DD` with a month from 01 to 12 when its year cannot be read or lies in the
+  covered years (inclusive). An odd date on an annual row, on a row of an annual-held event, or on
+  a row from years before every window does not.
+
+Implemented in `_withdrawn_by_a_newer_dot9`, called by `build_ucdp_v1` as step (c), under the
+existing `filter_stale_versions` flag.
+
+Step (c) records its rows apart in the ledger: `n_withdrawn_by_newer_dot9` (rows of withdrawn
+events; rows of events an annual release holds are never counted here) and
+`n_older_versions_dropped` (rows of kept events that are not their latest version); both are
+included in `n_stale_filtered`. Dropping the older versions also keeps memory down: they no longer
+reach survivorship.
+
+### 3. The guard
+
+The rule trusts the .9 download, so a wrong .9 release now deletes real events. Two checks stand in
+front of it:
+
+- The exact-count check in `fetch_paginated` stays a precondition: a .9 download that holds fewer
+  events than UCDP's API reports is refused before it reaches the store.
+- The guard reads each .9 download's health. For each .9 release, the build logs how many distinct
+  events older releases place in its window (counted where it is the newest .9 release at least as
+  new as the older row and covering its month, ids in no annual release, and only events whose
+  latest version is no newer than it, since an event a newer release re-added is not its to lack)
+  and how many of them it does not hold. Events, not rows, so that an event repeated in several candidate releases counts
+  once; the release's own rows are not counted, so its .9-only events cannot dilute the share. It
+  refuses with a `ValueError` when any one judge with at least `MIN_JUDGED_EVENTS` (100) judged
+  events, the newest included, would withdraw more than 30% of them (`MAX_WITHDRAWN_SHARE`). The
+  share is per judge so that events judged by another release cannot hide a truncated newest
+  download. A judge with 10 to 99 judged events refuses above 90% (`SMALL_JUDGE_MIN_EVENTS`,
+  `SMALL_JUDGE_MAX_SHARE`): a release that withdraws nearly everything it judges is broken, and a
+  healthy one withdrawing all 10 of 10 events at the highest complete share (21.5%) happens about
+  once in five million. Below 10 events a share says nothing.
+- Measured shares in events, on complete downloads from UCDP's API (2026-12-24): 26.9.11 judging
+  the 2026 rows of 26.9.1 to 26.9.10 and 26.0.1 to 26.0.11 withdraws 1,527 of 22,636 events
+  (6.7%); on the candidate releases alone, 1,395 of 17,898 (7.8%). Replaying the states of
+  February to June 2026 (annual 25.1, newest .9 release 26.9.2 to 26.9.6), newest judges withdrew
+  11.7% to 15.9%, and older judges, each judging its one oldest month, 9.1% to 21.5%.
+- The laptop's copies of 26.9.1 and 26.9.2, harvested 2026-03-22, each lack the first 1,000 events
+  (one page) that UCDP's API serves. As older judges they withdraw 43.5% and 58.0% of the events
+  they judge, and the bound of 30% refuses both, 8.5 points above the highest complete share. As
+  the newest judge, the short 26.9.2 withdraws 19.1% (against 15.9% complete) and passes: a
+  one-page loss in the newest release is caught by the exact-count check of the download, not by
+  this bound. Shares of 20% to 29% quoted earlier for rows came from the short copies. Whether the
+  server's copies are complete was not checked; they must be checked, or re-harvested with
+  `--force`, before this rule runs there.
+
+### 4. What changes in the output
+
+- **The newest months lose the withdrawn events.** Applied through `build_ucdp_v1` to 26.0.1 to
+  26.0.11 plus 26.9.11, the rule removes exactly the 1,395 events (3,485 deaths), and events
+  starting January to October 2026 then sum to 156,012 deaths before placement, the sum of 26.9.11
+  for type of violence 1 to 3 (159,497 before the change). With all .9 releases 26.9.1 to 26.9.11 in
+  the store, the output differs from the old rule's by exactly those 1,395 events, and no other
+  event changes its values.
+- **Fewer rows reach survivorship.** Each kept event brings only its latest version. On the local
+  store of February 2026, 0.80 million rows reach survivorship instead of 0.89 million (checked
+  2026-12-25, with the bound raised for that measurement only, because the store's own copy of
+  26.9.1 is one page short).
+- **Numbers before 2026 move slightly.** The spatial weights pool every year's precisely located
+  events. 1,197 of the withdrawn events are precisely located, so removing them changes where older
+  imprecise events are spread: cells and admin-1 units shift in every year. Country totals per year
+  do not.
+- **`ucdp_versions.candidate` lists fewer or no releases.** It names only releases that contributed
+  a row to the output, and a candidate row that a .9 row of the same id outranks contributes none.
+  `ucdp_last_complete_month_id` also reads the .9 names, so UCDP's last complete month does not
+  move.
+- **Until the annual release for a year arrives, the store follows the .9 releases, which can be
+  below the final annual release.** For 2024, 2,275 candidate events were missing from the last .9
+  release covering their month; 540 of them are in annual release 25.1 (checked on the local
+  releases, 2026-12-24). The annual release wins its own period as soon as it is harvested.

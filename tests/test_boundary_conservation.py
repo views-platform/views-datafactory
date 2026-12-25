@@ -608,14 +608,16 @@ class TestUcdpViewpointConservation:
             _make_ucdp_event(
                 3,
                 source_type="dot9",
-                source_version="25.0.6",
-                date_start="2023-08-15",
+                source_version="25.9.6",
+                # 25.9.9 covers October 2024 too and decides it (#870),
+                # so this row is stale.
+                date_start="2024-10-15",
             ),
             _make_ucdp_event(
                 4,
                 source_type="dot9",
-                source_version="25.0.9",
-                date_start="2023-09-15",
+                source_version="25.9.9",
+                date_start="2024-09-15",
             ),
         ]
         _write_consolidated(store, events)
@@ -636,6 +638,7 @@ class TestUcdpViewpointConservation:
         )
         assert ledger["n_events_read"] == 4
         n_stale = ledger["n_stale_filtered"]
+        assert n_stale == 1
         assert (
             ledger["n_events_read"]
             == ledger["n_events_input"] + n_stale
