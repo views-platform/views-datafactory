@@ -49,6 +49,7 @@ UCDP is the foundational conflict data source for the VIEWS project and was the 
 - **Candidate revision.** Candidate events are preliminary and may be revised or removed in the next annual release. The consolidation layer preserves all versions; the viewpoint layer chooses which wins.
 - **Geocoding precision.** Events vary in spatial precision from exact coordinates to country centroids. The `where_prec` field encodes this — viewpoints can filter by precision.
 - **Summary events.** Some events span multiple months (`date_start` ≠ `date_end`). Temporal distribution strategies handle this, but the choice of strategy affects results.
+- **Type of violence 4.** UCDP's published types of violence are 1 to 3, but the .9 release can hold events of type 4: UCDP 26.9.11 holds 36, with 1,707 deaths (measured 2026-12-24, issue #872). What type 4 means is not known from our documentation. Every UCDP viewpoint profile drops them (`max_type_of_violence` is 3), and every run's ledger counts them in `filtered_by_reason["max_type_of_violence"]`, as output rows (`rows`) and deaths (`best`), beside the other two filters (`min_priogrid_gid`, `exclude_where_prec`); the three row counts add up to `n_filtered`. The row counts include the rows created by spreading an event over months or cells, so they can exceed the number of events.
 - **Annual lag.** The definitive GED release lags ~6 months behind real-time. Candidate data fills this gap but at lower confidence.
 
 ## Delivery facts (#750)
