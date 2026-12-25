@@ -258,8 +258,11 @@ events only the .9 release holds disappeared.
   window covers the row's start month. Releases are ordered by the month they complete. A .9
   release's own rows can be judged by it.
 - **The row is dropped if and only if** it has a judge, the judge holds no row with that event id at
-  any start month, and the id is in no annual release. Every other row is kept, and survivorship
-  then picks one version per id as before.
+  any start month, and the id is in no annual release. What a judge holds is read from its own
+  download, before the annual steps: if 26.9.11 re-dated an event into the annual period and the
+  annual release lacks it, the annual steps remove the 26.9.11 row, but 26.9.11 still holds the
+  event, so its candidate rows are not withdrawn (`_dot9_rows`). Every other row is kept, and
+  survivorship then picks one version per id as before.
 - **A .9 release is newer than the candidate release of its own month.** 26.9.11 judges 26.0.11.
   Evidence: all 2,211 events of 26.0.11 are in 26.9.11 (checked 2026-12-24), so the same-month
   candidate release adds nothing the .9 release lacks.
@@ -272,21 +275,29 @@ events only the .9 release holds disappeared.
   the id in another month; an id held by several .9 releases is won by the newest, through
   survivorship; a candidate withdrawn by 26.9.11 but held by 26.9.10 is dropped together with the
   26.9.10 row; an annual-held candidate inside a window is kept; a month that has left the newest
-  window is judged by the older .9 release covering it.
+  window is judged by the older .9 release covering it; judges are ordered by the month they
+  complete, not by the text of their names ("26.9.9" sorts after "26.9.11" as text). A candidate
+  row of October 2025 whose judge 26.9.10 holds the event re-dated to December 2025 stays, even
+  though 26.9.11 withdraws the December row: no release covering October 2025 withdrew it.
 - **The names and dates must be readable.** A .9 name that is not `YY.9.MM`, two .9 names for the
-  same month, a candidate name with a row inside a .9 window that is not `YY.0.MM`, or a text start
-  date that does not begin with a zero-padded `YYYY-MM-DD` stops the build with a `ValueError`.
+  same month, a candidate name with a row inside a .9 window that is not `YY.0.MM`, a text start
+  date that does not begin with a zero-padded `YYYY-MM-DD` with a month from 01 to 12, or a row
+  without an event id stops the build with a `ValueError`.
   Non-numeric names are found by the same check as in *Latest annual only* (`_non_numeric`).
 
 Implemented in `_withdrawn_by_a_newer_dot9`, called by `build_ucdp_v1` as step (c), under the
 existing `filter_stale_versions` flag.
 
-**Step (d), for memory only.** Under a survivorship strategy that always prefers the newest .9 row
-of an event (`NEWEST_DOT9_WINS`: `dot9_wins` and `annual_wins`), a .9 row that a newer, not
+**Step (d), for memory only.** Under a survivorship strategy that never lets an older .9 row of an
+event win over a newer one, a .9 row that a newer, not
 withdrawn .9 row of the same event outranks can never win, so it is dropped before survivorship
 (`_outranked_by_a_newer_dot9`). The output file is byte-identical with and without this step
 (tested on re-dated, stray and multi-release events). Steps (c) and (d) are applied in one filter,
-so the table is copied once.
+so the table is copied once. Each strategy declares the property beside its own definition in
+`survivorship.py` (`dot9_wins` and `annual_wins` do); the builder asks
+`prefers_the_newest_dot9`, and a strategy that does not declare it keeps every .9 row. The ledger
+records the two steps' rows apart, as `n_withdrawn_by_newer_dot9` and `n_outranked_by_newer_dot9`;
+both are included in `n_stale_filtered`.
 
 ### 3. The guard
 
@@ -297,18 +308,22 @@ front of it:
   events than UCDP's API reports is refused before it reaches the store.
 - The build logs, for each judge, how many rows it judges (rows it is the judge of, from another
   release, whose id is in no annual release) and how many it drops. It refuses with a `ValueError`
-  when any one judge, the newest included, would drop more than half of the rows it judges
-  (`MAX_WITHDRAWN_SHARE`). The share is per judge so that rows judged by another release cannot hide
-  a truncated newest download. A judge with fewer than `MIN_JUDGED_ROWS` (100) judged rows is not
-  held to the bound, because a share of 2 in 3 is noise.
+  when any one judge with at least `MIN_JUDGED_ROWS` (100) judged rows, the newest included, would
+  drop more than 30% of them (`MAX_WITHDRAWN_SHARE`). The share is per judge so that rows judged by
+  another release cannot hide a truncated newest download. A judge with 10 to 99 judged rows
+  refuses above 90% (`SMALL_JUDGE_MIN_ROWS`, `SMALL_JUDGE_MAX_SHARE`): a release that drops nearly
+  everything it judges is broken, and a healthy one dropping more than 9 of 10 rows at the highest
+  measured rate (17%) happens about once in a million. Below 10 rows a share says nothing.
 - Measured shares, on complete downloads from UCDP's API (2026-12-24): 26.9.11 judging the 2026
   rows of 26.9.1 to 26.9.10 and 26.0.1 to 26.0.11 drops 7,013 of 117,690 rows (6.0%); on the
   candidate rows alone, 1,406 of 18,034 (7.8%). Replaying the states of February to June 2026
   (annual 25.1, newest .9 release 26.9.2 to 26.9.6), every judge stayed between 6.4% and 16.7%.
-- The guard has already found a real truncation. The laptop's copies of 26.9.1 and 26.9.2, harvested
-  2026-03-22, each lack the first 1,000 events (one page) that UCDP's API serves. As judges they drop
-  41.8% and 57.3% of the rows they judge; the bound refuses the second. Whether the server's copies
-  are complete was not checked.
+- The laptop's copies of 26.9.1 and 26.9.2, harvested 2026-03-22, each lack the first 1,000 events
+  (one page) that UCDP's API serves. As judges they drop 41.8% and 57.3% of the rows they judge. The
+  bound of 30% refuses both and lies 13 points above the highest share of a complete download.
+  Shares of 20% to 29% measured earlier came from these short copies and are not evidence. Whether
+  the server's copies are complete was not checked; they must be checked, or re-harvested with
+  `--force`, before this rule runs there.
 
 ### 4. What changes in the output
 

@@ -32,6 +32,8 @@ import pytest
 from datafactory_viewpoint.builders.ucdp_v1 import (
     MAX_WITHDRAWN_SHARE,
     MIN_JUDGED_ROWS,
+    SMALL_JUDGE_MAX_SHARE,
+    SMALL_JUDGE_MIN_ROWS,
     _start_months,
     _withdrawn_by_a_newer_dot9,
     build_ucdp_v1,
@@ -235,7 +237,7 @@ def test_stray_of_the_newest_dot9_before_its_window_is_kept(
         _event(22, "dot9", "26.9.9", "2025-09-20"),
     ]
     out, _ = _build(tmp_path, events)
-    assert set(out.column("id").to_pylist()) - set(FILLER_IDS) == {21, 22}
+    assert set(out.column("id").to_pylist()) == set(FILLER_IDS) | {21, 22}
     assert _row_of(out, 21)["best"] == 8
 
 
@@ -343,55 +345,90 @@ def _unjudged(first_id: int, n: int) -> list[dict]:
     return rows
 
 
-def test_bound_is_at_the_level_the_brief_set() -> None:
-    assert MAX_WITHDRAWN_SHARE == 0.5
+def test_bounds_are_where_the_measurements_put_them() -> None:
+    assert MAX_WITHDRAWN_SHARE == 0.30
     assert MIN_JUDGED_ROWS == 100
+    assert (SMALL_JUDGE_MIN_ROWS, SMALL_JUDGE_MAX_SHARE) == (10, 0.9)
 
 
-def test_a_realistic_share_of_30_percent_does_not_refuse(
+def test_a_share_above_every_complete_download_does_not_refuse(
     tmp_path: Path,
 ) -> None:
-    """The highest share measured for a single release after 2023 was
-    29%. 42 of 140 judged rows (30%) must build."""
-    events = _judged(1000, 98, 42)
+    """Complete downloads dropped at most 16.7%; 35 of 140 (25%) builds."""
+    events = _judged(1000, 105, 35)
     out, _ = _build(tmp_path, events)
-    assert out.num_rows == 98
+    assert out.num_rows == 105
 
 
-def test_exactly_half_does_not_refuse(tmp_path: Path) -> None:
-    events = _judged(1000, 60, 60)
+def test_exactly_the_bound_does_not_refuse(tmp_path: Path) -> None:
+    events = _judged(1000, 70, 30)
     out, _ = _build(tmp_path, events)
-    assert out.num_rows == 60
+    assert out.num_rows == 70
 
 
-def test_refuses_just_above_half_beside_unjudged_rows(tmp_path: Path) -> None:
-    """61 of the 120 rows 26.9.11 judges are missing from it (51%). 600
+def test_refuses_just_above_the_bound_at_exactly_100_judged_rows(
+    tmp_path: Path,
+) -> None:
+    events = _judged(1000, 69, 31)
+    with pytest.raises(ValueError, match=r"26\.9\.11 would drop 31 of the 100"):
+        _build(tmp_path, events)
+
+
+def test_refuses_a_one_page_short_judge(tmp_path: Path) -> None:
+    """The laptop's copy of 26.9.1, one page short, dropped 41.8%."""
+    events = _judged(1000, 58, 42)
+    with pytest.raises(ValueError, match=r"would drop 42 of the 100"):
+        _build(tmp_path, events)
+
+
+def test_refuses_above_the_bound_beside_unjudged_rows(tmp_path: Path) -> None:
+    """40 of the 120 rows 26.9.11 judges are missing from it (33%). 600
     rows nothing judges stand beside them; dividing by all candidate rows
     would give 6% and let a truncated download through."""
-    events = _judged(1000, 59, 61) + _unjudged(5000, 200)
-    with pytest.raises(ValueError, match=r"26\.9\.11 would drop 61 of the 120"):
+    events = _judged(1000, 80, 40) + _unjudged(5000, 200)
+    with pytest.raises(ValueError, match=r"26\.9\.11 would drop 40 of the 120"):
         _build(tmp_path, events)
 
 
 def test_refuses_for_an_older_judge_hidden_by_the_newest(
     tmp_path: Path,
 ) -> None:
-    """26.9.10 judges 120 rows of October 2025 and drops 70 (58%); 26.9.11
+    """26.9.10 judges 120 rows of October 2025 and drops 40 (33%); 26.9.11
     judges 1,000 rows and drops none. One share over all judged rows would
-    be 6%; the share per judge refuses."""
+    be 4%; the share per judge refuses."""
     events = (
-        _judged(1000, 50, 70, version="25.0.10", month="2025-10-03",
+        _judged(1000, 80, 40, version="25.0.10", month="2025-10-03",
                 judge="26.9.10")
         + _judged(3000, 1000, 0)
     )
-    with pytest.raises(ValueError, match=r"26\.9\.10 would drop 70 of the 120"):
+    with pytest.raises(ValueError, match=r"26\.9\.10 would drop 40 of the 120"):
         _build(tmp_path, events)
 
 
-def test_few_judged_rows_do_not_refuse(tmp_path: Path) -> None:
-    """Below ``MIN_JUDGED_ROWS`` a share is noise."""
-    events = _judged(1000, 0, MIN_JUDGED_ROWS - 1)
-    events.append(_event(9100, "dot9", NEWEST, "2026-01-01"))
+def _one_dot9_row() -> list[dict]:
+    return [_event(9100, "dot9", NEWEST, "2026-01-01")]
+
+
+def test_a_small_judge_refuses_when_it_drops_nearly_everything(
+    tmp_path: Path,
+) -> None:
+    """10 judged rows, all dropped: above 90%."""
+    events = _judged(1000, 0, SMALL_JUDGE_MIN_ROWS) + _one_dot9_row()
+    with pytest.raises(ValueError, match=r"would drop 10 of the 10 .*90%"):
+        _build(tmp_path, events)
+
+
+def test_a_small_judge_at_90_percent_builds(tmp_path: Path) -> None:
+    events = _judged(1000, 1, 9) + _one_dot9_row()
+    out, _ = _build(tmp_path, events)
+    assert sorted(out.column("id").to_pylist()) == [1000, 9100]
+
+
+def test_fewer_than_ten_judged_rows_are_held_to_no_bound(
+    tmp_path: Path,
+) -> None:
+    """Below ``SMALL_JUDGE_MIN_ROWS`` a share says nothing: 9 of 9 build."""
+    events = _judged(1000, 0, SMALL_JUDGE_MIN_ROWS - 1) + _one_dot9_row()
     out, _ = _build(tmp_path, events)
     assert out.column("id").to_pylist() == [9100]
 
@@ -560,7 +597,7 @@ def test_dropping_outranked_dot9_rows_leaves_the_output_byte_identical(
     with_step, entry_with = build("with")
     monkeypatch.setattr(
         builder, "_outranked_by_a_newer_dot9",
-        lambda table, withdrawn: pc.and_(withdrawn, pc.invert(withdrawn)),
+        lambda table, withdrawn, months: pc.and_(withdrawn, pc.invert(withdrawn)),
     )
     without_step, entry_without = build("without")
 
@@ -568,3 +605,153 @@ def test_dropping_outranked_dot9_rows_leaves_the_output_byte_identical(
         "premise: the step drops rows on this fixture"
     )
     assert with_step == without_step
+
+
+# ---- Second review (2026-12-25) ----
+
+
+def test_judges_are_ordered_by_month_not_by_the_text_of_their_names(
+    tmp_path: Path,
+) -> None:
+    """As text "26.9.9" sorts after "26.9.11". 26.9.11 is the newer judge of
+    March 2026; it withdrew event 71, which older 26.9.9 still holds."""
+    events = [
+        *_filler(),
+        _event(71, "candidate", "26.0.3", "2026-03-03"),
+        _event(71, "dot9", "26.9.9", "2026-03-03"),
+    ]
+    out, _ = _build(tmp_path, events)
+    assert set(out.column("id").to_pylist()) == set(FILLER_IDS)
+
+
+def test_a_healthy_newest_judge_beside_an_older_release_does_not_refuse(
+    tmp_path: Path,
+) -> None:
+    """26.9.11 judges 151 rows, holds 150, and withdraws the one 26.9.9-only
+    event: under 1%. Read as text, 26.9.9 would judge them and drop all."""
+    events = _judged(1000, 150, 0, month="2026-03-01")
+    events.append(_event(9300, "dot9", "26.9.9", "2026-03-02"))
+    out, _ = _build(tmp_path, events)
+    assert sorted(out.column("id").to_pylist()) == list(range(1000, 1150))
+
+
+def test_judge_holds_the_id_in_another_month(tmp_path: Path) -> None:
+    """Candidate 25.0.10 has event 60 in October 2025. Its judge is 26.9.10,
+    the newest .9 release covering October 2025 (26.9.11 starts in
+    November). 26.9.10 holds event 60, re-dated to December 2025, so the
+    candidate row stays. 26.9.11 judges that December row and does not hold
+    the event, so the 26.9.10 row goes. The intended answer: event 60
+    survives with the candidate's values, because no release that covers
+    October 2025 withdrew it."""
+    events = [
+        *_filler(),
+        _event(60, "candidate", "25.0.10", "2025-10-05", best=3),
+        _event(60, "dot9", "26.9.10", "2025-12-05", best=4),
+        _event(9200, "dot9", "26.9.10", "2025-10-01"),
+    ]
+    out, _ = _build(tmp_path, events)
+    assert _row_of(out, 60)["best"] == 3
+
+
+def test_a_row_without_a_start_date_is_not_judged() -> None:
+    rows = [
+        {"id": 1, "_source_type": "candidate", "_source_version": "26.0.11",
+         "date_start": None, "date_end": None},
+        {"id": 2, "_source_type": "dot9", "_source_version": NEWEST,
+         "date_start": "2026-03-01", "date_end": "2026-03-01"},
+    ]
+    table = pa.Table.from_pylist(rows)
+    assert _withdrawn_by_a_newer_dot9(table).to_pylist() == [False, False]
+
+
+def test_a_judge_holds_what_its_download_held_before_the_annual_steps(
+    tmp_path: Path,
+) -> None:
+    """26.9.11 re-dated event 61 to October 2025, inside the annual period
+    of 26.1 (through December 2025), and 26.1 lacks it: step (b) removes
+    the 26.9.11 row. 26.9.11 still held the event, so the candidate row in
+    January 2026 is not withdrawn, and the event does not vanish."""
+    events = [
+        *_filler(),
+        _event(9400, "annual", "26.1", "2025-12-31"),
+        _event(61, "dot9", NEWEST, "2025-10-20", best=6),
+        _event(61, "candidate", "26.0.1", "2026-01-15", best=5),
+    ]
+    out, _ = _build(tmp_path, events)
+    assert _row_of(out, 61)["best"] == 5
+
+
+@pytest.mark.parametrize("start", ["2026-00-10", "2026-13-01", "2026-99-01"])
+def test_refuses_a_start_date_with_no_calendar_month(
+    tmp_path: Path, start: str,
+) -> None:
+    events = [*_filler(), _event(62, "candidate", "26.0.3", start)]
+    with pytest.raises(ValueError, match="month from 01 to 12"):
+        _build(tmp_path, events)
+
+
+def test_refuses_rows_without_an_event_id() -> None:
+    rows = [
+        {"id": None, "_source_type": "candidate", "_source_version": "26.0.3",
+         "date_start": "2026-03-01", "date_end": "2026-03-01"},
+        {"id": 2, "_source_type": "dot9", "_source_version": NEWEST,
+         "date_start": "2026-03-01", "date_end": "2026-03-01"},
+    ]
+    with pytest.raises(ValueError, match="1 UCDP row.* no event id"):
+        _withdrawn_by_a_newer_dot9(pa.Table.from_pylist(rows))
+
+
+def test_refuses_a_store_whose_ids_are_all_missing() -> None:
+    table = pa.table({
+        "id": pa.array([None, None], pa.int64()),
+        "_source_type": ["candidate", "dot9"],
+        "_source_version": ["26.0.3", NEWEST],
+        "date_start": ["2026-03-01", "2026-03-01"],
+        "date_end": ["2026-03-01", "2026-03-01"],
+    })
+    with pytest.raises(ValueError, match="no event id"):
+        _withdrawn_by_a_newer_dot9(table)
+
+
+def test_the_ledger_counts_withdrawn_and_outranked_rows_apart(
+    tmp_path: Path,
+) -> None:
+    out, entry = _build(tmp_path, _mixed_store())
+    withdrawn = entry["n_withdrawn_by_newer_dot9"]
+    outranked = entry["n_outranked_by_newer_dot9"]
+    # Withdrawn: candidate 55 and the 26.9.10 rows of 55 and 57. The older
+    # .9 rows of 50 are held by their judge, 26.9.11, in another month.
+    assert withdrawn == 3
+    assert outranked > 0
+    assert withdrawn + outranked <= entry["n_stale_filtered"]
+
+
+def test_a_strategy_not_marked_as_preferring_the_newest_dot9_skips_step_d(
+    tmp_path: Path,
+) -> None:
+    """Step (d) is safe only for a strategy that never lets an older .9 row
+    win. One that is not marked in survivorship.py keeps every .9 row."""
+    from datafactory_viewpoint import survivorship
+
+    def unmarked(versions: list[dict]) -> dict:
+        return survivorship.dot9_wins(versions)
+
+    survivorship._registry.register("test_unmarked_870", unmarked)
+    try:
+        assert survivorship.prefers_the_newest_dot9("dot9_wins")
+        assert not survivorship.prefers_the_newest_dot9("test_unmarked_870")
+        store = tmp_path / "store.parquet"
+        pq.write_table(pa.Table.from_pylist(_mixed_store()), store)
+        config = ViewpointConfig(
+            consolidated_path=store,
+            output_path=tmp_path / "viewpoint.parquet",
+            ledger_path=tmp_path / "ledger.jsonl",
+            survivorship_strategy="test_unmarked_870",
+            spatial_distribution_strategy="passthrough",
+        )
+        build_ucdp_v1(config)
+        entry = json.loads(config.ledger_path.read_text().strip())
+        assert entry["n_outranked_by_newer_dot9"] == 0
+        assert entry["n_withdrawn_by_newer_dot9"] == 3
+    finally:
+        survivorship._registry.entries.pop("test_unmarked_870")

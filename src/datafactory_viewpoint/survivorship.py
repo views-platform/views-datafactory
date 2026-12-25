@@ -27,7 +27,34 @@ _registry: Registry[Callable[[list[dict]], dict]] = Registry(
     "survivorship strategy"
 )
 
-__all__ = ["get_survivorship", "annual_wins", "dot9_wins"]
+__all__ = [
+    "get_survivorship", "prefers_the_newest_dot9", "annual_wins", "dot9_wins",
+]
+
+#: Strategies under which, among the .9 rows of one event, only the
+#: newest .9 release can win. Marked beside each strategy with
+#: :func:`_newest_dot9_wins`; read by the UCDP builder, which may then
+#: drop older .9 rows before survivorship without changing the output
+#: (#870).
+_NEWEST_DOT9_WINS: set[Callable[[list[dict]], dict]] = set()
+
+
+def _newest_dot9_wins(
+    fn: Callable[[list[dict]], dict],
+) -> Callable[[list[dict]], dict]:
+    """Mark a strategy as never preferring an older .9 row of an event."""
+    _NEWEST_DOT9_WINS.add(fn)
+    return fn
+
+
+def prefers_the_newest_dot9(name: str) -> bool:
+    """Whether strategy ``name`` never lets an older .9 row of an event win
+    over a newer one. A strategy that is not marked answers no.
+
+    Raises:
+        KeyError: If the strategy name is not registered.
+    """
+    return get_survivorship(name) in _NEWEST_DOT9_WINS
 
 
 def get_survivorship(name: str) -> Callable[[list[dict]], dict]:
@@ -61,6 +88,7 @@ def _parse_version(version_str: str) -> tuple[int, ...]:
 
 
 @_registry.decorator("annual_wins")
+@_newest_dot9_wins  # the highest version wins; a newer .9 is higher
 def annual_wins(versions: list[dict]) -> dict:
     """Pick annual if available, else latest candidate by version.
 
@@ -84,6 +112,7 @@ def annual_wins(versions: list[dict]) -> dict:
 
 
 @_registry.decorator("dot9_wins")
+@_newest_dot9_wins  # without an annual row, the newest .9 row wins
 def dot9_wins(versions: list[dict]) -> dict:
     """Annual > .9 > candidate. Production-parity survivorship.
 
