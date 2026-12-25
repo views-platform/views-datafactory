@@ -239,6 +239,7 @@ disallow_any_generics = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -q -p pytester"
+tmp_path_retention_policy = "failed"
 markers = [
     "falsification: empirical data finding — skipped unless --run-falsification is passed",
     "consumer: purple_alien parity tests — skipped unless --run-consumer is passed",
