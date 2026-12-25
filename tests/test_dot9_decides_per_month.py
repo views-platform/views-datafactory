@@ -1,43 +1,50 @@
-"""The newest .9 release covering a month decides that month (#870).
+"""A row goes when a newer .9 release covering it withdrew the event (#870).
 
 UCDP's .9 release ``YY.9.MM`` holds the events that start in the 13
-months ending in month MM of 20YY. Within a month it covers, it is
-UCDP's current word: a candidate event it does not hold has been
-withdrawn or re-issued under a new id. Before #870 the stale-version
-filter kept only the newest .9 release and never compared candidate
-rows with it, so withdrawn candidate events stayed in the newest months
-(1,395 events, 3,485 deaths in January–October 2026).
+months ending in month MM of 20YY. Before #870 the stale-version filter
+kept only the newest .9 release and never compared candidate rows with
+it, so candidate events UCDP had withdrawn, or re-issued under a new id,
+stayed in the newest months (1,395 events, 3,485 deaths in January to
+October 2026).
 
-The rule, per start month: the newest .9 release whose window covers
-the month decides. A candidate row there survives only if its event id
-is in that release, or if its candidate release is newer than that
-release. A .9 row there survives only if it comes from that release.
-Coverage is read from the release name and the event's start date,
-never from the dates found in the file.
+The rule, judged by event id. For a row from release X (candidate
+``YY.0.m`` or .9 ``YY.9.M``), its judge is the newest .9 release at least
+as new as X whose window covers the row's start month; a .9 release is
+newer than the candidate release of the same month. The row is dropped
+if and only if it has a judge, the judge holds no row with that id at
+any start month, and the id is in no annual release. Survivorship
+(``dot9_wins``) then picks one version per id.
 
-Each test builds the viewpoint end to end on a small store and reads
-which event ids reach the output.
+Most tests build the viewpoint end to end on a small store and read
+which event ids, and which values, reach the output.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from datafactory_viewpoint.builders.ucdp_v1 import build_ucdp_v1
+from datafactory_viewpoint.builders.ucdp_v1 import (
+    MAX_WITHDRAWN_SHARE,
+    MIN_JUDGED_ROWS,
+    _drop_what_a_newer_dot9_withdrew,
+    _start_months,
+    build_ucdp_v1,
+)
 from datafactory_viewpoint.viewpoint_config import ViewpointConfig
 
 #: The newest .9 release in most tests. Its window is the 13 start
 #: months November 2025 to November 2026.
-NEWEST_DOT9 = "26.9.11"
+NEWEST = "26.9.11"
 
-#: Events every test carries in both a candidate release and the newest
-#: .9 release, in a covered month. They are never removed, so the share
-#: of covered candidate rows a test removes stays far below the guard.
-FILLER_IDS = range(900, 920)
+#: Events every test carries in candidate 26.0.3 and in the newest .9
+#: release, in March 2026. 26.9.11 judges and holds them, so they are
+#: never dropped and keep each test's dropped share low.
+FILLER_IDS = range(9000, 9020)
 
 
 def _event(
@@ -73,11 +80,12 @@ def _filler() -> list[dict]:
     rows = []
     for event_id in FILLER_IDS:
         rows.append(_event(event_id, "candidate", "26.0.3", "2026-03-01"))
-        rows.append(_event(event_id, "dot9", NEWEST_DOT9, "2026-03-01"))
+        rows.append(_event(event_id, "dot9", NEWEST, "2026-03-01"))
     return rows
 
 
-def _build(tmp_path: Path, events: list[dict]) -> pa.Table:
+def _build(tmp_path: Path, events: list[dict]) -> tuple[pa.Table, dict]:
+    """Build the viewpoint; return the output and the ledger entry."""
     store = tmp_path / "store.parquet"
     pq.write_table(pa.Table.from_pylist(events), store)
     config = ViewpointConfig(
@@ -88,25 +96,34 @@ def _build(tmp_path: Path, events: list[dict]) -> pa.Table:
         spatial_distribution_strategy="passthrough",
     )
     build_ucdp_v1(config)
-    return pq.read_table(config.output_path)
+    entry = json.loads(config.ledger_path.read_text().strip().splitlines()[-1])
+    return pq.read_table(config.output_path), entry
 
 
-def _ids(table: pa.Table) -> set[int]:
-    return set(table.column("id").to_pylist()) - set(FILLER_IDS)
+def _ids(tmp_path: Path, events: list[dict]) -> set[int]:
+    out, _ = _build(tmp_path, events)
+    return set(out.column("id").to_pylist()) - set(FILLER_IDS)
 
 
-def test_candidate_event_the_covering_dot9_withdrew_is_dropped(
-    tmp_path: Path,
-) -> None:
-    """Event 1 is in candidate 26.0.3, starts in March 2026, which
-    26.9.11 covers, and is not in 26.9.11: UCDP withdrew it."""
+def _row_of(out: pa.Table, event_id: int) -> dict:
+    rows = [r for r in out.to_pylist() if r["id"] == event_id]
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+# ---- What the rule drops ----
+
+
+def test_candidate_event_the_judge_withdrew_is_dropped(tmp_path: Path) -> None:
+    """Event 1 starts in March 2026, which 26.9.11 covers; 26.9.11 does
+    not hold it. Event 2 it holds."""
     events = [
         *_filler(),
         _event(1, "candidate", "26.0.3", "2026-03-10"),
         _event(2, "candidate", "26.0.3", "2026-03-11"),
-        _event(2, "dot9", NEWEST_DOT9, "2026-03-11"),
+        _event(2, "dot9", NEWEST, "2026-03-11"),
     ]
-    assert _ids(_build(tmp_path, events)) == {2}
+    assert _ids(tmp_path, events) == {2}
 
 
 def test_candidate_reissued_under_a_new_id_leaves_only_the_dot9_row(
@@ -117,64 +134,59 @@ def test_candidate_reissued_under_a_new_id_leaves_only_the_dot9_row(
     events = [
         *_filler(),
         _event(3, "candidate", "26.0.5", "2026-05-02", best=7),
-        _event(4, "dot9", NEWEST_DOT9, "2026-05-02", best=7),
+        _event(4, "dot9", NEWEST, "2026-05-02", best=7),
     ]
-    out = _build(tmp_path, events)
-    assert _ids(out) == {4}
+    assert _ids(tmp_path, events) == {4}
 
 
-def test_candidate_release_newer_than_the_newest_dot9_keeps_its_events(
+def test_withdrawn_by_the_newest_but_held_by_an_older_dot9_is_dropped(
     tmp_path: Path,
 ) -> None:
-    """Candidate 26.0.12 came out after 26.9.11, so 26.9.11 cannot have
-    withdrawn anything it holds: neither the event in November, which
-    26.9.11 covers, nor the one in December, which it does not."""
+    """26.9.10 still held event 5; 26.9.11, which covers its month and is
+    newer, does not. The judge is 26.9.11 for both rows, so the candidate
+    row and the 26.9.10 row go. A rule that counted an id as held when any
+    .9 release holds it would keep the event."""
     events = [
         *_filler(),
-        _event(5, "candidate", "26.0.12", "2026-11-28"),
-        _event(6, "candidate", "26.0.12", "2026-12-03"),
+        _event(5, "candidate", "26.0.3", "2026-03-20"),
+        _event(5, "dot9", "26.9.10", "2026-03-20"),
     ]
-    assert _ids(_build(tmp_path, events)) == {5, 6}
+    assert _ids(tmp_path, events) == set()
 
 
-def test_event_starting_before_the_window_is_not_covered_by_it(
+def test_same_month_candidate_is_judged_by_the_dot9_of_that_month(
     tmp_path: Path,
 ) -> None:
-    """Event 7 starts in October 2025 and ends in November 2025. 26.9.11
-    covers start months from November 2025, so it says nothing about
-    event 7, and no older .9 release is in the store. A rule reading
-    coverage from end dates would drop it."""
+    """A .9 release is newer than the candidate release of its month:
+    26.9.11 judges candidate 26.0.11, and does not hold event 6."""
     events = [
         *_filler(),
-        _event(7, "candidate", "25.0.10", "2025-10-20", "2025-11-05"),
+        _event(6, "candidate", "26.0.11", "2026-11-05"),
     ]
-    assert _ids(_build(tmp_path, events)) == {7}
+    assert _ids(tmp_path, events) == set()
 
 
-def test_month_left_the_newest_window_is_decided_by_the_older_dot9(
+def test_month_left_the_newest_window_is_judged_by_the_older_dot9(
     tmp_path: Path,
 ) -> None:
-    """October 2025 has left the window of 26.9.11 but is in the window
-    of 26.9.10 (October 2025 to October 2026), which therefore decides
-    it. March 2026 is in both windows, so 26.9.11 decides it."""
+    """October 2025 has left the window of 26.9.11 but is in the window of
+    26.9.10 (October 2025 to October 2026), which judges it."""
     events = [
         *_filler(),
-        # .9-only event of 26.9.10 in October 2025: survives.
+        # .9-only event of 26.9.10 in October 2025: its own release
+        # judges it, so it stays.
         _event(10, "dot9", "26.9.10", "2025-10-15"),
-        # Candidate event 26.9.10 withdrew in October 2025: dropped.
+        # Candidate event 26.9.10 does not hold: dropped.
         _event(11, "candidate", "25.0.10", "2025-10-05"),
-        # Candidate event 26.9.10 holds in October 2025: survives.
+        # Candidate event 26.9.10 holds: stays.
         _event(12, "candidate", "25.0.10", "2025-10-06"),
         _event(12, "dot9", "26.9.10", "2025-10-06"),
-        # A 26.9.10 event in March 2026 that 26.9.11 withdrew: dropped.
-        _event(13, "dot9", "26.9.10", "2026-03-15"),
     ]
-    assert _ids(_build(tmp_path, events)) == {10, 12}
+    assert _ids(tmp_path, events) == {10, 12}
 
 
 def test_missing_end_date_does_not_crash(tmp_path: Path) -> None:
-    """Coverage reads the start date only; a row without an end date is
-    decided like any other."""
+    """The judge is found from the start date; no end date is needed."""
     withdrawn = _event(14, "candidate", "26.0.4", "2026-04-01")
     withdrawn["date_end"] = None
     held = _event(15, "candidate", "26.0.4", "2026-04-02")
@@ -183,30 +195,300 @@ def test_missing_end_date_does_not_crash(tmp_path: Path) -> None:
         *_filler(),
         withdrawn,
         held,
-        _event(15, "dot9", NEWEST_DOT9, "2026-04-02"),
+        _event(15, "dot9", NEWEST, "2026-04-02"),
     ]
-    assert _ids(_build(tmp_path, events)) == {15}
+    assert _ids(tmp_path, events) == {15}
 
 
-def test_refuses_when_the_rule_would_remove_most_covered_candidates(
+# ---- What the rule keeps ----
+
+
+def test_event_redated_across_a_window_boundary_keeps_the_newer_values(
     tmp_path: Path,
 ) -> None:
-    """A .9 download that lost most of its events, or ids renumbered by
-    UCDP, would make the rule delete real events. Here 30 of the 50
-    covered candidate rows are missing from the .9 release."""
-    events = _filler()
-    events += [
-        _event(event_id, "candidate", "26.0.6", "2026-06-01")
-        for event_id in range(100, 130)
+    """26.9.10 had event 20 starting 3 November 2025; 26.9.11 re-dated it
+    to 30 October 2025, a month before its own window. The 26.9.10 row is
+    judged by 26.9.11, which holds the id (in another month), so it stays;
+    the 26.9.11 row has no judge. Survivorship gives 26.9.11's values."""
+    events = [
+        *_filler(),
+        _event(20, "dot9", "26.9.10", "2025-11-03", best=5),
+        _event(20, "dot9", NEWEST, "2025-10-30", best=9),
     ]
-    with pytest.raises(ValueError, match="#870"):
+    out, _ = _build(tmp_path, events)
+    row = _row_of(out, 20)
+    assert (row["date_start"], row["best"]) == ("2025-10-30", 9)
+
+
+def test_stray_of_the_newest_dot9_before_its_window_is_kept(
+    tmp_path: Path,
+) -> None:
+    """26.9.11 holds event 21 starting September 2025, before its window.
+    No release newer than 26.9.11 covers that month, so nothing judges the
+    row, though older 26.9.9 covers September 2025 and holds event 21 with
+    other values. 26.9.9's .9-only event 22 is judged by 26.9.9 itself."""
+    events = [
+        *_filler(),
+        _event(21, "dot9", NEWEST, "2025-09-15", best=8),
+        _event(21, "dot9", "26.9.9", "2025-09-15", best=4),
+        _event(22, "dot9", "26.9.9", "2025-09-20"),
+    ]
+    out, _ = _build(tmp_path, events)
+    assert set(out.column("id").to_pylist()) - set(FILLER_IDS) == {21, 22}
+    assert _row_of(out, 21)["best"] == 8
+
+
+def test_one_id_held_by_two_dot9_releases_gives_the_newest_values(
+    tmp_path: Path,
+) -> None:
+    events = [
+        *_filler(),
+        _event(23, "dot9", "26.9.10", "2026-03-05", best=3),
+        _event(23, "dot9", NEWEST, "2026-03-05", best=6),
+    ]
+    out, _ = _build(tmp_path, events)
+    assert _row_of(out, 23)["best"] == 6
+
+
+def test_annual_held_candidate_inside_a_window_is_kept(tmp_path: Path) -> None:
+    """Event 24 is in annual 26.1 and in candidate 26.0.1, in December 2025,
+    which 26.9.11 covers and does not hold it in. The annual release wins
+    its own period, so the candidate row is not dropped as withdrawn: the
+    ledger counts no stale row."""
+    events = [
+        *_filler(),
+        _event(24, "annual", "26.1", "2025-12-10"),
+        _event(24, "candidate", "26.0.1", "2025-12-10"),
+    ]
+    out, entry = _build(tmp_path, events)
+    assert set(out.column("id").to_pylist()) - set(FILLER_IDS) == {24}
+    assert entry["n_stale_filtered"] == 0
+
+
+def test_candidate_release_newer_than_every_covering_dot9_keeps_its_events(
+    tmp_path: Path,
+) -> None:
+    """Candidate 26.0.12 came out after 26.9.11, so 26.9.11 cannot have
+    withdrawn what it holds: neither the November event, which 26.9.11
+    covers, nor the December one."""
+    events = [
+        *_filler(),
+        _event(25, "candidate", "26.0.12", "2026-11-28"),
+        _event(26, "candidate", "26.0.12", "2026-12-03"),
+    ]
+    assert _ids(tmp_path, events) == {25, 26}
+
+
+def test_candidate_newer_than_the_only_covering_dot9_is_not_judged(
+    tmp_path: Path,
+) -> None:
+    """October 2025 is covered by 26.9.9 but not by 26.9.11. Candidate
+    26.0.10 is newer than 26.9.9, so no release at least as new covers
+    its October 2025 event: it stays, although the newest .9 release is
+    newer than the candidate."""
+    events = [
+        *_filler(),
+        _event(9100, "dot9", "26.9.9", "2025-10-01"),
+        _event(27, "candidate", "26.0.10", "2025-10-12"),
+    ]
+    assert _ids(tmp_path, events) == {9100, 27}
+
+
+def test_event_starting_before_every_window_is_not_judged(
+    tmp_path: Path,
+) -> None:
+    """Event 28 starts in October 2025 and ends in November 2025. 26.9.11
+    covers start months from November 2025 and no older .9 release is in
+    the store. A rule reading coverage from end dates would drop it."""
+    events = [
+        *_filler(),
+        _event(28, "candidate", "25.0.10", "2025-10-20", "2025-11-05"),
+    ]
+    assert _ids(tmp_path, events) == {28}
+
+
+# ---- The guard ----
+
+
+def _judged(first_id: int, n_held: int, n_withdrawn: int,
+            version: str = "26.0.6", month: str = "2026-06-01",
+            judge: str = NEWEST) -> list[dict]:
+    """Candidate rows that ``judge`` judges: ``n_held`` it holds and
+    ``n_withdrawn`` it does not."""
+    rows = []
+    for k in range(n_held):
+        rows.append(_event(first_id + k, "candidate", version, month))
+        rows.append(_event(first_id + k, "dot9", judge, month))
+    for k in range(n_held, n_held + n_withdrawn):
+        rows.append(_event(first_id + k, "candidate", version, month))
+    return rows
+
+
+def _unjudged(first_id: int, n: int) -> list[dict]:
+    """``n`` candidate rows of each kind no .9 release judges or drops:
+    from a release newer than 26.9.11, annual-held, and before every
+    window. The annual rows are dated March 2025, so the annual period
+    ends before the other rows and step (b) keeps them all."""
+    rows = []
+    for k in range(n):
+        rows.append(_event(first_id + k, "candidate", "26.0.12", "2026-11-20"))
+        rows.append(_event(first_id + n + k, "annual", "26.1", "2025-03-01"))
+        rows.append(
+            _event(first_id + n + k, "candidate", "26.0.1", "2025-12-01"),
+        )
+        rows.append(
+            _event(first_id + 2 * n + k, "candidate", "25.0.5", "2025-05-01"),
+        )
+    return rows
+
+
+def test_bound_is_at_the_level_the_brief_set() -> None:
+    assert MAX_WITHDRAWN_SHARE == 0.5
+    assert MIN_JUDGED_ROWS == 100
+
+
+def test_a_realistic_share_of_30_percent_does_not_refuse(
+    tmp_path: Path,
+) -> None:
+    """The highest share measured for a single release after 2023 was
+    29%. 42 of 140 judged rows (30%) must build."""
+    events = _judged(1000, 98, 42)
+    out, _ = _build(tmp_path, events)
+    assert out.num_rows == 98
+
+
+def test_exactly_half_does_not_refuse(tmp_path: Path) -> None:
+    events = _judged(1000, 60, 60)
+    out, _ = _build(tmp_path, events)
+    assert out.num_rows == 60
+
+
+def test_refuses_just_above_half_beside_unjudged_rows(tmp_path: Path) -> None:
+    """61 of the 120 rows 26.9.11 judges are missing from it (51%). 600
+    rows nothing judges stand beside them; dividing by all candidate rows
+    would give 6% and let a truncated download through."""
+    events = _judged(1000, 59, 61) + _unjudged(5000, 200)
+    with pytest.raises(ValueError, match=r"26\.9\.11 would drop 61 of the 120"):
         _build(tmp_path, events)
 
 
-@pytest.mark.parametrize("name", ["26.9.13", "26.9", "26.9.x1"])
+def test_refuses_for_an_older_judge_hidden_by_the_newest(
+    tmp_path: Path,
+) -> None:
+    """26.9.10 judges 120 rows of October 2025 and drops 70 (58%); 26.9.11
+    judges 1,000 rows and drops none. One share over all judged rows would
+    be 6%; the share per judge refuses."""
+    events = (
+        _judged(1000, 50, 70, version="25.0.10", month="2025-10-03",
+                judge="26.9.10")
+        + _judged(3000, 1000, 0)
+    )
+    with pytest.raises(ValueError, match=r"26\.9\.10 would drop 70 of the 120"):
+        _build(tmp_path, events)
+
+
+def test_few_judged_rows_do_not_refuse(tmp_path: Path) -> None:
+    """Below ``MIN_JUDGED_ROWS`` a share is noise."""
+    events = _judged(1000, 0, MIN_JUDGED_ROWS - 1)
+    events.append(_event(9100, "dot9", NEWEST, "2026-01-01"))
+    out, _ = _build(tmp_path, events)
+    assert out.column("id").to_pylist() == [9100]
+
+
+# ---- Names and dates the rule cannot read ----
+
+
+@pytest.mark.parametrize(
+    "name", ["26.9.13", "26.9", "26.9.x1", "26.9.1.1", "26.9.12 "],
+)
 def test_refuses_a_dot9_name_whose_window_cannot_be_read(
     tmp_path: Path, name: str,
 ) -> None:
-    events = [*_filler(), _event(16, "dot9", name, "2026-03-01")]
-    with pytest.raises(ValueError, match="window"):
+    events = [*_filler(), _event(30, "dot9", name, "2026-03-01")]
+    with pytest.raises(ValueError, match=r"not named YY\.9\.MM"):
         _build(tmp_path, events)
+
+
+def test_refuses_two_dot9_names_for_one_month(tmp_path: Path) -> None:
+    events = [*_filler(), _event(31, "dot9", "26.09.11", "2026-03-01")]
+    with pytest.raises(ValueError, match="name the same month"):
+        _build(tmp_path, events)
+
+
+@pytest.mark.parametrize("name", ["26.0.x3", "260301", "26.9.3"])
+def test_refuses_a_candidate_name_inside_a_window(
+    tmp_path: Path, name: str,
+) -> None:
+    events = [*_filler(), _event(32, "candidate", name, "2026-03-01")]
+    with pytest.raises(ValueError, match=r"not named YY\.0\.MM"):
+        _build(tmp_path, events)
+
+
+def test_accepts_an_odd_candidate_name_outside_every_window(
+    tmp_path: Path,
+) -> None:
+    """Nothing judges the row, so its release never needs reading."""
+    events = [*_filler(), _event(33, "candidate", "250301", "2025-03-01")]
+    assert _ids(tmp_path, events) == {33}
+
+
+def test_refuses_a_start_date_that_is_not_zero_padded(tmp_path: Path) -> None:
+    events = [*_filler(), _event(34, "candidate", "26.0.3", "2026-3-01")]
+    with pytest.raises(ValueError, match="zero-padded YYYY-MM-DD"):
+        _build(tmp_path, events)
+
+
+def test_start_months_from_text_dates_and_timestamps_agree() -> None:
+    text = pa.chunked_array([["2026-03-31", "2025-11-01", None]])
+    days = pa.chunked_array([pa.array(
+        [20543, 20393, None], pa.date32(),
+    )])
+    stamps = pa.chunked_array([pa.array(
+        [1774915200, 1761955200, None], pa.timestamp("s", tz="UTC"),
+    )])
+    want = [2026 * 12 + 2, 2025 * 12 + 10, None]
+    assert _start_months(text).to_pylist() == want
+    assert _start_months(days).to_pylist() == want
+    assert _start_months(stamps).to_pylist() == want
+
+
+def test_start_month_of_a_zoned_timestamp_is_its_local_date() -> None:
+    """23:30 on 31 March in New York is already April in UTC."""
+    stamps = pa.chunked_array([pa.array(
+        [1775014200], pa.timestamp("s", tz="America/New_York"),
+    )])
+    assert _start_months(stamps).to_pylist() == [2026 * 12 + 2]
+
+
+def test_a_store_read_in_several_chunks_gives_the_same_result() -> None:
+    """A parquet file read back can come in several chunks per column.
+    The rule must not depend on that: pyarrow 19.0.1's ``if_else`` over a
+    multi-chunk text column returned a corrupt array and changed which
+    rows were dropped on a real store."""
+    events = _filler() + [
+        _event(40, "candidate", "26.0.3", "2026-03-10"),
+        _event(41, "annual", "26.1", "2025-03-01"),
+        _event(42, "candidate", "26.0.12", "2026-11-20"),
+    ] + _judged(1000, 30, 10)
+    rows = [
+        {k: e[k] for k in ("id", "_source_type", "_source_version",
+                           "date_start", "date_end")}
+        for e in events
+    ]
+    whole = pa.Table.from_pylist(rows)
+    halves = pa.concat_tables([
+        whole.slice(0, len(rows) // 2), whole.slice(len(rows) // 2),
+    ])
+    thirds = pa.concat_tables([
+        pa.Table.from_pylist(rows[k::3]) for k in range(3)
+    ])
+    assert halves.column("id").num_chunks == 2
+    want = sorted(
+        _drop_what_a_newer_dot9_withdrew(whole).column("id").to_pylist(),
+    )
+    assert sorted(
+        _drop_what_a_newer_dot9_withdrew(halves).column("id").to_pylist(),
+    ) == want
+    assert sorted(
+        _drop_what_a_newer_dot9_withdrew(thirds).column("id").to_pylist(),
+    ) == want
