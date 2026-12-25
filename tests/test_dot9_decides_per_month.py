@@ -37,7 +37,7 @@ from datafactory_viewpoint.builders.ucdp_v1 import (
     _dot9_release_months,
     _dot9_rows,
     _start_months,
-    _withdrawn_by_a_newer_dot9,
+    _withdrawn_and_older_versions,
     build_ucdp_v1,
 )
 from datafactory_viewpoint.viewpoint_config import ViewpointConfig
@@ -116,14 +116,21 @@ def _row_of(out: pa.Table, event_id: int) -> dict:
     return rows[0]
 
 
-def _withdrawn(table: pa.Table) -> pa.ChunkedArray:
+def _step_c(table: pa.Table):  # type: ignore[no-untyped-def]
     """Step (c) on a table no annual step has touched, given its own .9
-    holdings and checked release months, as the builder does."""
-    holdings = _dot9_rows(table)
-    months = _dot9_release_months(
+    holdings and release months, as the builder does."""
+    starts, unreadable = _start_months(table.column("date_start"))
+    holdings = _dot9_rows(table, starts)
+    months, _ = _dot9_release_months(
         holdings.column("_source_version").unique().to_pylist(),
     )
-    return _withdrawn_by_a_newer_dot9(table, holdings, months)
+    return _withdrawn_and_older_versions(
+        table, starts, unreadable, holdings, months,
+    )
+
+
+def _withdrawn(table: pa.Table) -> pa.ChunkedArray:
+    return _step_c(table).withdrawn
 
 
 # ---- What the rule drops ----
@@ -268,8 +275,8 @@ def test_one_id_held_by_two_dot9_releases_gives_the_newest_values(
 def test_annual_held_candidate_inside_a_window_is_kept(tmp_path: Path) -> None:
     """Event 24 is in annual 26.1 and in candidate 26.0.1, in December 2025,
     which 26.9.11 covers and does not hold it in. The annual release wins
-    its own period, so the candidate row is not dropped as withdrawn: the
-    ledger counts no stale row."""
+    its own period, so the event is not withdrawn: the ledger counts no
+    withdrawn row (the candidate row goes as an older version)."""
     events = [
         *_filler(),
         _event(24, "annual", "26.1", "2025-12-10"),
@@ -277,7 +284,7 @@ def test_annual_held_candidate_inside_a_window_is_kept(tmp_path: Path) -> None:
     ]
     out, entry = _build(tmp_path, events)
     assert set(out.column("id").to_pylist()) - set(FILLER_IDS) == {24}
-    assert entry["n_stale_filtered"] == 0
+    assert entry["n_withdrawn_by_newer_dot9"] == 0
 
 
 def test_candidate_release_newer_than_every_covering_dot9_keeps_its_events(
@@ -542,7 +549,7 @@ def test_a_store_read_in_several_chunks_gives_the_same_result() -> None:
     assert kept(thirds) == want
 
 
-# ---- Dropping .9 rows a newer .9 row outranks (memory, not numbers) ----
+# ---- A store mixing every kind of case ----
 
 
 def _mixed_store() -> list[dict]:
@@ -581,42 +588,6 @@ def _mixed_store() -> list[dict]:
         _event(57, "dot9", "26.9.10", "2026-03-25"),
     ]
     return events
-
-
-@pytest.mark.parametrize("strategy", ["dot9_wins", "annual_wins"])
-def test_dropping_outranked_dot9_rows_leaves_the_output_byte_identical(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strategy: str,
-) -> None:
-    import datafactory_viewpoint.builders.ucdp_v1 as builder
-
-    def build(name: str) -> tuple[bytes, dict]:
-        work = tmp_path / name
-        work.mkdir()
-        store = work / "store.parquet"
-        pq.write_table(pa.Table.from_pylist(_mixed_store()), store)
-        config = ViewpointConfig(
-            consolidated_path=store,
-            output_path=work / "viewpoint.parquet",
-            ledger_path=work / "ledger.jsonl",
-            survivorship_strategy=strategy,
-            distribution_strategy="ceil_split",
-            spatial_distribution_strategy="passthrough",
-        )
-        build_ucdp_v1(config)
-        entry = json.loads(config.ledger_path.read_text().strip())
-        return config.output_path.read_bytes(), entry
-
-    with_step, entry_with = build("with")
-    monkeypatch.setattr(
-        builder, "_outranked_by_a_newer_dot9",
-        lambda table, withdrawn, months: pc.and_(withdrawn, pc.invert(withdrawn)),
-    )
-    without_step, entry_without = build("without")
-
-    assert entry_with["n_stale_filtered"] > entry_without["n_stale_filtered"], (
-        "premise: the step drops rows on this fixture"
-    )
-    assert with_step == without_step
 
 
 # ---- Second review (2026-12-25) ----
@@ -726,48 +697,18 @@ def test_refuses_a_store_whose_ids_are_all_missing() -> None:
         _withdrawn(table)
 
 
-def test_the_ledger_counts_withdrawn_and_outranked_rows_apart(
+def test_the_ledger_counts_withdrawn_rows_and_older_versions_apart(
     tmp_path: Path,
 ) -> None:
     out, entry = _build(tmp_path, _mixed_store())
-    withdrawn = entry["n_withdrawn_by_newer_dot9"]
-    outranked = entry["n_outranked_by_newer_dot9"]
     # Withdrawn events 55 (candidate and 26.9.10 rows) and 57 (26.9.9 and
-    # 26.9.10 rows): four rows. Event 50's latest version is 26.9.11's.
-    assert withdrawn == 4
-    assert outranked > 0
-    assert withdrawn + outranked <= entry["n_stale_filtered"]
-
-
-def test_a_strategy_not_marked_as_preferring_the_newest_dot9_skips_step_d(
-    tmp_path: Path,
-) -> None:
-    """Step (d) is safe only for a strategy that never lets an older .9 row
-    win. One that is not marked in survivorship.py keeps every .9 row."""
-    from datafactory_viewpoint import survivorship
-
-    def unmarked(versions: list[dict]) -> dict:
-        return survivorship.dot9_wins(versions)
-
-    survivorship._registry.register("test_unmarked_870", unmarked)
-    try:
-        assert survivorship.prefers_the_newest_dot9("dot9_wins")
-        assert not survivorship.prefers_the_newest_dot9("test_unmarked_870")
-        store = tmp_path / "store.parquet"
-        pq.write_table(pa.Table.from_pylist(_mixed_store()), store)
-        config = ViewpointConfig(
-            consolidated_path=store,
-            output_path=tmp_path / "viewpoint.parquet",
-            ledger_path=tmp_path / "ledger.jsonl",
-            survivorship_strategy="test_unmarked_870",
-            spatial_distribution_strategy="passthrough",
-        )
-        build_ucdp_v1(config)
-        entry = json.loads(config.ledger_path.read_text().strip())
-        assert entry["n_outranked_by_newer_dot9"] == 0
-        assert entry["n_withdrawn_by_newer_dot9"] == 4
-    finally:
-        survivorship._registry.entries.pop("test_unmarked_870")
+    # 26.9.10 rows): four rows. Older versions: the 20 filler candidate
+    # rows, three rows each of 50 and 52, one of 51, and the two .9 rows
+    # of the annual-held event 54 (not withdrawn).
+    assert entry["n_withdrawn_by_newer_dot9"] == 4
+    assert entry["n_older_versions_dropped"] == 29
+    assert entry["n_stale_filtered"] == 33
+    assert "n_outranked_by_newer_dot9" not in entry
 
 
 # ---- Third review (2026-12-25) ----
@@ -783,14 +724,7 @@ def test_odd_dates_and_ids_outside_what_can_be_judged_do_not_stop_the_build(
     no_id_old_candidate = _event(0, "candidate", "19.0.3", "2019-03-02")
     no_id_old_candidate["id"] = None
     events = [*_filler(), odd_annual, odd_old_candidate, no_id_old_candidate]
-    holdings = _dot9_rows(pa.Table.from_pylist(events))
-    months = _dot9_release_months(
-        holdings.column("_source_version").unique().to_pylist(),
-    )
-    withdrawn = _withdrawn_by_a_newer_dot9(
-        pa.Table.from_pylist(events), holdings, months,
-    )
-    assert not any(withdrawn.to_pylist())
+    assert not any(_withdrawn(pa.Table.from_pylist(events)).to_pylist())
 
 
 def test_a_null_id_in_the_dot9_download_inside_the_annual_period_refuses(
@@ -1010,3 +944,178 @@ def test_a_newer_candidate_release_outside_the_span_is_the_latest_version(
     ]
     out, _ = _build(tmp_path, events)
     assert _row_of(out, 94)["best"] == 3
+
+
+# ---- Fifth review (2026-12-25): a kept event keeps its latest version ----
+
+
+def test_a_kept_event_emits_its_latest_version_not_a_stale_dot9_row(
+    tmp_path: Path,
+) -> None:
+    """Event 100 is in 26.9.9 (September 2025) and in candidate 26.0.12,
+    newer by month than every .9 release. The latest version is the
+    candidate row; only its rows are kept, so the viewpoint emits it.
+    dot9_wins alone would have picked the older .9 row."""
+    events = [
+        *_filler(),
+        _event(100, "dot9", "26.9.9", "2025-09-10", best=4),
+        _event(100, "candidate", "26.0.12", "2026-12-01", best=6),
+    ]
+    out, _ = _build(tmp_path, events)
+    assert _row_of(out, 100)["best"] == 6
+
+
+def test_within_one_release_the_later_start_is_the_latest_version(
+    tmp_path: Path,
+) -> None:
+    """26.9.11 holds event 101 twice, starting February and April 2026."""
+    events = [
+        *_filler(),
+        _event(101, "dot9", NEWEST, "2026-02-03", best=1),
+        _event(101, "dot9", NEWEST, "2026-04-03", best=2),
+    ]
+    out, _ = _build(tmp_path, events)
+    assert _row_of(out, 101)["best"] == 2
+
+
+def test_a_truncated_newest_dot9_against_an_older_dot9_refuses(
+    tmp_path: Path,
+) -> None:
+    """No candidates: 26.9.10 holds 150 events in March 2026, 26.9.11 only
+    90 of them (60 lacking, 40%)."""
+    events = []
+    for k in range(150):
+        events.append(_event(3000 + k, "dot9", "26.9.10", "2026-03-05"))
+        if k < 90:
+            events.append(_event(3000 + k, "dot9", NEWEST, "2026-03-05"))
+    with pytest.raises(ValueError, match=r"26\.9\.11 would withdraw 60 of the 150"):
+        _build(tmp_path, events)
+
+
+@pytest.mark.parametrize(
+    ("where", "bad_id"),
+    [("late_candidate", -5), ("late_candidate", 2**41), ("dot9_download", -5)],
+)
+def test_refuses_unpackable_ids_anywhere_they_are_packed(
+    tmp_path: Path, where: str, bad_id: int,
+) -> None:
+    """A candidate row after every window, or a .9 row the annual steps
+    remove: both are packed, so both are checked."""
+    events = [*_filler(), _event(9400, "annual", "26.1", "2025-12-31")]
+    if where == "late_candidate":
+        events.append(_event(bad_id, "candidate", "26.0.12", "2026-12-05"))
+    else:
+        events.append(_event(bad_id, "dot9", NEWEST, "2025-12-05"))
+    with pytest.raises(ValueError, match="cannot pack"):
+        _build(tmp_path, events)
+
+
+def test_refuses_an_older_same_month_pair_that_is_not_a_subset(
+    tmp_path: Path,
+) -> None:
+    """26.0.10 has 300 events in October 2026; 26.9.10 lacks 30 of them,
+    which 26.9.11 holds. The candidate release of 26.9.10's month must be
+    a subset of it."""
+    events = []
+    for k in range(300):
+        events.append(_event(4000 + k, "candidate", "26.0.10", "2026-10-05"))
+        events.append(_event(4000 + k, "dot9", NEWEST, "2026-10-05"))
+        if k >= 30:
+            events.append(_event(4000 + k, "dot9", "26.9.10", "2026-10-05"))
+    with pytest.raises(
+        ValueError, match="30 of the 300 events of candidate release 26.0.10",
+    ):
+        _build(tmp_path, events)
+
+
+def test_dot9_rows_of_an_annual_held_event_are_not_counted_as_withdrawn(
+    tmp_path: Path,
+) -> None:
+    """26.9.11 does not hold event 102, which 26.9.10 and the annual release
+    hold; the annual release wins, nothing is withdrawn."""
+    events = [
+        *_filler(),
+        _event(102, "annual", "26.1", "2025-12-20"),
+        _event(102, "dot9", "26.9.10", "2026-01-04"),
+    ]
+    out, entry = _build(tmp_path, events)
+    assert 102 in set(out.column("id").to_pylist())
+    assert entry["n_withdrawn_by_newer_dot9"] == 0
+
+
+def test_start_months_of_a_chunked_text_column_match_one_chunk() -> None:
+    values = ["2026-03-31", "2026-3-01", None, "2025-11-01", "x", "2026-13-01"]
+    whole = pa.chunked_array([values])
+    chunked = pa.chunked_array([values[:2], values[2:4], values[4:]])
+    assert chunked.num_chunks == 3
+    for got, want in zip(_start_months(chunked), _start_months(whole), strict=True):
+        assert got.to_pylist() == want.to_pylist()
+    assert _start_months(chunked)[1].to_pylist() == [
+        False, True, False, False, True, True,
+    ]
+
+
+def test_an_odd_date_on_an_annual_held_event_does_not_stop_the_build(
+    tmp_path: Path,
+) -> None:
+    events = [
+        *_filler(),
+        _event(103, "annual", "26.1", "2025-12-20"),
+        _event(103, "candidate", "26.0.1", "2025-12-2"),
+    ]
+    out, _ = _build(tmp_path, events)
+    assert 103 in set(out.column("id").to_pylist())
+
+
+def test_an_odd_dot9_name_wholly_in_the_annual_period_only_warns(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Release "26.9.x" holds only event 104, which annual 26.1 holds: it
+    decides nothing, so the build warns and goes on."""
+    events = [
+        *_filler(),
+        _event(104, "annual", "26.1", "2025-12-20"),
+        _event(104, "dot9", "26.9.x", "2025-06-01"),
+    ]
+    with caplog.at_level("WARNING"):
+        out, _ = _build(tmp_path, events)
+    assert 104 in set(out.column("id").to_pylist())
+    assert "not named YY.9.MM" in caplog.text
+
+
+def test_an_odd_dot9_name_with_rows_to_decide_refuses_naming_its_file(
+    tmp_path: Path,
+) -> None:
+    events = [*_filler(), _event(105, "dot9", "26.9.x", "2026-03-01")]
+    with pytest.raises(ValueError, match=r"ucdp_ged_dot9_26\.9\.x\.parquet"):
+        _build(tmp_path, events)
+
+
+@pytest.mark.parametrize(
+    ("start", "withdrawn"),
+    [("2025-10-31", False), ("2025-11-01", True),
+     ("2026-11-30", True), ("2026-12-01", False)],
+)
+def test_the_window_edges(tmp_path: Path, start: str, withdrawn: bool) -> None:
+    """26.9.11 covers start months November 2025 to November 2026: one
+    month outside each edge is not judged, the edge month is."""
+    events = [*_filler(), _event(106, "candidate", "26.0.11", start)]
+    out, _ = _build(tmp_path, events)
+    assert (106 not in set(out.column("id").to_pylist())) is withdrawn
+
+
+@pytest.mark.parametrize(("start", "refuses"), [
+    ("2025-10-31", False), ("2025-11-01", True),
+    ("2026-11-30", True), ("2026-12-01", False),
+])
+def test_a_missing_id_is_checked_inside_the_span_only(
+    tmp_path: Path, start: str, refuses: bool,
+) -> None:
+    no_id = _event(0, "candidate", "26.0.11", start)
+    no_id["id"] = None
+    events = [*_filler(), no_id]
+    if refuses:
+        with pytest.raises(ValueError, match="no event id"):
+            _withdrawn(pa.Table.from_pylist(events))
+    else:
+        assert not any(_withdrawn(pa.Table.from_pylist(events)).to_pylist())

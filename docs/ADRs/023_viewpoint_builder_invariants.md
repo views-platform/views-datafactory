@@ -270,8 +270,14 @@ the fix.
   download, before the annual steps (`_dot9_rows`): if 26.9.11 re-dated an event into the annual
   period and the annual release lacks it, the annual steps remove the 26.9.11 row, but 26.9.11
   still holds the event.
-- **Otherwise every row is kept**, and survivorship picks the newest version as before. A latest
-  version with no start date, or starting before or after every window, has no judge.
+- **A kept event keeps only the rows of its latest version** (an event an annual release holds
+  keeps its annual rows). Every older row of the id is dropped, so the row the rule reads is the row
+  the viewpoint emits; survivorship can no longer pick a stale older .9 row, which `dot9_wins`
+  (any .9 over any candidate) and `annual_wins` (version tuples) could. Coordinator's decision,
+  2026-12-25. Within one release, the row with the later start month is the latest. A candidate
+  release newer by month than every .9 release holding the id therefore wins over an older .9
+  release: the latest version wins. A latest version with no start date, or starting before or
+  after every window, has no judge.
 - **A .9 release is newer than the candidate release of its own month.** 26.9.11 judges 26.0.11.
   Evidence: all 2,211 events of 26.0.11 are in 26.9.11 (checked 2026-12-24); on all 72 local and
   downloaded pairs `YY.0.M` and `YY.9.M` (2020 to 26.0.11) no candidate event was missing from its
@@ -287,7 +293,8 @@ the fix.
   - an annual-held event is kept;
   - a same-month candidate is judged by its .9 release;
   - a candidate release newer than every covering .9 release keeps its events, also when its rows
-    lie after every window;
+    lie after every window, and its row is emitted rather than an older .9 row of the same event;
+  - within one release, the later start month is the latest version;
   - a candidate row of October 2025 whose event 26.9.10 re-dated to December 2025, where 26.9.11
     does not hold it, is withdrawn with it (the row rule had kept it);
   - an event held before the annual steps is kept;
@@ -297,27 +304,26 @@ the fix.
   - a chain of re-dated rows is judged by its latest version;
   - the newest judge decides, not an older one that held the event;
   - judges are ordered by the month they complete, not by the text of their names.
-- **The names, dates and ids must be readable where they can matter.** A .9 name that is not
-  `YY.9.MM` (the error names the harvested file) or two .9 names for the same month stop the build.
-  So does, on a candidate or .9 row starting in the span the windows cover: a missing event id, an
-  id outside 0 to 2**40, or a candidate name that is not `YY.0.MM`; and a candidate or .9 text start
-  date that does not begin with a zero-padded `YYYY-MM-DD` with a month from 01 to 12 when its year
-  cannot be read or lies in the covered years (inclusive). An odd date on an annual row, or on a
-  row from years before every window, does not.
+- **The names, dates and ids must be readable where they can matter.** Two .9 names for the same
+  month stop the build. A .9 name that is not `YY.9.MM` stops it when that release has rows the
+  rule must decide (rows left after the annual steps, of events no annual release holds); the error
+  names the harvested file. Otherwise the build warns and goes on: such a release judges nothing.
+  An event id outside 0 to 2**40 on any candidate or .9 row, or in the .9 downloads, stops the
+  build, because the rule packs those ids. On a candidate or .9 row of an event no annual release
+  holds, starting in the span the windows cover, a missing event id or a candidate name that is
+  not `YY.0.MM` stops it; and so does such a row's text start date that does not begin with a
+  zero-padded `YYYY-MM-DD` with a month from 01 to 12 when its year cannot be read or lies in the
+  covered years (inclusive). An odd date on an annual row, on a row of an annual-held event, or on
+  a row from years before every window does not.
 
 Implemented in `_withdrawn_by_a_newer_dot9`, called by `build_ucdp_v1` as step (c), under the
 existing `filter_stale_versions` flag.
 
-**Step (d), for memory only.** Under a survivorship strategy that never lets an older .9 row of an
-event win over a newer one, a .9 row that a newer .9 row of the same event outranks, among the rows
-step (c) keeps, can never win, so it is dropped before survivorship (`_outranked_by_a_newer_dot9`).
-The output file is byte-identical with and without this step (tested on re-dated, stray and
-multi-release events). Steps (c) and (d) are applied in one filter, so the table is copied once.
-Each strategy carries the property as an attribute set beside its own definition in
-`survivorship.py` (`dot9_wins` and `annual_wins` do); the builder asks `prefers_the_newest_dot9`,
-and a strategy without the attribute keeps every .9 row. The ledger records the rows apart, as
-`n_withdrawn_by_newer_dot9` and `n_outranked_by_newer_dot9`; both are included in
-`n_stale_filtered`.
+Step (c) records its rows apart in the ledger: `n_withdrawn_by_newer_dot9` (rows of withdrawn
+events; rows of events an annual release holds are never counted here) and
+`n_older_versions_dropped` (rows of kept events that are not their latest version); both are
+included in `n_stale_filtered`. Dropping the older versions also keeps memory down: they no longer
+reach survivorship.
 
 ### 3. The guard
 
@@ -360,10 +366,10 @@ front of it:
   for type of violence 1 to 3 (159,497 before the change). With all .9 releases 26.9.1 to 26.9.11 in
   the store, the output differs from the old rule's by exactly those 1,395 events, and no other
   event changes its values.
-- **Slightly more rows reach survivorship.** On the local store of February 2026, 1.02 million rows
-  reached survivorship instead of 0.89 million (measured on an earlier commit of this change): .9
-  rows of events no newer .9 release holds, which the old rule dropped whenever their release was
-  not the newest.
+- **Fewer rows reach survivorship.** Each kept event brings only its latest version. On the local
+  store of February 2026, 0.80 million rows reach survivorship instead of 0.89 million (checked
+  2026-12-25, with the bound raised for that measurement only, because the store's own copy of
+  26.9.1 is one page short).
 - **Numbers before 2026 move slightly.** The spatial weights pool every year's precisely located
   events. 1,197 of the withdrawn events are precisely located, so removing them changes where older
   imprecise events are spread: cells and admin-1 units shift in every year. Country totals per year

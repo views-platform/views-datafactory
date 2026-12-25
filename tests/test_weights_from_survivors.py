@@ -92,7 +92,10 @@ def _build(
         survivorship_strategy="dot9_wins",
         distribution_strategy="activity_weighted",
         spatial_distribution_strategy="proportional",
-        filter_stale_versions=True,
+        # Off, so the losing rows reach survivorship, which is what these
+        # tests are about. With it on, step (c) drops them earlier as
+        # older versions of their event (#870).
+        filter_stale_versions=False,
         min_priogrid_gid=1,
         max_type_of_violence=3,
         version="kgi_kti_activity",
