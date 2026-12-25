@@ -5,11 +5,20 @@ survivorship rules, temporal and spatial distribution, then
 writes a single Parquet with one row per event-month-cell.
 
 Processing order:
-1. Stale-version filtering (configurable via filter_stale_versions)
-2. Survivorship — one winner per event id (strategy via config).
-   The temporal and spatial weights are built from the winners that
-   pass the filters of step 5: one row per event, the row the
-   viewpoint emits (#863, #688)
+1. Stale-version filtering (configurable via filter_stale_versions):
+   the latest annual release supersedes older ones (a0); candidate and
+   .9 rows of events no annual release holds are dropped inside the
+   annual period (a, b); then, per event id (c, #870): the latest version
+   is chosen among the rows as read, the event is withdrawn when step (b)
+   drops that version or the newest .9 release strictly newer than its
+   latest dated version, covering that version's start month, does not
+   hold it, and a kept event keeps only the rows of its latest version
+   (an annual-held event its annual rows)
+2. Survivorship — one winner per event id (strategy via config). After
+   step 1 it chooses only where an event still has several rows. The
+   temporal and spatial weights are built from the winners that pass the
+   filters of step 5: one row per event, the row the viewpoint emits
+   (#863, #688)
 3. Temporal distribution — expand summary events (strategy via
    config, with optional per-source-type overrides)
 4. Spatial distribution — expand imprecise events across polygon
@@ -27,6 +36,7 @@ from __future__ import annotations
 
 import logging
 from itertools import chain
+from typing import NamedTuple
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -119,10 +129,683 @@ def _ordered_versions(versions: list[str]) -> list[str]:
     return sorted(versions, key=lambda v: (_parse_version(v), v))
 
 
+#: How many start months a .9 release covers. UCDP's .9 release
+#: ``YY.9.MM`` holds the events that start in the 13 months ending in
+#: month MM of 20YY: ``26.9.11`` starts November 2025 and ends November
+#: 2026 (checked on UCDP's API for 26.9.1, 26.9.3, 26.9.10 and 26.9.11,
+#: 2026-12-24; 92 of the 98 local releases from 18.9.1 to 26.9.2 begin
+#: exactly there, the rest hold a few older stray events). Read from the
+#: name, never from the dates in the file: 26.9.11 holds events ending
+#: in December 2026, a month it does not cover (#870).
+DOT9_WINDOW_MONTHS = 13
+
+#: The largest share of the events one .9 release judges that it may
+#: withdraw before the build refuses (#870). Counted in distinct event
+#: ids, so an event repeated in many candidate releases counts once.
+#: Checked for every judging release with at least ``MIN_JUDGED_EVENTS``
+#: judged events, the newest included, so events another release judges
+#: cannot hide a truncated newest download. Measured in events on
+#: complete downloads from UCDP's API (2026-12-24, with annual 25.1 or
+#: 26.1 before them): 26.9.11 withdraws 6.7% today; replaying February to
+#: June 2026, newest judges 11.7% to 15.9% and older judges, each judging
+#: its one oldest month, 9.1% to 21.5%. The laptop's copies of 26.9.1 and
+#: 26.9.2, each one page of 1,000 events short, withdraw 43.5% and 58.0%
+#: as older judges: 30% refuses both, 8.5 points above the highest
+#: complete share. As the newest judge the short 26.9.2 withdraws only
+#: 19.1% and passes; there the exact-count check of the download
+#: (``fetch_paginated``) is the guard.
+MAX_WITHDRAWN_SHARE = 0.30
+
+#: A judging release is held to ``MAX_WITHDRAWN_SHARE`` only when it
+#: judges at least this many events. Below that a share is noise: 2 of
+#: 3 is 67%. The newest .9 release judged 17,898 events on 2026-12-24.
+MIN_JUDGED_EVENTS = 100
+
+#: A judge with fewer than ``MIN_JUDGED_EVENTS`` but at least
+#: ``SMALL_JUDGE_MIN_EVENTS`` judged events refuses above
+#: ``SMALL_JUDGE_MAX_SHARE``. A release that withdraws nearly all it
+#: judges is broken (ids renumbered, the wrong file); a healthy one
+#: withdraws far less (above), and all 10 of 10 events at the highest
+#: complete share (21.5%) happens by chance about once in five million.
+SMALL_JUDGE_MIN_EVENTS = 10
+SMALL_JUDGE_MAX_SHARE = 0.9
+
+#: A .9 release judges the candidate release of its own month. That
+#: rests on the candidate release being a subset of it: on all 72 local
+#: and downloaded pairs (``YY.0.M`` and ``YY.9.M``, 2020 to 26.0.11) no
+#: candidate event was missing from its .9 release (checked 2026-12-25).
+#: The build refuses when a same-month candidate release has more than
+#: this share of its events missing from its .9 release, and at least
+#: ``SAME_MONTH_MIN_EVENTS`` of them.
+SAME_MONTH_MAX_SHARE = 0.05
+SAME_MONTH_MIN_EVENTS = 20
+
+
+def _non_numeric(versions: list[str]) -> list[str]:
+    """The versions that are not dot-separated integers, sorted.
+
+    ``_parse_version`` maps such a version to ``(0,)``, so no ordering by
+    version can be trusted while one is present.
+    """
+    return sorted(
+        v for v in versions if not all(p.isdigit() for p in v.split("."))
+    )
+
+
+def _release_months(versions: list[str], kind_digit: int) -> dict[str, int]:
+    """The month each readable ``YY.<kind_digit>.MM`` release completes.
+
+    Counted as ``year * 12 + month - 1``, the same count as
+    :func:`_start_months`. Candidate releases are ``YY.0.MM`` and .9
+    releases ``YY.9.MM``, with a two-digit year. A version that is not
+    numeric (:func:`_non_numeric`), has another shape, a year that is not
+    two digits ("2026.9.11") or names no calendar month is left out; the
+    caller decides whether to refuse it.
+    """
+    # Not redundant with `_parse_version`: `int(" 12")` accepts spaces, so
+    # it alone would read "26.9.12 " as 26.9.12.
+    non_numeric = set(_non_numeric(versions))
+    months: dict[str, int] = {}
+    for version in versions:
+        if version in non_numeric or len(version.split(".")[0]) != 2:
+            continue
+        parts = _parse_version(version)
+        if len(parts) == 3 and parts[1] == kind_digit and 1 <= parts[2] <= 12:
+            months[version] = (2000 + parts[0]) * 12 + parts[2] - 1
+    return months
+
+
+def _dot9_release_months(
+    dot9_names: list[str],
+) -> tuple[dict[str, int], list[str]]:
+    """The month each readable .9 release completes, and the names that
+    are not ``YY.9.MM`` (#870).
+
+    Raises:
+        ValueError: Two readable names name the same month.
+    """
+    dot9_month = _release_months(dot9_names, 9)
+    unreadable = sorted(set(dot9_names) - set(dot9_month))
+    by_month: dict[int, list[str]] = {}
+    for name, month in dot9_month.items():
+        by_month.setdefault(month, []).append(name)
+    same_month = sorted(n for ns in by_month.values() if len(ns) > 1 for n in ns)
+    if same_month:
+        raise ValueError(
+            f"UCDP .9 releases {same_month} name the same month, so which "
+            f"one is newer cannot be told (#870)."
+        )
+    return dot9_month, unreadable
+
+
+def _refuse_unreadable_names(
+    table: pa.Table,
+    annual_ids: pa.Array,
+    unreadable: dict[str, list[str]],
+) -> None:
+    """Refuse a release name that cannot be read when the release has rows
+    the rule must rank: rows left after the annual steps, of events no
+    annual release holds. Otherwise warn; such a release's rows all lose
+    to the annual release (#870).
+
+    Args:
+        table: The rows after the annual steps.
+        annual_ids: The event ids the annual releases hold.
+        unreadable: Unreadable names by kind, ``"dot9"`` or
+            ``"candidate"``.
+
+    Raises:
+        ValueError: Naming the releases, and for .9 releases their
+            harvested files.
+    """
+    types = table.column("_source_type")
+    ids = table.column("id")
+    not_annual = pc.invert(pc.is_in(ids, value_set=annual_ids, skip_nulls=True))
+    for kind, names in unreadable.items():
+        if not names:
+            continue
+        mine = pc.and_(
+            pc.equal(types, kind),
+            pc.is_in(table.column("_source_version"), value_set=pa.array(names)),
+        )
+        with_rows = sorted(set(pc.filter(
+            table.column("_source_version"),
+            pc.fill_null(pc.and_(mine, not_annual), False),
+        ).to_pylist()))
+        pattern = "YY.9.MM" if kind == "dot9" else "YY.0.MM"
+        if with_rows:
+            where = ""
+            if kind == "dot9":
+                files = ", ".join(f"ucdp_ged_dot9_{n}.parquet" for n in with_rows)
+                where = (
+                    f" They come from the harvested file(s) {files} in the .9 "
+                    f"data folder (data/raw/ucdp_dot9 by default)."
+                )
+            raise ValueError(
+                f"UCDP {kind} releases {with_rows} are not named {pattern} with "
+                f"a two-digit year, so how new they are cannot be read, and "
+                f"they hold rows outside the annual period (#870).{where} "
+                f"Check docs/sources/ucdp.md (Delivery facts) and whether UCDP "
+                f"changed its naming."
+            )
+        logger.warning(
+            "UCDP %s releases %s are not named %s; every row of theirs left "
+            "after the annual steps is of an event an annual release holds, "
+            "so they rank nothing",
+            kind, names, pattern,
+        )
+
+
+#: A start date given as text is read when it begins with a zero-padded
+#: ISO date whose month is 01 to 12.
+_ISO_DATE = r"^(?P<year>\d{4})-(?P<month>0[1-9]|1[0-2])-\d{2}"
+
+
+def _start_months(
+    date_start: pa.ChunkedArray,
+) -> tuple[pa.ChunkedArray, pa.ChunkedArray]:
+    """Each row's start month as ``year * 12 + month - 1``, and which text
+    start dates could not be read.
+
+    Takes text that begins ``YYYY-MM-DD`` (the store's form), dates, or
+    timestamps. A timestamp with a time zone is read in that zone, which
+    is the calendar date UCDP wrote. A missing date gives a null month; a
+    text date that does not begin with a zero-padded ``YYYY-MM-DD`` with
+    a month from 01 to 12 gives a null month and is marked unreadable.
+    The caller decides whether an unreadable date matters. No ``if_else``
+    over text: in pyarrow 19.0.1 it can return a corrupt array for a
+    multi-chunk column.
+    """
+    kind = date_start.type
+    if pa.types.is_date(kind) or pa.types.is_timestamp(kind):
+        year = pc.cast(pc.year(date_start), pa.int64())
+        month = pc.cast(pc.month(date_start), pa.int64())
+        months = pc.add(pc.multiply(year, 12), pc.subtract(month, 1))
+        return months, pc.and_(pc.is_valid(date_start), pc.is_null(date_start))
+    text = pc.cast(date_start, pa.string())
+    parts = pc.extract_regex(text, _ISO_DATE)
+    year = pc.cast(pc.struct_field(parts, "year"), pa.int64())
+    month = pc.cast(pc.struct_field(parts, "month"), pa.int64())
+    months = pc.add(pc.multiply(year, 12), pc.subtract(month, 1))
+    return months, pc.and_(pc.is_valid(text), pc.is_null(parts))
+
+
+def _versions_before_annual(table: pa.Table, starts: pa.ChunkedArray) -> pa.Table:
+    """Every candidate and .9 row as read, before the annual steps: what
+    each .9 release holds, and every version an event's latest version is
+    chosen from (#870). Five columns: kind, release, id, start month and
+    end date."""
+    keep = pc.or_(
+        pc.equal(table.column("_source_type"), "dot9"),
+        pc.equal(table.column("_source_type"), "candidate"),
+    )
+    return pa.table({
+        "_source_type": pc.filter(table.column("_source_type"), keep),
+        "_source_version": pc.filter(table.column("_source_version"), keep),
+        "id": pc.filter(table.column("id"), keep),
+        "start": pc.filter(starts, keep),
+        "date_end": pc.filter(table.column("date_end"), keep),
+    })
+
+
+def _events_per_judge(
+    judge: pa.ChunkedArray, ids: pa.ChunkedArray, mask: pa.ChunkedArray,
+    id_space: int,
+) -> dict[int, int]:
+    """The number of distinct event ids per judge among the masked rows."""
+    keys = pc.add(
+        pc.multiply(pc.filter(judge, mask), id_space), pc.filter(ids, mask),
+    ).unique()
+    return {
+        d["values"]: d["counts"]
+        for d in pc.value_counts(pc.divide(keys, id_space)).to_pylist()
+    }
+
+
+#: Two working columns: each row's start month and whether its text start
+#: date was unreadable, added before the annual steps and dropped after
+#: step (c) (#870).
+_START_MONTH = "_start_month"
+_START_UNREADABLE = "_start_unreadable"
+
+#: Event ids are packed with a release index as ``index * ID_SPACE + id``.
+ID_SPACE = 2**40
+
+#: Start months are packed below a release rank as ``rank * START_SPACE
+#: + code``; a month count (``year * 12 + month - 1``) is below 2**20.
+START_SPACE = 2**20
+
+
+def _ranks(
+    types: pa.ChunkedArray,
+    versions: pa.ChunkedArray,
+    dot9_month: dict[str, int],
+    candidate_month: dict[str, int],
+) -> pa.ChunkedArray:
+    """Each row's release rank: twice the month a release completes, plus
+    one for a .9 release, so a .9 release outranks the candidate release of
+    its own month. 0 for a candidate or .9 name that cannot be read (such
+    names are refused unless they rank nothing); null for annual rows."""
+    dot9_names = sorted(dot9_month)
+    candidate_names = sorted(candidate_month)
+    dot9_rank = pc.take(
+        pa.array([2 * dot9_month[n] + 1 for n in dot9_names], pa.int64()),
+        pc.index_in(versions, value_set=pa.array(dot9_names, pa.string())),
+    )
+    candidate_rank = pc.take(
+        pa.array([2 * candidate_month[n] for n in candidate_names], pa.int64()),
+        pc.index_in(versions, value_set=pa.array(candidate_names, pa.string())),
+    )
+    # Integers only in `if_else`: over a multi-chunk text column with a
+    # null scalar it returns a corrupt array in pyarrow 19.0.1.
+    return pc.if_else(
+        pc.equal(types, "dot9"),
+        pc.fill_null(dot9_rank, 0),
+        pc.if_else(
+            pc.equal(types, "candidate"),
+            pc.fill_null(candidate_rank, 0),
+            pa.scalar(None, pa.int64()),
+        ),
+    )
+
+
+class Versions(NamedTuple):
+    """Step (c)'s two masks over the table, true for a row to drop."""
+
+    #: Every candidate and .9 row of an event a newer .9 release withdrew,
+    #: or whose latest version step (b) drops.
+    withdrawn: pa.ChunkedArray
+    #: Every candidate and .9 row of a kept event that is not its latest
+    #: version, including those of events an annual release holds.
+    older: pa.ChunkedArray
+
+
+def _withdrawn_and_older_versions(
+    table: pa.Table,
+    before_annual: pa.Table,
+    annual_ids: pa.Array,
+    annual_cutoff: str | None,
+    dot9_month: dict[str, int],
+    candidate_month: dict[str, int],
+) -> Versions:
+    """Which rows go: events a newer .9 release withdrew, and every row of
+    a kept event that is not its latest version (#870).
+
+    Decided per event id:
+
+    1. An event an annual release holds keeps its annual rows only; the
+       annual release wins its own period (steps a0 and b).
+    2. Otherwise its latest version is its row, among the rows as read
+       before the annual steps, from the newest release holding it, by the
+       month a release completes; a .9 release outranks the candidate
+       release of its own month. Within one release, the row with the
+       later start month is the latest.
+    3. If step (b) drops that latest version (it lies in the annual
+       period, ``annual_cutoff``, and no annual release holds the id), the
+       event goes: a newer release placed it where the annual release
+       says it is not.
+    4. Otherwise it is judged by its latest dated version: the judge is
+       the newest .9 release strictly newer than that version's release
+       whose window (``DOT9_WINDOW_MONTHS`` start months ending in the
+       month its name gives) covers its start month. The event is
+       withdrawn, every row, if and only if a judge exists and holds the
+       id at no start month in its own download. No dated version, or no
+       judge: kept.
+    5. A kept event keeps only the rows of its latest version, so the row
+       the decision read is the row the viewpoint emits, whatever the
+       survivorship strategy.
+
+    The download's health is checked per judge, in distinct events: of the
+    events older releases place in a judge's window whose latest version
+    is no newer than the judge, the share it does not hold; its own rows
+    are not counted. A same-month candidate release is checked against its
+    .9 release.
+
+    Args:
+        table: The rows after the annual steps, with the working columns
+            ``_START_MONTH`` and ``_START_UNREADABLE``.
+        before_annual: :func:`_versions_before_annual` of the store as read.
+        annual_ids: The event ids the annual releases hold.
+        annual_cutoff: The last ``date_end`` of the annual period; None
+            without an annual release.
+        dot9_month, candidate_month: The month of each readable release.
+
+    Raises:
+        ValueError: An event id outside 0 to ``ID_SPACE`` on a candidate or
+            .9 row, as read or after the annual steps; and, about rows that
+            can be judged or held only (candidate and .9 rows of events no
+            annual release holds, starting in the span the windows cover,
+            or with an odd date in the covered years): an unreadable start
+            date, a missing event id; or a download health check failing
+            (``MAX_WITHDRAWN_SHARE``, ``SMALL_JUDGE_MAX_SHARE``,
+            ``SAME_MONTH_MAX_SHARE``).
+    """
+    ids = table.column("id")
+    types = table.column("_source_type")
+    versions = table.column("_source_version")
+    starts = table.column(_START_MONTH)
+    is_dot9 = pc.equal(types, "dot9")
+    is_candidate = pc.equal(types, "candidate")
+    could_be_judged = pc.or_(is_dot9, is_candidate)
+    # `skip_nulls`: a null id is held by no annual release, even when an
+    # annual row has a null id too.
+    in_annual = pc.is_in(ids, value_set=annual_ids, skip_nulls=True)
+    annual_held = pc.and_(could_be_judged, in_annual)
+    decidable = pc.and_(could_be_judged, pc.invert(in_annual))
+    pre_ids = before_annual.column("id")
+
+    # Every id that is packed below must fit the packing.
+    for column in (pc.drop_null(pc.filter(ids, could_be_judged)),
+                   pc.drop_null(pre_ids)):
+        if len(column) and (
+            pc.min(column).as_py() < 0 or pc.max(column).as_py() >= ID_SPACE
+        ):
+            raise ValueError(
+                f"Event ids outside 0 to {ID_SPACE} on candidate or .9 rows; "
+                f"the .9 rule cannot pack them (#870). Check the harvested "
+                f"files."
+            )
+
+    dot9_list = sorted(dot9_month, key=dot9_month.__getitem__)
+    dot9_values = pa.array(dot9_list, pa.string())
+    rank = _ranks(types, versions, dot9_month, candidate_month)
+    pre_rank = _ranks(
+        before_annual.column("_source_type"),
+        before_annual.column("_source_version"), dot9_month, candidate_month,
+    )
+    pre_is_dot9 = pc.equal(before_annual.column("_source_type"), "dot9")
+    held_keys = pc.add(
+        pc.multiply(
+            pc.cast(pc.index_in(
+                pc.filter(before_annual.column("_source_version"), pre_is_dot9),
+                value_set=dot9_values,
+            ), pa.int64()),
+            ID_SPACE,
+        ),
+        pc.filter(pre_ids, pre_is_dot9),
+    ).unique()
+
+    def windows_covering(start: int, newer_than_rank: int) -> list[int]:
+        """Indexes of .9 releases ranked above ``newer_than_rank`` whose
+        window covers ``start``; a .9 release's rank is 2 * month + 1."""
+        return [
+            j for j, n in enumerate(dot9_list)
+            if 2 * dot9_month[n] + 1 > newer_than_rank
+            and dot9_month[n] - DOT9_WINDOW_MONTHS + 1 <= start <= dot9_month[n]
+        ]
+
+    # ---- Each event's latest version, from the rows as read ----
+    # Packed as (rank * START_SPACE + start code) * 2 + survives (b); the
+    # start code is 0 without a start date, else start + 1. The largest per
+    # event is its latest version, and the largest with a start date its
+    # latest dated version.
+    pre_contender = pc.fill_null(pc.and_(
+        pc.is_valid(pre_ids),
+        pc.invert(pc.is_in(pre_ids, value_set=annual_ids, skip_nulls=True)),
+    ), False)
+    pre_code = pc.fill_null(pc.add(before_annual.column("start"), 1), 0)
+    pre_version_key = pc.add(pc.multiply(pre_rank, START_SPACE), pre_code)
+    if annual_cutoff is None:
+        pre_survives = pc.is_valid(pre_ids)
+    else:
+        # As step (b): a row of an event no annual release holds survives
+        # only after the annual period; a missing end date does not (#603).
+        pre_survives = pc.fill_null(pc.greater(
+            before_annual.column("date_end"), pa.scalar(annual_cutoff),
+        ), False)
+    pre_key = pc.add(
+        pc.multiply(pre_version_key, 2), pc.cast(pre_survives, pa.int64()),
+    )
+    pre_dated_key = pc.if_else(
+        pc.greater(pre_code, 0), pre_version_key, pa.scalar(None, pa.int64()),
+    )
+    latest = pa.table({
+        "id": pc.filter(pre_ids, pre_contender),
+        "key": pc.filter(pre_key, pre_contender),
+        "dated": pc.filter(pre_dated_key, pre_contender),
+    }).group_by("id").aggregate([("key", "max"), ("dated", "max")])
+    event_ids = latest.column("id").combine_chunks()
+    event_key = latest.column("key_max")
+    event_version = pc.divide(event_key, 2)
+    dropped_by_b = pc.equal(pc.subtract(event_key, pc.multiply(event_version, 2)), 0)
+    dated = latest.column("dated_max")
+
+    # ---- Readability, for rows that can be judged or held only ----
+    if dot9_month:
+        first_covered = min(dot9_month.values()) - DOT9_WINDOW_MONTHS + 1
+        last_covered = max(dot9_month.values())
+        first_year, last_year = first_covered // 12, last_covered // 12
+        newest = dot9_list[-1]
+        bad_dates = pc.filter(
+            table.column("date_start"),
+            pc.fill_null(pc.and_(table.column(_START_UNREADABLE), decidable),
+                         False),
+        ).to_pylist()
+        in_span_bad = [
+            d for d in bad_dates
+            if not str(d)[:4].isdigit()
+            or first_year <= int(str(d)[:4]) <= last_year
+        ]
+        if in_span_bad:
+            raise ValueError(
+                f"{len(in_span_bad)} candidate or .9 start date(s) in the "
+                f"years the .9 windows cover ({first_year} to {last_year}) do "
+                f"not begin with a zero-padded YYYY-MM-DD with a month from 01 "
+                f"to 12 (first: {in_span_bad[0]!r}), so which window covers "
+                f"them cannot be read (#870)."
+            )
+        in_span = pc.fill_null(pc.and_(
+            decidable,
+            pc.and_(pc.greater_equal(starts, first_covered),
+                    pc.less_equal(starts, last_covered)),
+        ), False)
+        held_in_span = pc.fill_null(pc.and_(
+            pre_is_dot9,
+            pc.and_(pc.greater_equal(before_annual.column("start"), first_covered),
+                    pc.less_equal(before_annual.column("start"), last_covered)),
+        ), False)
+        n_null_ids = (
+            pc.sum(pc.cast(pc.and_(in_span, pc.is_null(ids)), pa.int64())).as_py()
+            or 0
+        ) + (
+            pc.sum(pc.cast(pc.and_(held_in_span, pc.is_null(pre_ids)),
+                           pa.int64())).as_py() or 0
+        )
+        if n_null_ids:
+            raise ValueError(
+                f"{n_null_ids} candidate or .9 row(s) starting in the span "
+                f"the .9 windows cover have no event id, so whether a .9 "
+                f"release holds them cannot be told (#870). Re-run "
+                f"consolidation, or check the harvested files."
+            )
+
+        # ---- Download health: per judge, in distinct events ----
+        # A row in the span is counted under the newest .9 release at
+        # least as new as its own release that covers its start month,
+        # when its event's latest version is no newer than that release (an
+        # event a newer release re-added is not the judge's to lack). A .9
+        # release's own rows are held by definition and not counted.
+        pair = pc.if_else(
+            in_span,
+            pc.add(pc.multiply(rank, START_SPACE), starts),
+            pa.scalar(None, pa.int64()),
+        )
+        guard_judge_of: dict[int, int] = {}
+        for p in pc.unique(pair).to_pylist():
+            if p is None:
+                continue
+            p_rank, p_start = divmod(p, START_SPACE)
+            judges = windows_covering(p_start, p_rank - 1)
+            if judges:
+                guard_judge_of[p] = max(judges)
+        guard_pairs = sorted(guard_judge_of)
+        guard_judge = pc.take(
+            pa.array([guard_judge_of[p] for p in guard_pairs], pa.int64()),
+            pc.index_in(pair, value_set=pa.array(guard_pairs, pa.int64())),
+        )
+        guard_judge_rank = pc.take(
+            pa.array([2 * dot9_month[n] + 1 for n in dot9_list], pa.int64()),
+            guard_judge,
+        )
+        event_rank = pc.divide(
+            pc.take(event_version, pc.index_in(ids, value_set=event_ids)),
+            START_SPACE,
+        )
+        own = pc.if_else(
+            is_dot9,
+            pc.cast(pc.index_in(versions, value_set=dot9_values), pa.int64()),
+            pa.scalar(None, pa.int64()),
+        )
+        counted = pc.fill_null(pc.and_(
+            pc.fill_null(pc.not_equal(guard_judge, own), pc.is_valid(guard_judge)),
+            pc.less_equal(event_rank, guard_judge_rank),
+        ), False)
+        lacking = pc.and_(counted, pc.invert(pc.fill_null(pc.is_in(
+            pc.add(pc.multiply(guard_judge, ID_SPACE), ids), value_set=held_keys,
+        ), False)))
+        n_counted = _events_per_judge(guard_judge, ids, counted, ID_SPACE)
+        n_lacking = _events_per_judge(guard_judge, ids, lacking, ID_SPACE)
+        for j in sorted(n_counted):
+            name = dot9_list[j]
+            counted_events, lacking_events = n_counted[j], n_lacking.get(j, 0)
+            share = lacking_events / counted_events
+            logger.info(
+                "%s .9 release %s: of the %d events older releases place in "
+                "its window, it lacks %d (%.1f%%)",
+                "Newest" if name == newest else "Older",
+                name, counted_events, lacking_events, 100 * share,
+            )
+            if counted_events >= MIN_JUDGED_EVENTS:
+                bound = MAX_WITHDRAWN_SHARE
+            elif counted_events >= SMALL_JUDGE_MIN_EVENTS:
+                bound = SMALL_JUDGE_MAX_SHARE
+            else:
+                continue
+            if share > bound:
+                err_msg = (
+                    f".9 release {name} would withdraw {lacking_events} of the "
+                    f"{counted_events} events it judges ({share:.0%}), above "
+                    f"the bound of {bound:.0%} (#870). A .9 download that lost "
+                    f"events, or event ids renumbered by UCDP, would look like "
+                    f"this. Check {name} before building."
+                )
+                logger.error(err_msg)
+                raise ValueError(err_msg)
+
+        # ---- A same-month candidate release must be a subset of its .9 ----
+        month_to_dot9 = {dot9_month[n]: j for j, n in enumerate(dot9_list)}
+        same_month = [n for n in sorted(candidate_month)
+                      if candidate_month[n] in month_to_dot9]
+        if same_month:
+            own_release = pc.index_in(
+                versions, value_set=pa.array(same_month, pa.string()),
+            )
+            selected = pc.fill_null(pc.and_(
+                pc.and_(is_candidate, in_span), pc.is_valid(own_release),
+            ), False)
+            packed = pc.add(
+                pc.multiply(pc.cast(pc.filter(own_release, selected), pa.int64()),
+                            ID_SPACE),
+                pc.filter(ids, selected),
+            ).unique()
+            release_index = pc.divide(packed, ID_SPACE)
+            to_dot9 = pc.take(
+                pa.array([month_to_dot9[candidate_month[n]] for n in same_month],
+                         pa.int64()),
+                release_index,
+            )
+            in_its_dot9 = pc.is_in(
+                pc.add(pc.multiply(to_dot9, ID_SPACE),
+                       pc.subtract(packed, pc.multiply(release_index, ID_SPACE))),
+                value_set=held_keys,
+            )
+            events = {d["values"]: d["counts"]
+                      for d in pc.value_counts(release_index).to_pylist()}
+            missing = {d["values"]: d["counts"] for d in pc.value_counts(
+                pc.filter(release_index, pc.invert(in_its_dot9))).to_pylist()}
+            for k, name in enumerate(same_month):
+                if k not in events:
+                    continue
+                n_events, n_missing = events[k], missing.get(k, 0)
+                dot9_name = dot9_list[month_to_dot9[candidate_month[name]]]
+                logger.info(
+                    "Candidate %s: %d of its %d events are missing from .9 "
+                    "release %s of the same month",
+                    name, n_missing, n_events, dot9_name,
+                )
+                if n_missing >= SAME_MONTH_MIN_EVENTS and (
+                    n_missing > SAME_MONTH_MAX_SHARE * n_events
+                ):
+                    err_msg = (
+                        f"{n_missing} of the {n_events} events of candidate "
+                        f"release {name} are missing from .9 release "
+                        f"{dot9_name} of the same month, which judges it "
+                        f"(#870). Until now every same-month candidate "
+                        f"release was a subset of its .9 release; check both "
+                        f"downloads before building."
+                    )
+                    logger.error(err_msg)
+                    raise ValueError(err_msg)
+
+    # ---- The decision, per event ----
+    judge_of_key: dict[int, int] = {}
+    for key in pc.unique(dated).to_pylist():
+        if key is None:
+            continue
+        key_rank, code_value = divmod(key, START_SPACE)
+        if key_rank == 0:
+            continue
+        judges = windows_covering(code_value - 1, key_rank)
+        if judges:
+            judge_of_key[key] = max(judges)
+    judged_keys = sorted(judge_of_key)
+    event_judge = pc.take(
+        pa.array([judge_of_key[k] for k in judged_keys], pa.int64()),
+        pc.index_in(dated, value_set=pa.array(judged_keys, pa.int64())),
+    )
+    event_held = pc.is_in(
+        pc.add(pc.multiply(event_judge, ID_SPACE), event_ids),
+        value_set=held_keys,
+    )
+    goes = pc.or_kleene(
+        dropped_by_b,
+        pc.and_kleene(pc.is_valid(event_judge), pc.invert(event_held)),
+    )
+    withdrawn_events = pc.filter(event_ids, pc.fill_null(goes, False))
+    contenders = pc.fill_null(pc.and_(decidable, pc.is_valid(ids)), False)
+    withdrawn = pc.fill_null(pc.and_(
+        contenders, pc.is_in(ids, value_set=withdrawn_events),
+    ), False)
+    row_version = pc.add(
+        pc.multiply(rank, START_SPACE), pc.fill_null(pc.add(starts, 1), 0),
+    )
+    latest_version = pc.take(event_version, pc.index_in(ids, value_set=event_ids))
+    # Kleene logic: `latest_version` is null outside `contenders`, and plain
+    # `or_` would let that null overrule a true `annual_held`.
+    older = pc.fill_null(pc.or_kleene(
+        annual_held,
+        pc.and_kleene(
+            pc.and_(contenders, pc.invert(withdrawn)),
+            pc.not_equal(row_version, latest_version),
+        ),
+    ), False)
+    logger.info(
+        "Events withdrawn by a newer .9 release, or whose latest version lies "
+        "in the annual period the annual release does not hold: %d (%d rows)",
+        len(withdrawn_events),
+        pc.sum(pc.cast(withdrawn, pa.int64())).as_py() or 0,
+    )
+    return Versions(withdrawn, older)
+
+
 def build_ucdp_v1(
     config: ViewpointConfig,
 ) -> ViewpointResult:
     """Build UCDP viewpoint v1 from a consolidated event store.
+
+    The steps are listed in the module docstring; stale-version
+    filtering, step (c) included, is described in ADR-023 and its
+    amendment of 2026-12-24 (#870).
 
     Uses sorted-group processing to avoid materializing all events
     as Python dicts simultaneously: rows become dicts one event group,
@@ -184,6 +867,8 @@ def build_ucdp_v1(
         n_read, config.consolidated_path,
     )
     n_stale = 0
+    n_withdrawn_by_newer_dot9 = 0
+    n_older_versions_dropped = 0
 
     # Filter stale non-annual versions (ADR-023).
     # Controlled by config.filter_stale_versions.
@@ -200,11 +885,44 @@ def build_ucdp_v1(
         #       ones for the span it covers (#595)
         #   a) Determining the annual's temporal coverage
         #   b) Dropping candidate/.9 rows whose event id doesn't
-        #      appear in the annual
-        #   c) Keeping only the latest .9 version
+        #      appear in the annual, inside the annual period
+        #   c) Deciding per event id (#870): its latest version is
+        #      chosen among the rows as read, before a0 and b; the
+        #      event is withdrawn, every row, when step (b) drops that
+        #      version, or when the newest .9 release strictly newer
+        #      than its latest dated version and covering that
+        #      version's start month does not hold it; a kept event
+        #      keeps only its latest version's rows, an annual-held
+        #      event its annual rows
         source_types = table.column("_source_type")
         source_versions = table.column("_source_version")
         n_before = table.num_rows
+
+        # What each .9 release holds, read before the annual steps: a
+        # judge in step (c) holds an event even when the annual steps
+        # removed its own row of it (#870). The names are checked here.
+        # Start months, parsed once and carried through the annual steps
+        # as two columns dropped again after step (c).
+        starts, unreadable_starts = _start_months(table.column("date_start"))
+        table = table.append_column(_START_MONTH, starts).append_column(
+            _START_UNREADABLE, unreadable_starts,
+        )
+        del unreadable_starts
+        before_annual = _versions_before_annual(table, starts)
+        del starts
+        kinds_before = before_annual.column("_source_type")
+        dot9_month, unreadable_dot9 = _dot9_release_months(
+            pc.filter(before_annual.column("_source_version"),
+                      pc.equal(kinds_before, "dot9")).unique().to_pylist(),
+        )
+        candidate_names = pc.filter(
+            before_annual.column("_source_version"),
+            pc.equal(kinds_before, "candidate"),
+        ).unique().to_pylist()
+        candidate_month = _release_months(candidate_names, 0)
+        unreadable_candidates = sorted(set(candidate_names) - set(candidate_month))
+        del kinds_before
+        annual_cutoff_for_c: str | None = None
 
         # (a0) The latest annual release supersedes older ones
         # for the span it covers (#595).
@@ -269,11 +987,7 @@ def build_ucdp_v1(
         #
         # Either way the ordering is not trustworthy, so overcount
         # visibly rather than delete silently.
-        unorderable = sorted(
-            v
-            for v in distinct_annual
-            if not all(p.isdigit() for p in v.split("."))
-        )
+        unorderable = _non_numeric(distinct_annual)
         # A null date_end among annual rows must not reach the
         # span comparison. pc.max skips nulls, pc.greater against
         # a null scalar yields null, and filter() drops null — so
@@ -363,6 +1077,7 @@ def build_ucdp_v1(
                 "Annual covers through %s (%d events)",
                 annual_cutoff, len(annual_ids),
             )
+            annual_cutoff_for_c = annual_cutoff
 
             # (b) Drop non-annual rows for events NOT in
             # annual within the annual coverage period
@@ -393,21 +1108,37 @@ def build_ucdp_v1(
             )
             table = table.filter(keep)
 
-        # (c) For .9 sources: keep only the latest version
-        source_types = table.column("_source_type")
-        source_versions = table.column("_source_version")
-        dot9_mask = pc.equal(source_types, "dot9")
-        dot9_versions = pc.filter(source_versions, dot9_mask)
-        if len(dot9_versions) > 0:
-            latest_dot9 = max(
-                dot9_versions.unique().to_pylist(),
-                key=_parse_version,
-            )
-            keep = pc.or_(
-                pc.not_equal(source_types, "dot9"),
-                pc.equal(source_versions, latest_dot9),
-            )
-            table = table.filter(keep)
+        # (c) An event goes, every row of it, when the newest .9 release
+        # strictly newer than its latest version and covering that
+        # version's start month no longer holds it; a kept event keeps
+        # only its latest version, so the row the rule read is the row
+        # the viewpoint emits (#870).
+        annual_id_array = pc.drop_null(pc.filter(
+            table.column("id"), pc.equal(table.column("_source_type"), "annual"),
+        ).unique())
+        _refuse_unreadable_names(table, annual_id_array, {
+            "dot9": unreadable_dot9, "candidate": unreadable_candidates,
+        })
+        versions_found = _withdrawn_and_older_versions(
+            table, before_annual, annual_id_array, annual_cutoff_for_c,
+            dot9_month, candidate_month,
+        )
+        del before_annual
+        n_withdrawn_by_newer_dot9 = (
+            pc.sum(pc.cast(versions_found.withdrawn, pa.int64())).as_py() or 0
+        )
+        n_older_versions_dropped = (
+            pc.sum(pc.cast(versions_found.older, pa.int64())).as_py() or 0
+        )
+        logger.info(
+            "Dropped %d rows of withdrawn events and %d rows of older "
+            "versions of kept events",
+            n_withdrawn_by_newer_dot9, n_older_versions_dropped,
+        )
+        table = table.filter(pc.invert(
+            pc.or_(versions_found.withdrawn, versions_found.older),
+        )).drop_columns([_START_MONTH, _START_UNREADABLE])
+        del versions_found
 
         n_stale = n_before - table.num_rows
         if n_stale > 0:
@@ -445,6 +1176,18 @@ def build_ucdp_v1(
 
     # Look up strategies
     survivorship_fn = get_survivorship(config.survivorship_strategy)
+    if config.filter_stale_versions and config.survivorship_strategy != "dot9_wins":
+        # Step (c) has already chosen each event's version (#870), so the
+        # strategy chooses only between rows step (c) leaves side by side;
+        # say so rather than let a profile imply that its choice matters.
+        logger.warning(
+            "Survivorship strategy %r chooses almost nothing while stale "
+            "filtering is on: step (c) keeps only each event's latest version "
+            "(ADR-023, amendment of 2026-12-24). It still picks between rows "
+            "left side by side: two rows of one release with the same start "
+            "month, or annual rows of releases whose names cannot be ordered",
+            config.survivorship_strategy,
+        )
     distribution_fn = get_distribution(config.distribution_strategy)
     spatial_dist_fn = get_spatial_distribution(
         config.spatial_distribution_strategy,
@@ -721,6 +1464,11 @@ def build_ucdp_v1(
         "source_distribution_map": config.source_distribution_map,
         "n_events_read": n_read,
         "n_stale_filtered": n_stale,
+        # The part of n_stale_filtered that step (c) removed: rows of
+        # events a newer .9 release withdrew, and rows of kept events that
+        # are not their latest version (#870).
+        "n_withdrawn_by_newer_dot9": n_withdrawn_by_newer_dot9,
+        "n_older_versions_dropped": n_older_versions_dropped,
         "n_events_input": n_input,
         "n_groups": n_groups,
         "n_survivorship_discarded": n_survivorship_discarded,

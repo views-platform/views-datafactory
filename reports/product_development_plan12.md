@@ -1,4 +1,4 @@
-# Product Development Plan v12 — current through v1.27, 11 registry sources, 79 Features, on PyPI
+# Product Development Plan v12 — current through v1.28, 11 registry sources, 79 Features, on PyPI
 
 **Date:** 2026-06-29 (v1.10 addendum 2026-07-31)
 **Supersedes:** product_development_plan11.md (2026-05-08)
@@ -6,6 +6,25 @@
 **Goal:** A data factory that training scripts can depend on — robust subsetting, multiple output formats, verified parity, and data across conflict, population, built environment, democracy, and human development. Counted three ways, because one number was never right: **11** harvest entries in the source registry, **8** distinct upstream providers (UCDP is three entries, one provider), **6** sources wired into `assemble_grid.py`. Earlier revisions said "9 data sources", which matched none of these — see C-164's 2026-07-31 addendum.
 
 ---
+
+## v1.28 Addendum (2026-12-25)
+
+**v1.28.0 (events UCDP withdrew are no longer served).** #870, epic #887.
+Contract 1.5.0, unchanged.
+
+- **For each UCDP event the newest version wins, and an event UCDP withdrew is dropped**
+  (ADR-023 and ADR-052, amendments of 2026-12-24). An event is dropped when a newer .9 release
+  whose window covers it no longer holds it, and no annual release holds it. Before, a monthly
+  candidate event stayed served after UCDP removed it from the corrected release.
+- **One-time figure change.** On UCDP's complete downloads of 26.9.11 and 26.0.1–26.0.11 (laptop,
+  2026-12-24): 1,395 events with 3,485 deaths are removed, all in 2026; January–October 2026
+  state-based, non-state and one-sided deaths then total 156,012, which is UCDP's 26.9.11 figure.
+  Nigeria carried the largest share (+2,047 before the fix). No other event changes.
+- **Before the run:** every cached UCDP release on the server is downloaded again
+  (`scripts/harvest_ucdp.py --force`), because older cached .9 copies can be one page short (#890).
+
+Not proven on real data before the release: a full run on the server. Expected and checked after
+the run: country-years before 2026 unchanged.
 
 ## v1.27 Addendum (2026-12-23)
 
