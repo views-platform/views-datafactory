@@ -91,7 +91,7 @@ Requires `~/.netrc` credentials (see [Remote access](#remote-access) below).
 
 ## Training a model
 
-A model reads the served store over HTTP and installs nothing from this repository (ADR-054). The grid is `/grid.zarr`; the country-month and admin-1-month tables are under `/reference/` (see [Server endpoints](#server-endpoints)). Each source's first and last valid month is in the store's attributes and in `/reference/index.json`; what each source's last valid month means is under [Server endpoints](#server-endpoints).
+A model reads the served store over HTTP and installs nothing from this repository (ADR-054); `load_dataset`, used in the quick start above, is for metric-lab and exploration work. The grid is `/grid.zarr`; the country-month and admin-1-month tables are under `/reference/` (see [Server endpoints](#server-endpoints)). Each source's first and last valid month is in the store's attributes and in `/reference/index.json`; what each source's last valid month means is under [Server endpoints](#server-endpoints).
 
 Column names are the factory's source names, such as `ged_sb_best` and `gaul0_code`. Renaming them, if a model needs other names, is the model's work, as is splitting the months into partitions. A model that needs grid positions derives them from `priogrid_gid`:
 - `row = (priogrid_gid - 1) // 720 + 1` (1-indexed, south to north)
@@ -105,13 +105,15 @@ Training scripts split data into three time ranges for train/test evaluation:
 
 ### Standard partitions
 
+The calibration and validation ranges below are `datafactory_query.defaults.PARTITIONS`, which is the source to read them from.
+
 | Partition | Train range | Test range | Purpose |
 |-----------|------------|------------|---------|
-| **Calibration** | 121-444 (1990-01 to 2016-12) | 445-492 (2017-01 to 2020-12) | Model selection and hyperparameter tuning |
-| **Validation** | 121-492 (1990-01 to 2020-12) | 493-540 (2021-01 to 2024-12) | Out-of-sample performance estimation |
-| **Forecasting** | 121 to last month | Next 36 months | Production predictions |
+| **Calibration** | 121-456 (1990-01 to 2017-12) | 457-504 (2018-01 to 2021-12) | Model selection and hyperparameter tuning |
+| **Validation** | 121-504 (1990-01 to 2021-12) | 505-552 (2022-01 to 2025-12) | Out-of-sample performance estimation |
+| **Forecasting** | 121 to the last valid month | The months after it | Production predictions |
 
-The forecasting partition is computed dynamically from the current date.
+Nothing in this repository computes the forecasting partition. Each model sets its own forecasting window from the store's `last_valid_month_id` (UCDP's last complete month, in the store's `.zattrs` and in `/reference/index.json`).
 
 ### VIEWS month_id
 
@@ -127,9 +129,9 @@ Examples:
 |----------|------|
 | 1 | 1980-01 |
 | 121 | 1990-01 |
-| 444 | 2016-12 |
-| 492 | 2020-12 |
-| 540 | 2024-12 |
+| 456 | 2017-12 |
+| 504 | 2021-12 |
+| 552 | 2025-12 |
 
 To convert back:
 ```python
@@ -344,7 +346,55 @@ The assembled grid contains 80 features across eight groups. The store attribute
 | `ged_os_count` | One-sided violence events (count) |
 | `ged_os_best` | One-sided violence fatalities (best estimate) |
 
-These are monthly counts and fatality estimates from UCDP/GED, filtered by the production parity viewpoint (priogrid_gid >= 1, type_of_violence <= 3, where_prec not in {4, 6}). A `_count` is not a count of distinct events: an event the viewpoint spreads over several months or cells counts once in each cell-month it reaches, while its deaths are divided among them, so the `_best` totals are conserved and the `_count` totals are not.
+These are monthly counts and deaths (best estimate) from UCDP's Georeferenced Event Dataset (GED). The rules that made them are recorded in the store's `.zattrs` under `ucdp_viewpoint`. The server builds with the profile `kgi_kti_activity`. The store holds that profile's values, not its name. Where a rule below is an entry of `ucdp_viewpoint`, it names the entry.
+
+**Which events are kept.**
+- An event is kept if it has a grid cell (`min_priogrid_gid` is 1) and its type of violence is 1, 2 or 3 (`max_type_of_violence` is 3).
+- No event is dropped for how precisely it is located (`exclude_where_prec` is empty).
+- Type of violence 4 is not published. UCDP's published types are 1 to 3, but the .9 release (below) can hold type 4 events (#872); `max_type_of_violence` drops them.
+- Each build counts the rows and deaths dropped by each filter in its viewpoint ledger, under `filtered_by_reason`. The ledger is a provenance file of the build, not part of the served store; the [UCDP data card](../sources/ucdp.md) has the details.
+
+**Where an imprecisely located event goes** (`spatial_distribution_strategy` is `"proportional"`).
+- An event that UCDP locates only to an admin 1 unit (`where_prec` 4), to a larger area (`where_prec` 5), or only to a country (`where_prec` 6 or higher) is spread over grid cells.
+- The event's own unit decides: the admin 1 unit or country its coordinates lie in, or the nearest one within 0.25 degrees, not the label of its cell. Events with `where_prec` 4 and 5 are both spread over that admin 1 unit.
+- The shares follow where that unit's precisely located deaths (`where_prec` 1 to 3) fell, from all years together. A cell that holds a fifth of those deaths gets a fifth of the event.
+- A unit with no precisely located death spreads the event in equal shares over the cells labelled with it. Population is never used.
+- An event with no GAUL unit within 0.25 degrees stays in its own cell.
+
+**Which month an event goes to** (`distribution_strategy` is `"activity_weighted"`).
+- An event that UCDP dates only to a month or a longer period (`date_prec` 4 or higher), and whose dates cross a month end, is spread over its own months, from its start month to its end month.
+- Each month's share follows the deaths that precisely located and precisely dated events (`where_prec` and `date_prec` 1 or 2) of the same dyad recorded in that month.
+- If the dyad has no such deaths in those months, the conflict is tried, then side B, then the country. If none has any, the months get equal shares.
+- A month with no such deaths gets nothing when another month of the span has some.
+- Events of the annual release follow the same rule (`source_distribution_map` is null).
+
+**Short, precisely dated events go wholly to their end month** (ADR-023 rule 2, #873).
+- An event dated to within a week or better (`date_prec` 1 to 3) is never spread, under the same `distribution_strategy`. All its deaths go to the month of its end date, even when most of its days fall in the month before.
+- Example: the Kyrgyz–Tajik border war, 28 April to 1 May 2021, 38 deaths, all booked in May 2021.
+- In GED 26.1, 2,240 such events, with 44,642 deaths, cross a month end. For 727 of them, with 26,930 deaths, fewer than half the days fall in the month they are booked to (measured 2026-12-24 by an outside review, #873).
+
+**Deaths stay whole numbers** (largest-remainder rounding).
+- Both strategies above, `distribution_strategy` and `spatial_distribution_strategy`, split `best`, `low` and `high` separately into whole numbers.
+- Each part's exact share is rounded down. The deaths left over go one each to the parts with the largest fractions (`apportion`).
+- So the event's total is kept exactly, and no part gets more than its exact share rounded up.
+
+**The newest months come from the .9 release** (`filter_stale_versions` is true; `ucdp_versions` lists the releases that contributed rows).
+- UCDP publishes three kinds of release. The annual release (`YY.1`) holds final data up to December of the year before. The candidate release (`YY.0.M`) and the .9 release (`YY.9.M`) come each month.
+- A .9 release republishes, with UCDP's corrections, the events that start in the 13 months up to its month M (`DOT9_WINDOW_MONTHS`).
+- For each event, the newest version wins. An annual release outranks every other release for its years. Otherwise the release of the later month wins, and a .9 release outranks the candidate release of its own month.
+- An event is dropped as withdrawn when a newer .9 release that covers its start month no longer holds it, and no annual release holds it (ADR-023 amendment of 2026-12-24, #870). An event also goes when its newest version starts inside the years of the annual release and the annual release does not hold it.
+- So the months after the last annual release come from the .9 releases. The exception is a month whose candidate release has arrived and whose .9 release has not: its events come from the candidate release until the .9 release arrives.
+- These months are provisional. The next annual release can change their events or withdraw them.
+
+**Many deaths in the newest months are in events UCDP is still checking.** These numbers were measured on 2026-12-25 (#871), with each event counted in the month it starts.
+- UCDP marks each event in its field `code_status` as "Clear" or with a flag such as "Check deaths" or "Check dyad". The served store does not carry this field.
+- About a third of the newest year's deaths are in events not yet Clear: 33.0% of the deaths of 2026 in release 26.9.11.
+- Final annual data hold none: every event of 2023 to 2025 in annual release 26.1 is Clear.
+- Most of these deaths become Clear at the annual release, not between .9 releases; the rest are withdrawn. Of the deaths not yet Clear, 62% (2025, in 26.1) and 90% (2024, in 25.1) became Clear.
+- The share varies a lot by month: from 13% to 67% within one release. One large event still under review can push a month to 60–80%, as in January 2026.
+- 2026 is not unusual: in each November .9 release from 2018 to 2025, between 17% and 46% of that year's deaths were not yet Clear.
+
+A `_count` is not a count of distinct events: an event the viewpoint spreads over several months or cells counts once in each cell-month it reaches, while its deaths are divided among them, so the `_best` totals are conserved and the `_count` totals are not.
 
 ### ACLED conflict events (8 features)
 
