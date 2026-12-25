@@ -31,11 +31,13 @@ import pytest
 
 from datafactory_viewpoint.builders.ucdp_v1 import (
     MAX_WITHDRAWN_SHARE,
-    MIN_JUDGED_ROWS,
+    MIN_JUDGED_EVENTS,
     SMALL_JUDGE_MAX_SHARE,
-    SMALL_JUDGE_MIN_ROWS,
+    SMALL_JUDGE_MIN_EVENTS,
+    _dot9_release_months,
+    _dot9_rows,
+    _judge_by_newer_dot9,
     _start_months,
-    _withdrawn_by_a_newer_dot9,
     build_ucdp_v1,
 )
 from datafactory_viewpoint.viewpoint_config import ViewpointConfig
@@ -112,6 +114,16 @@ def _row_of(out: pa.Table, event_id: int) -> dict:
     rows = [r for r in out.to_pylist() if r["id"] == event_id]
     assert len(rows) == 1, rows
     return rows[0]
+
+
+def _withdrawn(table: pa.Table) -> pa.ChunkedArray:
+    """Step (c) on a table no annual step has touched, given its own .9
+    holdings and checked release months, as the builder does."""
+    holdings = _dot9_rows(table)
+    months = _dot9_release_months(
+        holdings.column("_source_version").unique().to_pylist(),
+    )
+    return _judge_by_newer_dot9(table, holdings, months).withdrawn
 
 
 # ---- What the rule drops ----
@@ -347,8 +359,8 @@ def _unjudged(first_id: int, n: int) -> list[dict]:
 
 def test_bounds_are_where_the_measurements_put_them() -> None:
     assert MAX_WITHDRAWN_SHARE == 0.30
-    assert MIN_JUDGED_ROWS == 100
-    assert (SMALL_JUDGE_MIN_ROWS, SMALL_JUDGE_MAX_SHARE) == (10, 0.9)
+    assert MIN_JUDGED_EVENTS == 100
+    assert (SMALL_JUDGE_MIN_EVENTS, SMALL_JUDGE_MAX_SHARE) == (10, 0.9)
 
 
 def test_a_share_above_every_complete_download_does_not_refuse(
@@ -370,14 +382,14 @@ def test_refuses_just_above_the_bound_at_exactly_100_judged_rows(
     tmp_path: Path,
 ) -> None:
     events = _judged(1000, 69, 31)
-    with pytest.raises(ValueError, match=r"26\.9\.11 would drop 31 of the 100"):
+    with pytest.raises(ValueError, match=r"26\.9\.11 would withdraw 31 of the 100"):
         _build(tmp_path, events)
 
 
 def test_refuses_a_one_page_short_judge(tmp_path: Path) -> None:
     """The laptop's copy of 26.9.1, one page short, dropped 41.8%."""
     events = _judged(1000, 58, 42)
-    with pytest.raises(ValueError, match=r"would drop 42 of the 100"):
+    with pytest.raises(ValueError, match=r"would withdraw 42 of the 100"):
         _build(tmp_path, events)
 
 
@@ -386,7 +398,7 @@ def test_refuses_above_the_bound_beside_unjudged_rows(tmp_path: Path) -> None:
     rows nothing judges stand beside them; dividing by all candidate rows
     would give 6% and let a truncated download through."""
     events = _judged(1000, 80, 40) + _unjudged(5000, 200)
-    with pytest.raises(ValueError, match=r"26\.9\.11 would drop 40 of the 120"):
+    with pytest.raises(ValueError, match=r"26\.9\.11 would withdraw 40 of the 120"):
         _build(tmp_path, events)
 
 
@@ -401,7 +413,7 @@ def test_refuses_for_an_older_judge_hidden_by_the_newest(
                 judge="26.9.10")
         + _judged(3000, 1000, 0)
     )
-    with pytest.raises(ValueError, match=r"26\.9\.10 would drop 40 of the 120"):
+    with pytest.raises(ValueError, match=r"26\.9\.10 would withdraw 40 of the 120"):
         _build(tmp_path, events)
 
 
@@ -413,8 +425,8 @@ def test_a_small_judge_refuses_when_it_drops_nearly_everything(
     tmp_path: Path,
 ) -> None:
     """10 judged rows, all dropped: above 90%."""
-    events = _judged(1000, 0, SMALL_JUDGE_MIN_ROWS) + _one_dot9_row()
-    with pytest.raises(ValueError, match=r"would drop 10 of the 10 .*90%"):
+    events = _judged(1000, 0, SMALL_JUDGE_MIN_EVENTS) + _one_dot9_row()
+    with pytest.raises(ValueError, match=r"would withdraw 10 of the 10 .*90%"):
         _build(tmp_path, events)
 
 
@@ -427,8 +439,8 @@ def test_a_small_judge_at_90_percent_builds(tmp_path: Path) -> None:
 def test_fewer_than_ten_judged_rows_are_held_to_no_bound(
     tmp_path: Path,
 ) -> None:
-    """Below ``SMALL_JUDGE_MIN_ROWS`` a share says nothing: 9 of 9 build."""
-    events = _judged(1000, 0, SMALL_JUDGE_MIN_ROWS - 1) + _one_dot9_row()
+    """Below ``SMALL_JUDGE_MIN_EVENTS`` a share says nothing: 9 of 9 build."""
+    events = _judged(1000, 0, SMALL_JUDGE_MIN_EVENTS - 1) + _one_dot9_row()
     out, _ = _build(tmp_path, events)
     assert out.column("id").to_pylist() == [9100]
 
@@ -485,9 +497,9 @@ def test_start_months_from_text_dates_and_timestamps_agree() -> None:
         [1774915200, 1761955200, None], pa.timestamp("s", tz="UTC"),
     )])
     want = [2026 * 12 + 2, 2025 * 12 + 10, None]
-    assert _start_months(text).to_pylist() == want
-    assert _start_months(days).to_pylist() == want
-    assert _start_months(stamps).to_pylist() == want
+    assert _start_months(text)[0].to_pylist() == want
+    assert _start_months(days)[0].to_pylist() == want
+    assert _start_months(stamps)[0].to_pylist() == want
 
 
 def test_start_month_of_a_zoned_timestamp_is_its_local_date() -> None:
@@ -495,7 +507,7 @@ def test_start_month_of_a_zoned_timestamp_is_its_local_date() -> None:
     stamps = pa.chunked_array([pa.array(
         [1775014200], pa.timestamp("s", tz="America/New_York"),
     )])
-    assert _start_months(stamps).to_pylist() == [2026 * 12 + 2]
+    assert _start_months(stamps)[0].to_pylist() == [2026 * 12 + 2]
 
 
 def test_a_store_read_in_several_chunks_gives_the_same_result() -> None:
@@ -522,7 +534,7 @@ def test_a_store_read_in_several_chunks_gives_the_same_result() -> None:
     ])
     assert halves.column("id").num_chunks == 2
     def kept(table: pa.Table) -> list[int]:
-        gone = _withdrawn_by_a_newer_dot9(table)
+        gone = _withdrawn(table)
         return sorted(table.filter(pc.invert(gone)).column("id").to_pylist())
 
     want = kept(whole)
@@ -661,7 +673,7 @@ def test_a_row_without_a_start_date_is_not_judged() -> None:
          "date_start": "2026-03-01", "date_end": "2026-03-01"},
     ]
     table = pa.Table.from_pylist(rows)
-    assert _withdrawn_by_a_newer_dot9(table).to_pylist() == [False, False]
+    assert _withdrawn(table).to_pylist() == [False, False]
 
 
 def test_a_judge_holds_what_its_download_held_before_the_annual_steps(
@@ -697,8 +709,8 @@ def test_refuses_rows_without_an_event_id() -> None:
         {"id": 2, "_source_type": "dot9", "_source_version": NEWEST,
          "date_start": "2026-03-01", "date_end": "2026-03-01"},
     ]
-    with pytest.raises(ValueError, match="1 UCDP row.* no event id"):
-        _withdrawn_by_a_newer_dot9(pa.Table.from_pylist(rows))
+    with pytest.raises(ValueError, match="1 candidate or .9 row.* no event id"):
+        _withdrawn(pa.Table.from_pylist(rows))
 
 
 def test_refuses_a_store_whose_ids_are_all_missing() -> None:
@@ -710,7 +722,7 @@ def test_refuses_a_store_whose_ids_are_all_missing() -> None:
         "date_end": ["2026-03-01", "2026-03-01"],
     })
     with pytest.raises(ValueError, match="no event id"):
-        _withdrawn_by_a_newer_dot9(table)
+        _withdrawn(table)
 
 
 def test_the_ledger_counts_withdrawn_and_outranked_rows_apart(
@@ -755,3 +767,125 @@ def test_a_strategy_not_marked_as_preferring_the_newest_dot9_skips_step_d(
         assert entry["n_withdrawn_by_newer_dot9"] == 3
     finally:
         survivorship._registry.entries.pop("test_unmarked_870")
+
+
+# ---- Third review (2026-12-25) ----
+
+
+def test_odd_dates_and_ids_outside_what_can_be_judged_do_not_stop_the_build(
+) -> None:
+    """Only candidate and .9 rows in the span the windows cover are
+    checked. An annual row with an odd date inside the span, and a
+    candidate row from 2019 with an odd date or no id, are not."""
+    odd_annual = _event(80, "annual", "26.1", "2026-3-05")
+    odd_old_candidate = _event(81, "candidate", "19.0.3", "2019-3-01")
+    no_id_old_candidate = _event(0, "candidate", "19.0.3", "2019-03-02")
+    no_id_old_candidate["id"] = None
+    events = [*_filler(), odd_annual, odd_old_candidate, no_id_old_candidate]
+    holdings = _dot9_rows(pa.Table.from_pylist(events))
+    months = _dot9_release_months(
+        holdings.column("_source_version").unique().to_pylist(),
+    )
+    judgement = _judge_by_newer_dot9(
+        pa.Table.from_pylist(events), holdings, months,
+    )
+    assert not any(judgement.withdrawn.to_pylist())
+
+
+def test_a_null_id_in_the_dot9_download_inside_the_annual_period_refuses(
+    tmp_path: Path,
+) -> None:
+    """Step (b) removes the row (its id is in no annual release), but the
+    download it came from is what the judge holds: a missing id there
+    cannot be judged."""
+    no_id = _event(0, "dot9", NEWEST, "2025-12-05")
+    no_id["id"] = None
+    events = [*_filler(), _event(9400, "annual", "26.1", "2025-12-31"), no_id]
+    with pytest.raises(ValueError, match="no event id"):
+        _build(tmp_path, events)
+
+
+def _same_month(n_held: int, n_missing: int) -> list[dict]:
+    rows = []
+    for k in range(n_held):
+        rows.append(_event(2000 + k, "candidate", "26.0.11", "2026-11-02"))
+        rows.append(_event(2000 + k, "dot9", NEWEST, "2026-11-02"))
+    for k in range(n_held, n_held + n_missing):
+        rows.append(_event(2000 + k, "candidate", "26.0.11", "2026-11-02"))
+    return rows
+
+
+def test_refuses_a_same_month_candidate_that_is_not_a_subset(
+    tmp_path: Path,
+) -> None:
+    """20 of 300 events of 26.0.11 (6.7%) are missing from 26.9.11. Within
+    the 30% bound, but every same-month pair seen so far was a subset."""
+    with pytest.raises(ValueError, match="20 of the 300 events of candidate"):
+        _build(tmp_path, _same_month(280, 20))
+
+
+@pytest.mark.parametrize(("held", "missing"), [(81, 19), (480, 20), (380, 20)])
+def test_a_same_month_candidate_with_few_missing_events_builds(
+    tmp_path: Path, held: int, missing: int,
+) -> None:
+    """19 missing is under 20 events; 20 of 500 is 4% and 20 of 400 is
+    exactly 5%, neither above 5%."""
+    out, _ = _build(tmp_path, _same_month(held, missing))
+    assert out.num_rows == held
+
+
+def test_an_older_dot9_row_that_nothing_judges_is_dropped(
+    tmp_path: Path,
+) -> None:
+    """26.9.9 holds a stray from June 2025, before its own window
+    (September 2025 on); no .9 release covers June 2025. The rule before
+    #870 dropped every row of an older .9 release; this one still goes.
+    The newest release's own stray stays (see the stray test above)."""
+    events = [
+        *_filler(),
+        _event(82, "dot9", "26.9.9", "2025-06-15"),
+        _event(83, "dot9", NEWEST, "2025-06-16"),
+        _event(9500, "dot9", "26.9.9", "2025-09-15"),
+    ]
+    out, entry = _build(tmp_path, events)
+    assert set(out.column("id").to_pylist()) == set(FILLER_IDS) | {83, 9500}
+    assert entry["n_unjudged_older_dot9"] == 1
+
+
+def test_the_share_counts_events_not_rows(tmp_path: Path) -> None:
+    """25 of 100 judged events are withdrawn (25%), but each withdrawn
+    event sits in three candidate releases: 75 of 150 rows (50%). The
+    share in events builds."""
+    events = _judged(1000, 75, 25, version="26.0.6", month="2026-06-01")
+    for k in range(75, 100):
+        events.append(_event(1000 + k, "candidate", "26.0.7", "2026-06-01"))
+        events.append(_event(1000 + k, "candidate", "26.0.8", "2026-06-01"))
+    out, _ = _build(tmp_path, events)
+    assert out.num_rows == 75
+
+
+def test_each_judge_is_charged_with_its_own_withdrawals(tmp_path: Path) -> None:
+    """26.9.10 withdraws 50 of the 200 events it judges (25%) and 26.9.11
+    0 of 100: it builds. Charging 26.9.10's withdrawals to 26.9.11 would
+    give 50%."""
+    events = (
+        _judged(1000, 150, 50, version="25.0.10", month="2025-10-03",
+                judge="26.9.10")
+        + _judged(3000, 100, 0)
+    )
+    out, _ = _build(tmp_path, events)
+    assert out.num_rows == 250
+
+
+def test_each_judge_is_charged_with_its_own_withdrawals_mirror(
+    tmp_path: Path,
+) -> None:
+    """26.9.10 withdraws 50 of 100 (50%) and 26.9.11 0 of 200: it refuses,
+    and charging the withdrawals to 26.9.11 would give 25% and build."""
+    events = (
+        _judged(1000, 50, 50, version="25.0.10", month="2025-10-03",
+                judge="26.9.10")
+        + _judged(3000, 200, 0)
+    )
+    with pytest.raises(ValueError, match=r"26\.9\.10 would withdraw 50 of the 100"):
+        _build(tmp_path, events)

@@ -31,30 +31,30 @@ __all__ = [
     "get_survivorship", "prefers_the_newest_dot9", "annual_wins", "dot9_wins",
 ]
 
-#: Strategies under which, among the .9 rows of one event, only the
-#: newest .9 release can win. Marked beside each strategy with
-#: :func:`_newest_dot9_wins`; read by the UCDP builder, which may then
+#: The attribute a strategy carries when, among the .9 rows of one
+#: event, only the newest .9 release can win. Set beside each strategy
+#: with :func:`_newest_dot9_wins`; the UCDP builder reads it and may then
 #: drop older .9 rows before survivorship without changing the output
 #: (#870).
-_NEWEST_DOT9_WINS: set[Callable[[list[dict]], dict]] = set()
+NEWEST_DOT9_WINS_ATTRIBUTE = "prefers_the_newest_dot9"
 
 
 def _newest_dot9_wins(
     fn: Callable[[list[dict]], dict],
 ) -> Callable[[list[dict]], dict]:
     """Mark a strategy as never preferring an older .9 row of an event."""
-    _NEWEST_DOT9_WINS.add(fn)
+    setattr(fn, NEWEST_DOT9_WINS_ATTRIBUTE, True)
     return fn
 
 
 def prefers_the_newest_dot9(name: str) -> bool:
     """Whether strategy ``name`` never lets an older .9 row of an event win
-    over a newer one. A strategy that is not marked answers no.
+    over a newer one. A strategy without the attribute answers no.
 
     Raises:
         KeyError: If the strategy name is not registered.
     """
-    return get_survivorship(name) in _NEWEST_DOT9_WINS
+    return getattr(get_survivorship(name), NEWEST_DOT9_WINS_ATTRIBUTE, False) is True
 
 
 def get_survivorship(name: str) -> Callable[[list[dict]], dict]:
