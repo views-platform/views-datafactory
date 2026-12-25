@@ -95,26 +95,46 @@ STRIPPED_FIELDS: set[str] = {
 }
 
 
-def _passes_filters(
-    row: dict, config: ViewpointConfig,
-) -> bool:
-    """Check if an event row passes all configured filters."""
+#: The output filters, in the order ``_drop_reason`` checks them. Each is
+#: named after the ``ViewpointConfig`` field that sets it, and each is a
+#: key of the ledger's ``filtered_by_reason``. A row that fails two is
+#: counted once, under the first in this order (#872).
+FILTER_REASONS: tuple[str, ...] = (
+    "min_priogrid_gid", "max_type_of_violence", "exclude_where_prec",
+)
+
+
+def _drop_reason(row: dict, config: ViewpointConfig) -> str | None:
+    """The first output filter the row fails, or None if it passes all.
+
+    Checked in ``FILTER_REASONS`` order, so a row failing two filters is
+    reported under the first.
+    """
     if (
         config.min_priogrid_gid is not None
         and (row.get("priogrid_gid") or 0) < config.min_priogrid_gid
     ):
-        return False
+        return "min_priogrid_gid"
     if (
         config.max_type_of_violence is not None
         and (row.get("type_of_violence") or 0)
         > config.max_type_of_violence
     ):
-        return False
-    return not (
+        return "max_type_of_violence"
+    if (
         config.exclude_where_prec
         and not row.get("_spatial_distributed")
         and row.get("where_prec") in config.exclude_where_prec
-    )
+    ):
+        return "exclude_where_prec"
+    return None
+
+
+def _passes_filters(
+    row: dict, config: ViewpointConfig,
+) -> bool:
+    """Check if an event row passes all configured filters."""
+    return _drop_reason(row, config) is None
 
 
 def _ordered_versions(versions: list[str]) -> list[str]:
@@ -1295,6 +1315,14 @@ def build_ucdp_v1(
     n_spatial_cells_created = 0
     n_excluded_where_prec = 0
     n_passthrough_where_prec = 0
+    # The rows each output filter dropped and the sum of their ``best``
+    # (#872). Counted per output row, like ``n_filtered`` and
+    # ``n_events_output``: an event spread over three months that a filter
+    # drops counts three rows, and its deaths once in all. A row failing
+    # two filters is counted under the first in ``FILTER_REASONS``.
+    filtered_by_reason: dict[str, dict[str, float]] = {
+        reason: {"rows": 0, "best": 0} for reason in FILTER_REASONS
+    }
 
     # ADR-053 Validation & Monitoring asks for these on every build: how
     # many events the temporal stage allocated, which cascade level
@@ -1362,8 +1390,13 @@ def build_ucdp_v1(
 
         # Filter + append to output columns
         for row in distributed:
-            if not _passes_filters(row, config):
+            reason = _drop_reason(row, config)
+            if reason is not None:
                 n_filtered += 1
+                filtered_by_reason[reason]["rows"] += 1
+                filtered_by_reason[reason]["best"] += row.get("best") or 0
+                # Not the same as filtered_by_reason["exclude_where_prec"]:
+                # this also counts rows an earlier filter dropped first.
                 if (
                     config.exclude_where_prec
                     and not row.get("_spatial_distributed")
@@ -1391,6 +1424,26 @@ def build_ucdp_v1(
         n_spatially_distributed, n_spatial_cells_created,
         n_passthrough_where_prec, n_excluded_where_prec,
         n_filtered, len(output_columns["date_month"]),
+    )
+
+    n_filtered_by_reason = sum(
+        counts["rows"] for counts in filtered_by_reason.values()
+    )
+    if n_filtered_by_reason != n_filtered:
+        err_msg = (
+            f"Count conservation violation at output filtering: "
+            f"filtered ({n_filtered}) != "
+            f"sum over reasons ({n_filtered_by_reason})"
+        )
+        logger.error(err_msg)
+        raise RuntimeError(err_msg)
+    logger.info(
+        "Output filters dropped %d rows by reason: %s",
+        n_filtered,
+        ", ".join(
+            f"{reason} {counts['rows']} rows ({counts['best']:.0f} deaths)"
+            for reason, counts in filtered_by_reason.items()
+        ),
     )
 
     # Build output table from accumulated columns
@@ -1484,6 +1537,9 @@ def build_ucdp_v1(
         "n_excluded_where_prec": n_excluded_where_prec,
         "n_passthrough_where_prec": n_passthrough_where_prec,
         "n_filtered": n_filtered,
+        # n_filtered by the filter that dropped each row, with deaths
+        # (#872); see FILTER_REASONS for a row that fails two.
+        "filtered_by_reason": filtered_by_reason,
         "event_units_digest": (
             compute_file_digest(config.event_units_path)
             if config.event_units_path is not None else None
