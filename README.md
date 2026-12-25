@@ -94,9 +94,6 @@ GDL SHDI ───────→ datafactory_harvester ──→ data/raw/shdi/
                                   datafactory_query ──→ FeatureFrame / DataFrame
                                      (load_dataset: region, time, feature subsetting)
                                               │
-                                  generate_consumer_data.py ──→ {run_type}_viewser_df.parquet
-                                     (factory → VIEWSER vocabulary)
-                                              │
                                   ┌───────────┴───────────┐
                                   │      Consumers        │
                                   │  (metric lab,         │
@@ -175,22 +172,7 @@ Layers are decoupled by the filesystem, not by imports. Each layer computes SHA-
 
 ### Consumer Contract
 
-The `generate_consumer_data.py` script produces parquet files for VIEWS training scripts (`purple_alien`, `white_ranger`, etc.). Column names are the factory's source names — consumer-side renaming (if any) is the model's responsibility via `config_queryset.py`.
-
-| Column | Meaning |
-|--------|---------|
-| `ged_sb_best` | State-based conflict fatalities (best estimate) |
-| `ged_ns_best` | Non-state conflict fatalities |
-| `ged_os_best` | One-sided violence fatalities |
-| `gaul0_code` | Country identifier (GAUL Level 0) |
-| `row`, `col` | Grid position (derived from `priogrid_gid`) |
-
-Training partitions use VIEWS month_id encoding (epoch: January 1980):
-- **Calibration:** train 121–444, test 445–492
-- **Validation:** train 121–492, test 493–540
-- **Forecasting:** train 121–current, test current+1 to current+36
-
-Output: `{calibration,validation,forecasting}_viewser_df.parquet` with MultiIndex `(month_id, priogrid_gid)`.
+Consumers read the served store over HTTP and install nothing from this repository (ADR-054): the grid at `/grid.zarr` and the tables under `/reference/`. Column names are the factory's source names. Renaming them, and splitting the months into training partitions, is each model's work. Each source's first and last valid month is in the store's attributes and in `/reference/index.json`. The [consumer data guide](docs/guides/consumer_data_guide.md) lists the features and says how to read them.
 
 ---
 
@@ -300,7 +282,6 @@ views-datafactory/
 │   ├── harvest_shdi.py                                  SHDI subnational HDI harvest
 │   ├── run_shdi_pipeline.py                             SHDI end-to-end pipeline
 │   ├── assemble_grid.py                                UCDP + ACLED + GHS-POP + GHS-BUILT-S + V-Dem + SHDI + static + admin
-│   ├── generate_consumer_data.py                      Factory → VIEWSER parquet for training
 │   ├── export_zarr.py                                  Grid → zarr store (HTTP-servable)
 │   ├── preflight.py                                    Pre-pipeline disk + env checks
 │   ├── check_health.py                                 System health check
@@ -414,7 +395,6 @@ uv run python scripts/assemble_grid.py \            # assemble all sources into 
     --ghsbuilts-grid data/compiled/ghsbuilts \       #    producing a partial grid)
     --vdem-grid data/compiled/vdem \
     --shdi-grid data/compiled/shdi
-uv run python scripts/generate_consumer_data.py    # factory → VIEWSER training parquets
 
 # Visualize the assembled grid
 uv run python scripts/visualize_audit.py           # 15 audit plots → reports/audit/

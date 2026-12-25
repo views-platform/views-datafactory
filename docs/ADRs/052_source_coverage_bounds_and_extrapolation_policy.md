@@ -480,3 +480,7 @@ that version's start month, no longer holds it (ADR-023, amendment of 2026-12-24
 The conclusion of 2026-12-13 still holds: an event that starts in the last complete month and ends
 after it is carried again by the next .9 update, whose window covers its start month, so the next
 build places it. The amendment of 2026-12-13 is left as written.
+
+## Amendment 2026-12-25: the parquet path is deleted (#885)
+
+`scripts/generate_consumer_data.py` and its manifest are deleted; the served store's attributes and reference tables are the only published path.

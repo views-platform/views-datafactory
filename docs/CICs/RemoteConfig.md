@@ -63,7 +63,6 @@ All failures are immediate and loud. No silent fallbacks.
 
 - Used by `get_last_valid_month_id()` in the same module for metadata fetches
 - Used by `load_dataset()` in `datafactory_query` as the default remote endpoint
-- Used by consumer scripts (e.g., `generate_consumer_data.py`) for data retrieval
 - Must not depend on any other `datafactory_*` config class
 - Credential resolution is entirely separate (ADR-026: `~/.netrc`)
 

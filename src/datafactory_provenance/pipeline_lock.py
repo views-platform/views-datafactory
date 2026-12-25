@@ -3,7 +3,7 @@
 refresh_pipeline.sh holds an exclusive flock on
 ``/var/lock/views-pipeline.lock`` for the duration of a run
 (C-285/C-147). Standalone writer scripts (assemble, export,
-run_*_pipeline, consumer bridge) must honor the same lock so a
+run_*_pipeline) must honor the same lock so a
 manual invocation cannot collide with the monthly cron — the
 2026-07-21 incident: a manual export read a half-rewritten
 grid.npy mid-cron-assembly and survived only because the digest

@@ -1,6 +1,6 @@
 """Drift detection tests — provenance enforcement (C-253, C-254, C-255).
 
-Verifies that derived artifacts (zarr, consumer parquet) cannot
+Verifies that derived artifacts (the zarr store) cannot
 silently drift from their source grid.npy.
 """
 
