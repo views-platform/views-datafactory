@@ -344,7 +344,7 @@ entry rather than sharing `views` — see C-97 in the risk register.)
 One lock, `/var/lock/views-pipeline.lock`, serializes everything
 that writes shared data directories. `refresh_pipeline.sh` holds
 it for the whole run; standalone writer scripts (assemble, export,
-run_*_pipeline, consumer bridge) acquire it via
+run_*_pipeline) acquire it via
 `datafactory_provenance.hold_pipeline_lock()` and **refuse to
 start** if a run is in progress:
 

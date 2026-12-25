@@ -19,7 +19,7 @@ Consumer-facing query layer -- the primary entry point for training scripts and 
 - Grid assembly (scripts/assemble_grid.py)
 - Viewpoint building or survivorship rules (datafactory_viewpoint)
 - Data harvesting (datafactory_harvester)
-- Consumer vocabulary translation (scripts/generate_consumer_data.py)
+- Consumer vocabulary translation (each model renames columns itself)
 
 ## Dependency Rules
 

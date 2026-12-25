@@ -64,7 +64,7 @@ Extensive features must conserve: `input = placed + excluded`. Intensive feature
 | Hierarchical reconciliation | Assembly -> CM | Partial | `_conservation.py` | Only GAUL hierarchy; no test for GDL |
 | Layer independence | All layers | Yes | `tests/test_import_enforcement.py` | None |
 | Ledger rotation | Provenance | Yes | `tests/test_provenance.py::TestRotateLedgerCharacterization` | None |
-| Consumer provenance manifest | Assembly -> Consumer | Yes | `tests/test_consumer_provenance.py` | None |
+| Consumer provenance manifest | Assembly -> Consumer | No longer applies | None | **Corrected 2026-12-25, was tests/test_consumer_provenance.py.** The script that wrote the manifest and its test are deleted (#885). See the Amendment of 2026-12-25 below. |
 
 ### Untested Gaps (Priority Order)
 
@@ -156,3 +156,7 @@ The feature-type table under *Decision*, "Feature Type Distinction", lists `ghsb
 "averaging", no conservation). `ghsbuilts_built_area` is built-up area in square metres summed over
 each cell's pixels, so it belongs in the extensive row: it is summed, and conservation applies to it.
 The registry declares it extensive from this date.
+
+## Amendment 2026-12-25: the consumer provenance manifest is gone (#885)
+
+The row "Consumer provenance manifest" in the gap table no longer applies. The script that wrote the manifest and its test file, tests/test_consumer_provenance.py, are deleted; consumers read the served store, whose attributes and reference tables carry the provenance (ADR-052, amendment of 2026-12-25).

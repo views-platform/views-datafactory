@@ -599,22 +599,6 @@ class TestS1CMAggregation:
 
 
 @pytest.mark.falsification
-class TestS2ConsumerBridge:
-    """S2: Consumer bridge maps gaul0_code correctly."""
-
-    def test_consumer_bridge_includes_gaul0_code(
-        self,
-    ) -> None:
-        script = (
-            _REPO_ROOT / "scripts" / "generate_consumer_data.py"
-        )
-        text = script.read_text()
-        assert '"gaul0_code"' in text, (
-            "FACTORY_FEATURES must include gaul0_code"
-        )
-
-
-@pytest.mark.falsification
 class TestS3RegionSubsetting:
     """S3: Region subsetting stable after area-majority swap."""
 

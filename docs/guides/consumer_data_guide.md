@@ -8,7 +8,7 @@ How to get conflict data from the data factory into your training script, experi
 
 | You want to... | Use | Result |
 |----------------|-----|--------|
-| **Train a model** (purple_alien, white_ranger) | `generate_consumer_data.py` | Parquet with `lr_*` columns, partitioned by calibration/validation/forecasting |
+| **Train a model** (purple_alien, white_ranger) | The served `grid.zarr` and the tables under `/reference/` ([Training a model](#training-a-model)) | Cell-months and country-months; each model makes its own partitions |
 | **Run metric-lab experiments** | `load_dataset(output_format="feature_frame")` | FeatureFrame (numpy arrays with identifiers) |
 | **Explore data interactively** | `load_dataset(output_format="dataframe")` | pandas DataFrame with MultiIndex |
 | **Access from remote server** | Any of the above with `data_dir="http://..."` | Same formats, loaded over HTTP |
@@ -89,60 +89,11 @@ Requires `~/.netrc` credentials (see [Remote access](#remote-access) below).
 
 ---
 
-## Training script parquet: `generate_consumer_data.py`
+## Training a model
 
-Training scripts (purple_alien, white_ranger, and all views-models) expect parquet files with specific column names, partition splits, and derived columns. This script generates them.
+A model reads the served store over HTTP and installs nothing from this repository (ADR-054). The grid is `/grid.zarr`; the country-month and admin-1-month tables are under `/reference/` (see [Server endpoints](#server-endpoints)). Each source's first and last valid month is in the store's attributes and in `/reference/index.json`; what each source's last valid month means is under [Server endpoints](#server-endpoints).
 
-### What it does
-
-1. Calls `load_dataset()` to get data from the assembled grid
-2. Renames columns to match the VIEWSER convention models expect
-3. Derives `row` and `col` from `priogrid_gid` (PRIO-GRID spatial coordinates)
-4. Fills NaN with 0 (matches VIEWSER's `.transform.missing.replace_na()`)
-5. Saves one parquet per partition (calibration, validation, forecasting)
-
-### How to run
-
-```bash
-# Generate all three partitions
-uv run python scripts/generate_consumer_data.py
-
-# Generate only calibration
-uv run python scripts/generate_consumer_data.py --partition calibration
-
-# Generate from the remote server (URL from DEFAULT_REMOTE)
-uv run python scripts/generate_consumer_data.py \
-    --data-dir "$(uv run python -c 'from datafactory_query.defaults import DEFAULT_REMOTE; print(DEFAULT_REMOTE.zarr_url)')"
-
-# Output to a specific directory (e.g., a model's data/raw/)
-uv run python scripts/generate_consumer_data.py --output-dir ../views-models/models/purple_alien/data/raw
-```
-
-### What it produces
-
-```
-data/consumer/
-├── calibration_viewser_df.parquet    (~64 MB, months 121-492)
-├── validation_viewser_df.parquet     (~76 MB, months 121-540)
-└── forecasting_viewser_df.parquet    (dynamic, months 121-current+36)
-```
-
-Each parquet has:
-- **Index:** `(month_id, priogrid_gid)` — both integers, sorted
-- **Columns:** `ged_sb_best`, `ged_ns_best`, `ged_os_best`, `gaul0_code`, `row`, `col`
-
-### Column names
-
-The bridge emits source column names — no renaming. Consumer-side renaming (if any) is the model's responsibility via `config_queryset.py`.
-
-| Column | What it is |
-|--------|-----------|
-| `ged_sb_best` | State-based conflict fatalities (best estimate) |
-| `ged_ns_best` | Non-state conflict fatalities (best estimate) |
-| `ged_os_best` | One-sided violence fatalities (best estimate) |
-| `gaul0_code` | Country identifier (GAUL administrative code) |
-
-`row` and `col` are derived from `priogrid_gid`:
+Column names are the factory's source names, such as `ged_sb_best` and `gaul0_code`. Renaming them, if a model needs other names, is the model's work, as is splitting the months into partitions. A model that needs grid positions derives them from `priogrid_gid`:
 - `row = (priogrid_gid - 1) // 720 + 1` (1-indexed, south to north)
 - `col = (priogrid_gid - 1) % 720 + 1` (1-indexed, west to east)
 
