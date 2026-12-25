@@ -65,6 +65,7 @@ def _copy_of(event: dict, **changes: object) -> dict:
 def _build(
     tmp_path: Path, name: str, events: list[dict],
     units_events: list[dict] | None = None,
+    filter_stale_versions: bool = False,
 ) -> tuple[bytes, dict]:
     """Build the viewpoint from ``events`` with the production strategies.
 
@@ -92,10 +93,11 @@ def _build(
         survivorship_strategy="dot9_wins",
         distribution_strategy="activity_weighted",
         spatial_distribution_strategy="proportional",
-        # Off, so the losing rows reach survivorship, which is what these
-        # tests are about. With it on, step (c) drops them earlier as
-        # older versions of their event (#870).
-        filter_stale_versions=False,
+        # Off by default, so the losing rows reach survivorship, which is
+        # what these tests are about. With it on (the production path),
+        # step (c) drops them earlier as older versions of their event
+        # (#870); TestTheProductionPath checks that path too.
+        filter_stale_versions=filter_stale_versions,
         min_priogrid_gid=1,
         max_type_of_violence=3,
         version="kgi_kti_activity",
@@ -310,3 +312,44 @@ class TestARowTheOutputFiltersOutMovesNothing:
             "premise: the output filters drop the added row"
         )
         assert with_dropped == without
+
+
+class TestTheProductionPath:
+    """The same property with stale filtering on, as production builds:
+    a losing row leaves the output byte-identical. There step (c) drops it
+    as an older version of its event before survivorship (#870)."""
+
+    @pytest.mark.parametrize(
+        ("source_type", "version"),
+        [("candidate", "25.0.11"), ("dot9", "25.9.9")],
+    )
+    @pytest.mark.parametrize("differs_in", ["month", "cell"])
+    def test_adding_a_losing_row_leaves_the_output_byte_identical(
+        self, tmp_path: Path, source_type: str, version: str, differs_in: str,
+    ) -> None:
+        events = _base_events(tmp_path)
+        carried = _carried(events)
+        changes: dict[str, object] = {
+            "_source_type": source_type, "_source_version": version,
+        }
+        if differs_in == "month":
+            changes["date_start"] = EMPTY_MONTH_START
+            changes["date_end"] = EMPTY_MONTH_START
+        else:
+            changes["priogrid_gid"] = EMPTY_CELL_OF_A
+        loser = _copy_of(carried, **changes)
+        units_events = events + [loser]
+
+        without, _ = _build(
+            tmp_path, "without", events, units_events,
+            filter_stale_versions=True,
+        )
+        with_loser, entry = _build(
+            tmp_path, "with", events + [loser], units_events,
+            filter_stale_versions=True,
+        )
+
+        assert entry["n_older_versions_dropped"] == 1, (
+            "premise: step (c) drops the added row as an older version"
+        )
+        assert with_loser == without

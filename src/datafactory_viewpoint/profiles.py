@@ -94,6 +94,11 @@ def list_profiles() -> list[str]:
 
 
 # ---- Registered profiles ----
+#
+# Every UCDP profile below filters stale versions, so its
+# survivorship_strategy chooses nothing: step (c) of the UCDP builder keeps
+# one version per event, the latest (ADR-023, amendment of 2026-12-24,
+# #870). The field is kept because it is declared with each build.
 
 _register(
     "production_parity",

@@ -259,25 +259,29 @@ the fix.
 - **A .9 release's window comes from its name.** `YY.9.MM` covers the events that *start* in the 13
   months ending in month MM of 20YY (`DOT9_WINDOW_MONTHS`). The window is never read from the dates
   in the file: 26.9.11 holds events ending in December 2026, a month it does not cover.
-- **An event's latest version** is its row from the newest release holding it. An annual release
-  outranks every release for its period, as steps a0 and b already ensure; otherwise releases are
-  ordered by the month they complete, and a .9 release outranks the candidate release of its own
-  month.
-- **Its judge** is the newest .9 release strictly newer than the latest version's release whose
-  window covers the latest version's start month.
+- **An event's latest version** is its row from the newest release holding it, chosen among the
+  rows as read, before the annual steps. An annual release outranks every release for its period,
+  as steps a0 and b already ensure; otherwise releases are ordered by the month they complete, and
+  a .9 release outranks the candidate release of its own month.
+- **If step (b) drops that latest version** (it lies in the annual period and no annual release
+  holds the id), the event goes: a newer release placed it where the annual release says it is
+  not. Choosing the latest version after step (b) let a stale older row survive instead.
+- **Its judge** is the newest .9 release strictly newer than the release of its latest *dated*
+  version, whose window covers that version's start month. An event with no dated version is kept.
 - **The event is withdrawn**, every row of it, if and only if a judge exists, the judge holds the id
   at no start month, and no annual release holds it. What a judge holds is read from its own
-  download, before the annual steps (`_dot9_rows`): if 26.9.11 re-dated an event into the annual
-  period and the annual release lacks it, the annual steps remove the 26.9.11 row, but 26.9.11
-  still holds the event.
+  download, before the annual steps (`_versions_before_annual`); a judge can hold the event when
+  the latest version is undated and its own release is the judge.
 - **A kept event keeps only the rows of its latest version** (an event an annual release holds
   keeps its annual rows). Every older row of the id is dropped, so the row the rule reads is the row
   the viewpoint emits; survivorship can no longer pick a stale older .9 row, which `dot9_wins`
   (any .9 over any candidate) and `annual_wins` (version tuples) could. Coordinator's decision,
   2026-12-25. Within one release, the row with the later start month is the latest. A candidate
   release newer by month than every .9 release holding the id therefore wins over an older .9
-  release: the latest version wins. A latest version with no start date, or starting before or
-  after every window, has no judge.
+  release: the latest version wins. **While stale filtering is on, the survivorship strategy
+  therefore chooses nothing**: the docstrings of `dot9_wins` and `annual_wins` and the profiles say
+  so, and the build warns when a configuration names another strategy than `dot9_wins` together
+  with stale filtering.
 - **A .9 release is newer than the candidate release of its own month.** 26.9.11 judges 26.0.11.
   Evidence: all 2,211 events of 26.0.11 are in 26.9.11 (checked 2026-12-24); on all 72 local and
   downloaded pairs `YY.0.M` and `YY.9.M` (2020 to 26.0.11) no candidate event was missing from its
@@ -297,17 +301,20 @@ the fix.
   - within one release, the later start month is the latest version;
   - a candidate row of October 2025 whose event 26.9.10 re-dated to December 2025, where 26.9.11
     does not hold it, is withdrawn with it (the row rule had kept it);
-  - an event held before the annual steps is kept;
-  - a latest version without a start date is kept;
+  - an event 26.9.11 re-dated into the annual period, where the annual release lacks it, goes (it
+    used to survive through its stale candidate row);
+  - an undated latest version is judged by the event's latest dated version; with none, it is kept;
+  - a same-month candidate and its .9 release dating the event differently emit the .9 row;
   - an older .9 release that covers a month and lacks an event does not withdraw it when a newer
     release holds it as a stray there;
   - a chain of re-dated rows is judged by its latest version;
   - the newest judge decides, not an older one that held the event;
   - judges are ordered by the month they complete, not by the text of their names.
 - **The names, dates and ids must be readable where they can matter.** Two .9 names for the same
-  month stop the build. A .9 name that is not `YY.9.MM` stops it when that release has rows the
-  rule must decide (rows left after the annual steps, of events no annual release holds); the error
-  names the harvested file. Otherwise the build warns and goes on: such a release judges nothing.
+  month stop the build. A .9 or candidate name that is not `YY.9.MM` or `YY.0.MM` with a two-digit
+  year stops it when that release has rows the rule must rank (rows left after the annual steps,
+  of events no annual release holds), also in a store with no .9 release; a .9 error names the
+  harvested file. Otherwise the build warns and goes on: such a release ranks nothing.
   An event id outside 0 to 2**40 on any candidate or .9 row, or in the .9 downloads, stops the
   build, because the rule packs those ids. On a candidate or .9 row of an event no annual release
   holds, starting in the span the windows cover, a missing event id or a candidate name that is
@@ -334,8 +341,9 @@ front of it:
   events than UCDP's API reports is refused before it reaches the store.
 - The guard reads each .9 download's health. For each .9 release, the build logs how many distinct
   events older releases place in its window (counted where it is the newest .9 release at least as
-  new as the older row and covering its month, ids in no annual release) and how many of them it
-  does not hold. Events, not rows, so that an event repeated in several candidate releases counts
+  new as the older row and covering its month, ids in no annual release, and only events whose
+  latest version is no newer than it, since an event a newer release re-added is not its to lack)
+  and how many of them it does not hold. Events, not rows, so that an event repeated in several candidate releases counts
   once; the release's own rows are not counted, so its .9-only events cannot dilute the share. It
   refuses with a `ValueError` when any one judge with at least `MIN_JUDGED_EVENTS` (100) judged
   events, the newest included, would withdraw more than 30% of them (`MAX_WITHDRAWN_SHARE`). The

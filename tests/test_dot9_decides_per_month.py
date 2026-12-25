@@ -30,13 +30,16 @@ import pyarrow.parquet as pq
 import pytest
 
 from datafactory_viewpoint.builders.ucdp_v1 import (
+    _START_MONTH,
+    _START_UNREADABLE,
     MAX_WITHDRAWN_SHARE,
     MIN_JUDGED_EVENTS,
     SMALL_JUDGE_MAX_SHARE,
     SMALL_JUDGE_MIN_EVENTS,
     _dot9_release_months,
-    _dot9_rows,
+    _release_months,
     _start_months,
+    _versions_before_annual,
     _withdrawn_and_older_versions,
     build_ucdp_v1,
 )
@@ -120,12 +123,23 @@ def _step_c(table: pa.Table):  # type: ignore[no-untyped-def]
     """Step (c) on a table no annual step has touched, given its own .9
     holdings and release months, as the builder does."""
     starts, unreadable = _start_months(table.column("date_start"))
-    holdings = _dot9_rows(table, starts)
-    months, _ = _dot9_release_months(
-        holdings.column("_source_version").unique().to_pylist(),
+    table = table.append_column(_START_MONTH, starts).append_column(
+        _START_UNREADABLE, unreadable,
     )
+    before = _versions_before_annual(table, starts)
+    kinds = before.column("_source_type")
+    names = before.column("_source_version")
+    months, _ = _dot9_release_months(
+        pc.filter(names, pc.equal(kinds, "dot9")).unique().to_pylist(),
+    )
+    candidate_months = _release_months(
+        pc.filter(names, pc.equal(kinds, "candidate")).unique().to_pylist(), 0,
+    )
+    annual_ids = pc.filter(
+        table.column("id"), pc.equal(table.column("_source_type"), "annual"),
+    ).unique()
     return _withdrawn_and_older_versions(
-        table, starts, unreadable, holdings, months,
+        table, before, annual_ids, None, months, candidate_months,
     )
 
 
@@ -481,12 +495,15 @@ def test_refuses_a_candidate_name_inside_a_window(
         _build(tmp_path, events)
 
 
-def test_accepts_an_odd_candidate_name_outside_every_window(
+def test_refuses_an_odd_candidate_name_outside_every_window(
     tmp_path: Path,
 ) -> None:
-    """Nothing judges the row, so its release never needs reading."""
+    """Ranks decide which version an event keeps, so an unreadable
+    candidate name refuses wherever its rows lie. Changed in the sixth
+    gate: it used to be read only inside the windows."""
     events = [*_filler(), _event(33, "candidate", "250301", "2025-03-01")]
-    assert _ids(tmp_path, events) == {33}
+    with pytest.raises(ValueError, match=r"\['250301'\] are not named YY\.0\.MM"):
+        _build(tmp_path, events)
 
 
 def test_refuses_a_start_date_that_is_not_zero_padded(tmp_path: Path) -> None:
@@ -648,21 +665,27 @@ def test_a_row_without_a_start_date_is_not_judged() -> None:
     assert _withdrawn(table).to_pylist() == [False, False]
 
 
-def test_a_judge_holds_what_its_download_held_before_the_annual_steps(
+def test_an_event_redated_into_the_annual_period_the_annual_lacks_goes(
     tmp_path: Path,
 ) -> None:
     """26.9.11 re-dated event 61 to October 2025, inside the annual period
-    of 26.1 (through December 2025), and 26.1 lacks it: step (b) removes
-    the 26.9.11 row. 26.9.11 still held the event, so the candidate row in
-    January 2026 is not withdrawn, and the event does not vanish."""
+    of 26.1 (through December 2025), and 26.1 lacks it. The latest version,
+    chosen among the rows as read, is that 26.9.11 row; step (b) drops it,
+    so the event goes, the January 2026 candidate row too.
+
+    Changed in the sixth gate: before, the latest version was chosen after
+    step (b), so the stale candidate row survived."""
     events = [
         *_filler(),
         _event(9400, "annual", "26.1", "2025-12-31"),
         _event(61, "dot9", NEWEST, "2025-10-20", best=6),
         _event(61, "candidate", "26.0.1", "2026-01-15", best=5),
     ]
-    out, _ = _build(tmp_path, events)
-    assert _row_of(out, 61)["best"] == 5
+    out, entry = _build(tmp_path, events)
+    assert set(out.column("id").to_pylist()) - set(FILLER_IDS) == {9400}
+    # The candidate row goes as a row of a withdrawn event, not as an
+    # older version beside a version that step (b) removed.
+    assert entry["n_withdrawn_by_newer_dot9"] == 1
 
 
 @pytest.mark.parametrize("start", ["2026-00-10", "2026-13-01", "2026-99-01"])
@@ -1119,3 +1142,170 @@ def test_a_missing_id_is_checked_inside_the_span_only(
             _withdrawn(pa.Table.from_pylist(events))
     else:
         assert not any(_withdrawn(pa.Table.from_pylist(events)).to_pylist())
+
+
+# ---- Sixth review (2026-12-25) ----
+
+
+def test_an_odd_candidate_name_of_annual_held_rows_only_warns(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    events = [
+        *_filler(),
+        _event(110, "annual", "26.1", "2025-12-20"),
+        _event(110, "candidate", "250301", "2025-12-20"),
+    ]
+    with caplog.at_level("WARNING"):
+        out, _ = _build(tmp_path, events)
+    assert 110 in set(out.column("id").to_pylist())
+    assert "rank nothing" in caplog.text
+
+
+def test_refuses_an_odd_candidate_name_in_a_store_with_no_dot9(
+    tmp_path: Path,
+) -> None:
+    events = [
+        _event(111, "candidate", "26.0.3", "2026-03-01", best=1),
+        _event(111, "candidate", "2603", "2026-03-02", best=2),
+    ]
+    with pytest.raises(ValueError, match="not named YY.0.MM"):
+        _build(tmp_path, events)
+
+
+@pytest.mark.parametrize(("kind", "name"), [("dot9", "2026.9.11"),
+                                            ("candidate", "2026.0.3")])
+def test_refuses_a_release_name_whose_year_is_not_two_digits(
+    tmp_path: Path, kind: str, name: str,
+) -> None:
+    events = [*_filler(), _event(112, kind, name, "2026-03-01")]
+    with pytest.raises(ValueError, match="two-digit year"):
+        _build(tmp_path, events)
+
+
+@pytest.mark.parametrize("readded_by", ["candidate", "dot9_stray"])
+def test_a_newer_release_readding_an_event_does_not_count_as_lacking(
+    tmp_path: Path, readded_by: str,
+) -> None:
+    """26.9.11 lacks 60 of the 150 events candidate 25.0.11 placed in
+    November 2025, but a newer release re-adds them: candidate 26.0.12, or
+    26.9.12 as strays before its window (December 2025 on). Their latest
+    version is newer than 26.9.11, so they are not 26.9.11's to lack, and
+    nothing is withdrawn. Counted row by row, 40% would refuse a healthy
+    build."""
+    events = _judged(1000, 90, 60, version="25.0.11", month="2025-11-05")
+    for k in range(90, 150):
+        if readded_by == "candidate":
+            events.append(_event(1000 + k, "candidate", "26.0.12", "2025-11-05"))
+        else:
+            events.append(_event(1000 + k, "dot9", "26.9.12", "2025-11-05"))
+    out, entry = _build(tmp_path, events)
+    assert out.num_rows == 150
+    assert entry["n_withdrawn_by_newer_dot9"] == 0
+
+
+def test_an_undated_latest_version_is_judged_by_its_latest_dated_row(
+    tmp_path: Path,
+) -> None:
+    """Event 113's newest row (candidate 26.0.12) has no start date; its
+    latest dated row is in 26.9.10, March 2026, which 26.9.11 covers and
+    does not hold: withdrawn. Event 114 has no dated row at all: kept."""
+    undated_113 = _event(113, "candidate", "26.0.12", "2026-03-01")
+    undated_113["date_start"] = None
+    undated_114 = _event(114, "candidate", "26.0.5", "2026-05-01")
+    undated_114["date_start"] = None
+    events = [
+        *_filler(),
+        _event(113, "dot9", "26.9.10", "2026-03-10"),
+        undated_113,
+        undated_114,
+    ]
+    assert _ids(tmp_path, events) == {114}
+
+
+def test_a_same_month_candidate_and_its_dot9_redating_emit_the_dot9_row(
+    tmp_path: Path,
+) -> None:
+    """26.0.11 dates event 115 in November 2026 (best 3); 26.9.11 dates it
+    October 2026 (best 7). The .9 release outranks the candidate of its
+    month: 7 is emitted."""
+    events = [
+        *_filler(),
+        _event(115, "candidate", "26.0.11", "2026-11-04", best=3),
+        _event(115, "dot9", NEWEST, "2026-10-30", best=7),
+    ]
+    out, _ = _build(tmp_path, events)
+    assert _row_of(out, 115)["best"] == 7
+
+
+def test_refuses_a_date_that_does_not_start_with_its_year(
+    tmp_path: Path,
+) -> None:
+    events = [*_filler(), _event(116, "candidate", "26.0.3", "x2026-03-01")]
+    with pytest.raises(ValueError, match="zero-padded YYYY-MM-DD"):
+        _build(tmp_path, events)
+
+
+def test_annual_held_and_out_of_span_candidates_skip_the_same_month_check(
+    tmp_path: Path,
+) -> None:
+    """30 events of 26.0.11 from March 2025 that annual 26.1 holds, and
+    that 26.9.11 does not: they are not judged, so they do not count."""
+    events = _filler()
+    for k in range(30):
+        events.append(_event(5000 + k, "annual", "26.1", "2025-03-01"))
+        events.append(_event(5000 + k, "candidate", "26.0.11", "2025-03-01"))
+    out, _ = _build(tmp_path, events)
+    assert set(range(5000, 5030)) <= set(out.column("id").to_pylist())
+
+
+def test_the_newest_judge_decides_when_an_older_judge_holds_an_undated_row(
+    tmp_path: Path,
+) -> None:
+    """Event 117: candidate 26.0.1 dates it January 2026; 26.9.10 holds it
+    without a start date; 26.9.11 does not hold it. The latest dated
+    version is the candidate's; of the .9 releases newer than it covering
+    January 2026, the newest, 26.9.11, judges: withdrawn."""
+    undated = _event(117, "dot9", "26.9.10", "2026-01-01")
+    undated["date_start"] = None
+    events = [
+        *_filler(),
+        _event(117, "candidate", "26.0.1", "2026-01-15"),
+        undated,
+    ]
+    assert _ids(tmp_path, events) == set()
+
+
+def test_warns_that_another_strategy_chooses_nothing_with_stale_filtering(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    store = tmp_path / "store.parquet"
+    pq.write_table(pa.Table.from_pylist(_filler()), store)
+    config = ViewpointConfig(
+        consolidated_path=store,
+        output_path=tmp_path / "viewpoint.parquet",
+        ledger_path=tmp_path / "ledger.jsonl",
+        survivorship_strategy="annual_wins",
+        spatial_distribution_strategy="passthrough",
+    )
+    with caplog.at_level("WARNING"):
+        build_ucdp_v1(config)
+    assert "'annual_wins' chooses nothing" in caplog.text
+
+
+def test_a_latest_version_step_b_drops_for_its_missing_end_date_ends_the_event(
+    tmp_path: Path,
+) -> None:
+    """Event 118's latest version (26.9.11, March 2026) has no end date.
+    With an annual release present, step (b) drops such a row (#603), so
+    the event goes as a whole and its candidate row counts as withdrawn."""
+    no_end = _event(118, "dot9", NEWEST, "2026-03-07")
+    no_end["date_end"] = None
+    events = [
+        *_filler(),
+        _event(9400, "annual", "26.1", "2025-12-31"),
+        _event(118, "candidate", "26.0.3", "2026-03-07"),
+        no_end,
+    ]
+    out, entry = _build(tmp_path, events)
+    assert 118 not in set(out.column("id").to_pylist())
+    assert entry["n_withdrawn_by_newer_dot9"] == 1
