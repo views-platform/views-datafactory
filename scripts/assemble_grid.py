@@ -1569,7 +1569,7 @@ def main() -> int:
         })
         _ledger_written = True
 
-        # Signal that derived artifacts (zarr, consumer parquet) need
+        # Signal that derived artifacts (the zarr store) need
         # re-export. Export scripts clear this after success (C-253).
         sentinel = config.output_dir / ".exports_required"
         sentinel.write_text(json.dumps({

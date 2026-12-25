@@ -160,7 +160,7 @@ Consumer entry point (imports priogrid + adapters, reads assembled files):
 
 ### Filesystem Boundaries and Data Contracts
 
-Layers are decoupled by the filesystem, not by imports. Each layer computes SHA-256 of its input file (`source_digest`) and output file (`output_digest`), recording both in its JSONL ledger. This creates a cryptographic provenance chain from raw API response to consumer parquet — any tampering or re-run is detectable by comparing digests across ledgers.
+Layers are decoupled by the filesystem, not by imports. Each layer computes SHA-256 of its input file (`source_digest`) and output file (`output_digest`), recording both in its JSONL ledger. This creates a cryptographic provenance chain from raw API response to the served zarr store — any tampering or re-run is detectable by comparing digests across ledgers.
 
 | Boundary | Writer | Reader | File Path | Format | Key Columns / Shape |
 |----------|--------|--------|-----------|--------|---------------------|
