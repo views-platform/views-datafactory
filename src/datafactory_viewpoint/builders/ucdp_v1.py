@@ -221,8 +221,11 @@ def _start_months(date_start: pa.ChunkedArray) -> pa.ChunkedArray:
     return pc.add(pc.multiply(year, 12), pc.subtract(month, 1))
 
 
-def _drop_what_a_newer_dot9_withdrew(table: pa.Table) -> pa.Table:
-    """Drop the rows of events a newer .9 release withdrew (#870).
+def _withdrawn_by_a_newer_dot9(table: pa.Table) -> pa.ChunkedArray:
+    """Which rows belong to events a newer .9 release withdrew (#870).
+
+    Returns a mask, true for a row to drop; the caller filters once, so
+    the table is not copied twice.
 
     A .9 release ``YY.9.MM`` covers the ``DOT9_WINDOW_MONTHS`` start
     months ending in month MM of 20YY. For a row from release X (a
@@ -256,7 +259,7 @@ def _drop_what_a_newer_dot9_withdrew(table: pa.Table) -> pa.Table:
     is_dot9 = pc.equal(types, "dot9")
     dot9_names = pc.filter(versions, is_dot9).unique().to_pylist()
     if not dot9_names:
-        return table
+        return pa.chunked_array([pa.repeat(pa.scalar(False), table.num_rows)])
 
     dot9_month = _release_months(dot9_names, 9)
     bad_dot9 = sorted(set(dot9_names) - set(dot9_month))
@@ -414,16 +417,70 @@ def _drop_what_a_newer_dot9_withdrew(table: pa.Table) -> pa.Table:
             logger.error(err_msg)
             raise ValueError(err_msg)
 
-    n_before = table.num_rows
-    table = table.filter(pc.invert(dropped))
     logger.info(
-        "Rows a newer .9 release withdrew: dropped %d rows (%d events); "
-        "newest .9 release %s",
-        n_before - table.num_rows,
+        "Rows a newer .9 release withdrew: %d rows (%d events); newest .9 "
+        "release %s",
+        pc.sum(pc.cast(dropped, pa.int64())).as_py() or 0,
         len(pc.filter(ids, dropped).unique()),
         newest,
     )
-    return table
+    return dropped
+
+
+#: The survivorship strategies under which, among the .9 rows of one
+#: event, only the newest .9 release can win. ``dot9_wins`` picks the
+#: newest .9 row when no annual row exists; ``annual_wins`` picks the
+#: highest version of all rows, and a newer .9 release has a higher
+#: version than an older one. A strategy not listed here keeps every .9
+#: row, because it might prefer an older one.
+NEWEST_DOT9_WINS = frozenset({"dot9_wins", "annual_wins"})
+
+
+def _outranked_by_a_newer_dot9(
+    table: pa.Table, withdrawn: pa.ChunkedArray,
+) -> pa.ChunkedArray:
+    """Which .9 rows a newer .9 row of the same event outranks (#870).
+
+    Only for a strategy in ``NEWEST_DOT9_WINS``: such a row can never
+    win survivorship, so the output is the same with or without it.
+    Compared among the rows that survive ``withdrawn``: a newer .9 row
+    that is itself withdrawn outranks nothing. Rows of the newest .9
+    release holding an event are kept, duplicates included, and no
+    candidate or annual row is marked. The .9 names were read and
+    checked by :func:`_withdrawn_by_a_newer_dot9`. Returns a mask, true
+    for a row to drop.
+    """
+    types = table.column("_source_type")
+    is_dot9 = pc.equal(types, "dot9")
+    versions = table.column("_source_version")
+    dot9_month = _release_months(
+        pc.filter(versions, is_dot9).unique().to_pylist(), 9,
+    )
+    if len(dot9_month) < 2:
+        return pa.chunked_array([pa.repeat(pa.scalar(False), table.num_rows)])
+    names = sorted(dot9_month)
+    month = pc.take(
+        pa.array([dot9_month[n] for n in names], pa.int64()),
+        pc.index_in(versions, value_set=pa.array(names, pa.string())),
+    )
+    ids = table.column("id")
+    alive_dot9 = pc.and_(is_dot9, pc.invert(withdrawn))
+    newest = pa.table({
+        "id": pc.filter(ids, alive_dot9),
+        "month": pc.filter(month, alive_dot9),
+    }).group_by("id").aggregate([("month", "max")])
+    newest_month = pc.take(
+        newest.column("month_max"),
+        pc.index_in(ids, value_set=newest.column("id").combine_chunks()),
+    )
+    outranked = pc.fill_null(
+        pc.and_(alive_dot9, pc.less(month, newest_month)), False,
+    )
+    logger.info(
+        "%d .9 rows a newer .9 row of the same event outranks",
+        pc.sum(pc.cast(outranked, pa.int64())).as_py() or 0,
+    )
+    return outranked
 
 
 def build_ucdp_v1(
@@ -700,7 +757,16 @@ def build_ucdp_v1(
 
         # (c) A row goes when the newest .9 release at least as new that
         # covers its start month no longer holds its event id (#870).
-        table = _drop_what_a_newer_dot9_withdrew(table)
+        gone = _withdrawn_by_a_newer_dot9(table)
+
+        # (d) A .9 row that a newer .9 row of the same event outranks can
+        # never win survivorship; dropping it here leaves the output as it
+        # was and spares the memory of sorting it (#870). One filter for
+        # (c) and (d), so the table is copied once.
+        if config.survivorship_strategy in NEWEST_DOT9_WINS:
+            gone = pc.or_(gone, _outranked_by_a_newer_dot9(table, gone))
+        table = table.filter(pc.invert(gone))
+        del gone
 
         n_stale = n_before - table.num_rows
         if n_stale > 0:

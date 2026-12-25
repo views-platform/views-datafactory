@@ -278,8 +278,15 @@ events only the .9 release holds disappeared.
   date that does not begin with a zero-padded `YYYY-MM-DD` stops the build with a `ValueError`.
   Non-numeric names are found by the same check as in *Latest annual only* (`_non_numeric`).
 
-Implemented in `_drop_what_a_newer_dot9_withdrew`, called by `build_ucdp_v1` as step (c), under
-the existing `filter_stale_versions` flag.
+Implemented in `_withdrawn_by_a_newer_dot9`, called by `build_ucdp_v1` as step (c), under the
+existing `filter_stale_versions` flag.
+
+**Step (d), for memory only.** Under a survivorship strategy that always prefers the newest .9 row
+of an event (`NEWEST_DOT9_WINS`: `dot9_wins` and `annual_wins`), a .9 row that a newer, not
+withdrawn .9 row of the same event outranks can never win, so it is dropped before survivorship
+(`_outranked_by_a_newer_dot9`). The output file is byte-identical with and without this step
+(tested on re-dated, stray and multi-release events). Steps (c) and (d) are applied in one filter,
+so the table is copied once.
 
 ### 3. The guard
 
@@ -311,11 +318,9 @@ front of it:
   for type of violence 1 to 3 (159,497 before the change). With all .9 releases 26.9.1 to 26.9.11 in
   the store, the output differs from the old rule's by exactly those 1,395 events, and no other
   event changes its values.
-- **More rows reach survivorship.** Older .9 rows that their judge still holds are now kept and lose
-  to the newest .9 row in survivorship, instead of being dropped before it. The output is the same;
-  the build does more work. On the local store of February 2026, 2.53 million rows reach
-  survivorship instead of 0.89 million; the old build peaked at 6.3 GB of memory, and the new one is
-  estimated to need about 2 GB more, for the extra rows it sorts by id.
+- **Slightly more rows reach survivorship.** On the local store of February 2026, 1.02 million rows
+  reach survivorship instead of 0.89 million: .9 rows of events no newer .9 release holds, which the
+  old rule dropped whenever their release was not the newest.
 - **Numbers before 2026 move slightly.** The spatial weights pool every year's precisely located
   events. 1,197 of the withdrawn events are precisely located, so removing them changes where older
   imprecise events are spread: cells and admin-1 units shift in every year. Country totals per year

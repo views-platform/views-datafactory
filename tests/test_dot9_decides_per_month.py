@@ -25,14 +25,15 @@ import json
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
 from datafactory_viewpoint.builders.ucdp_v1 import (
     MAX_WITHDRAWN_SHARE,
     MIN_JUDGED_ROWS,
-    _drop_what_a_newer_dot9_withdrew,
     _start_months,
+    _withdrawn_by_a_newer_dot9,
     build_ucdp_v1,
 )
 from datafactory_viewpoint.viewpoint_config import ViewpointConfig
@@ -483,12 +484,87 @@ def test_a_store_read_in_several_chunks_gives_the_same_result() -> None:
         pa.Table.from_pylist(rows[k::3]) for k in range(3)
     ])
     assert halves.column("id").num_chunks == 2
-    want = sorted(
-        _drop_what_a_newer_dot9_withdrew(whole).column("id").to_pylist(),
+    def kept(table: pa.Table) -> list[int]:
+        gone = _withdrawn_by_a_newer_dot9(table)
+        return sorted(table.filter(pc.invert(gone)).column("id").to_pylist())
+
+    want = kept(whole)
+    assert kept(halves) == want
+    assert kept(thirds) == want
+
+
+# ---- Dropping .9 rows a newer .9 row outranks (memory, not numbers) ----
+
+
+def _mixed_store() -> list[dict]:
+    """Ids re-dated across a boundary, strays, ids held by several .9
+    releases, candidates, an annual-held id and a withdrawn event."""
+    events = _filler()
+    events += [
+        # Re-dated across the window boundary by 26.9.11.
+        _event(50, "dot9", "26.9.9", "2025-11-03", best=5),
+        _event(50, "dot9", "26.9.10", "2025-11-03", best=6),
+        _event(50, "dot9", NEWEST, "2025-10-30", best=9),
+        _event(50, "candidate", "26.0.1", "2025-11-03", best=4),
+        # A stray of the newest release, also held by older ones.
+        _event(51, "dot9", "26.9.9", "2025-09-15", best=4),
+        _event(51, "dot9", NEWEST, "2025-09-15", best=8),
+        # Held by three .9 releases with changing values.
+        _event(52, "dot9", "26.9.9", "2026-02-05", best=1),
+        _event(52, "dot9", "26.9.10", "2026-02-05", "2026-04-20", best=30),
+        _event(52, "dot9", NEWEST, "2026-02-05", "2026-03-10", best=12),
+        _event(52, "candidate", "26.0.2", "2026-02-05", best=2),
+        # Only an older .9 release holds it, in a month it judges itself.
+        _event(53, "dot9", "26.9.9", "2025-09-20"),
+        # Annual-held, with .9 copies.
+        _event(54, "annual", "26.1", "2025-03-01", best=3),
+        _event(54, "dot9", "26.9.9", "2025-12-01", best=7),
+        _event(54, "dot9", NEWEST, "2025-12-01", best=8),
+        # Withdrawn by 26.9.11.
+        _event(55, "candidate", "26.0.4", "2026-04-04"),
+        _event(55, "dot9", "26.9.10", "2026-04-04"),
+        # Only a candidate release newer than every .9 release holds it.
+        _event(56, "candidate", "26.0.12", "2026-12-02"),
+        # 26.9.10 re-dated it into March 2026, where 26.9.11 withdrew it;
+        # the 26.9.9 row in September 2025 is judged by 26.9.9 and stays.
+        # The withdrawn newer row must not outrank the surviving older one.
+        _event(57, "dot9", "26.9.9", "2025-09-25"),
+        _event(57, "dot9", "26.9.10", "2026-03-25"),
+    ]
+    return events
+
+
+@pytest.mark.parametrize("strategy", ["dot9_wins", "annual_wins"])
+def test_dropping_outranked_dot9_rows_leaves_the_output_byte_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strategy: str,
+) -> None:
+    import datafactory_viewpoint.builders.ucdp_v1 as builder
+
+    def build(name: str) -> tuple[bytes, dict]:
+        work = tmp_path / name
+        work.mkdir()
+        store = work / "store.parquet"
+        pq.write_table(pa.Table.from_pylist(_mixed_store()), store)
+        config = ViewpointConfig(
+            consolidated_path=store,
+            output_path=work / "viewpoint.parquet",
+            ledger_path=work / "ledger.jsonl",
+            survivorship_strategy=strategy,
+            distribution_strategy="ceil_split",
+            spatial_distribution_strategy="passthrough",
+        )
+        build_ucdp_v1(config)
+        entry = json.loads(config.ledger_path.read_text().strip())
+        return config.output_path.read_bytes(), entry
+
+    with_step, entry_with = build("with")
+    monkeypatch.setattr(
+        builder, "_outranked_by_a_newer_dot9",
+        lambda table, withdrawn: pc.and_(withdrawn, pc.invert(withdrawn)),
     )
-    assert sorted(
-        _drop_what_a_newer_dot9_withdrew(halves).column("id").to_pylist(),
-    ) == want
-    assert sorted(
-        _drop_what_a_newer_dot9_withdrew(thirds).column("id").to_pylist(),
-    ) == want
+    without_step, entry_without = build("without")
+
+    assert entry_with["n_stale_filtered"] > entry_without["n_stale_filtered"], (
+        "premise: the step drops rows on this fixture"
+    )
+    assert with_step == without_step
