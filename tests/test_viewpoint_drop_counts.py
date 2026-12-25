@@ -11,8 +11,9 @@ each filter, the rows it dropped and the sum of their ``best``. The rows
 are counted at the level of ``n_filtered`` and ``n_events_output``: one
 per output row, so an event spread over three months counts three times.
 A row that fails two filters is counted once, under the first one
-checked, in the order of ``FILTER_REASONS``. The filters still drop the
-same rows; only the counting is new.
+checked, in the order of ``FILTER_REASONS``. Death sums are rounded to
+six decimals, and a NaN ``best`` counts as no deaths. The filters still
+drop the same rows; only the counting is new.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import json
 import logging
 from pathlib import Path
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from conftest import make_ucdp_event, write_test_parquet
@@ -41,9 +43,11 @@ def _store(tmp_path: Path) -> Path:
         # Type 4: dropped by max_type_of_violence.
         make_ucdp_event(2, priogrid_gid=CELL, best=7, type_of_violence=4),
         make_ucdp_event(3, priogrid_gid=CELL, best=1700, type_of_violence=4),
-        # Type 4 spread evenly over three months: three rows of 3 deaths.
+        # Type 4 spread evenly over three months: three rows of 10/3
+        # deaths, whose float sum with the other type 4 rows is
+        # 1729.9999999999998 before rounding.
         make_ucdp_event(
-            8, priogrid_gid=CELL, best=9, type_of_violence=4,
+            8, priogrid_gid=CELL, best=10, type_of_violence=4,
             date_start="2023-01-15", date_end="2023-03-20", date_prec=5,
         ),
         # Below min_priogrid_gid.
@@ -63,11 +67,11 @@ def _store(tmp_path: Path) -> Path:
 
 
 def _build(
-    tmp_path: Path, *, filters: bool = True,
+    tmp_path: Path, *, filters: bool = True, store: Path | None = None,
 ) -> tuple[list[tuple[int, float]], dict]:
     """Build; return the output's (id, best) rows and the ledger entry."""
     config = ViewpointConfig(
-        consolidated_path=_store(tmp_path),
+        consolidated_path=store if store is not None else _store(tmp_path),
         output_path=tmp_path / "vp" / "out.parquet",
         ledger_path=tmp_path / "prov" / "ledger.jsonl",
         spatial_distribution_strategy="passthrough",
@@ -87,7 +91,8 @@ def test_the_ledger_counts_each_filters_rows_and_deaths(tmp_path: Path) -> None:
 
     assert entry["filtered_by_reason"] == {
         "min_priogrid_gid": {"rows": 2, "best": 5 + 11},
-        "max_type_of_violence": {"rows": 1 + 1 + 3 + 1, "best": 7 + 1700 + 9 + 13},
+        # 7 + 1700 + 13 + 3 * (10 / 3), rounded to six decimals.
+        "max_type_of_violence": {"rows": 1 + 1 + 3 + 1, "best": 1730.0},
         "exclude_where_prec": {"rows": 1, "best": 3},
     }
 
@@ -161,7 +166,33 @@ def test_one_log_line_names_every_reason(
     lines = [r.getMessage() for r in caplog.records if "by reason" in r.getMessage()]
     assert lines == [
         "Output filters dropped 9 rows by reason: "
-        "min_priogrid_gid 2 rows (16 deaths), "
-        "max_type_of_violence 6 rows (1729 deaths), "
-        "exclude_where_prec 1 rows (3 deaths)",
+        "min_priogrid_gid 2 rows (16.0 deaths), "
+        "max_type_of_violence 6 rows (1730.0 deaths), "
+        "exclude_where_prec 1 rows (3.0 deaths)",
     ]
+
+
+def test_a_nan_best_counts_as_a_dropped_row_with_no_deaths(
+    tmp_path: Path,
+) -> None:
+    """A NaN must not turn the death sum into NaN."""
+    events = [
+        make_ucdp_event(1, priogrid_gid=CELL),
+        make_ucdp_event(2, priogrid_gid=CELL, type_of_violence=4),
+        make_ucdp_event(3, priogrid_gid=CELL, type_of_violence=4),
+    ]
+    path = write_test_parquet(tmp_path / "store.parquet", events)
+    table = pq.read_table(path)
+    # Written as a float column, so the NaN stays a NaN, not a null.
+    nan_best = pa.array([10.0, float("nan"), 5.0], type=pa.float64())
+    table = table.set_column(
+        table.column_names.index("best"), "best", nan_best,
+    )
+    pq.write_table(table, path)
+
+    rows, entry = _build(tmp_path, store=path)
+
+    assert entry["filtered_by_reason"]["max_type_of_violence"] == {
+        "rows": 2, "best": 5.0,
+    }
+    assert rows == [(1, 10.0)]
