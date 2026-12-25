@@ -473,9 +473,10 @@ this ADR's position on extrapolation (§4, §5).
 ## Amendment 2026-12-24: the newest .9 update no longer stands alone (#870)
 
 The amendment of 2026-12-13 says, under **Nothing is lost**: "The viewpoint keeps only the newest .9
-update, so the next build places them." Since #870 that is no longer how the viewpoint works. A row
-is now dropped when the newest .9 update at least as new that covers its start month no longer holds
-its event (ADR-023, amendment of 2026-12-24); older .9 updates keep rows that no newer update judges.
+update, so the next build places them." Since #870 that is no longer how the viewpoint works. An
+event is now dropped when the newest .9 update strictly newer than its latest version, and covering
+that version's start month, no longer holds it (ADR-023, amendment of 2026-12-24); events of older
+.9 updates that no newer update covers are kept.
 The conclusion of 2026-12-13 still holds: an event that starts in the last complete month and ends
 after it is carried again by the next .9 update, whose window covers its start month, so the next
 build places it. The amendment of 2026-12-13 is left as written.

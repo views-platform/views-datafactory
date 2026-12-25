@@ -36,8 +36,8 @@ from datafactory_viewpoint.builders.ucdp_v1 import (
     SMALL_JUDGE_MIN_EVENTS,
     _dot9_release_months,
     _dot9_rows,
-    _judge_by_newer_dot9,
     _start_months,
+    _withdrawn_by_a_newer_dot9,
     build_ucdp_v1,
 )
 from datafactory_viewpoint.viewpoint_config import ViewpointConfig
@@ -123,7 +123,7 @@ def _withdrawn(table: pa.Table) -> pa.ChunkedArray:
     months = _dot9_release_months(
         holdings.column("_source_version").unique().to_pylist(),
     )
-    return _judge_by_newer_dot9(table, holdings, months).withdrawn
+    return _withdrawn_by_a_newer_dot9(table, holdings, months)
 
 
 # ---- What the rule drops ----
@@ -647,22 +647,23 @@ def test_a_healthy_newest_judge_beside_an_older_release_does_not_refuse(
     assert sorted(out.column("id").to_pylist()) == list(range(1000, 1150))
 
 
-def test_judge_holds_the_id_in_another_month(tmp_path: Path) -> None:
-    """Candidate 25.0.10 has event 60 in October 2025. Its judge is 26.9.10,
-    the newest .9 release covering October 2025 (26.9.11 starts in
-    November). 26.9.10 holds event 60, re-dated to December 2025, so the
-    candidate row stays. 26.9.11 judges that December row and does not hold
-    the event, so the 26.9.10 row goes. The intended answer: event 60
-    survives with the candidate's values, because no release that covers
-    October 2025 withdrew it."""
+def test_an_event_withdrawn_after_being_redated_is_withdrawn_whole(
+    tmp_path: Path,
+) -> None:
+    """Candidate 25.0.10 has event 60 in October 2025; 26.9.10 re-dated it
+    to December 2025; 26.9.11, which covers December 2025, does not hold
+    it. The latest version is 26.9.10's December row, its judge 26.9.11
+    withdrew it, so every row goes, the October candidate row too.
+
+    Changed with the event rule (fourth gate): the row rule kept the
+    candidate row, because 26.9.10 judged October 2025 and held the id."""
     events = [
         *_filler(),
         _event(60, "candidate", "25.0.10", "2025-10-05", best=3),
         _event(60, "dot9", "26.9.10", "2025-12-05", best=4),
         _event(9200, "dot9", "26.9.10", "2025-10-01"),
     ]
-    out, _ = _build(tmp_path, events)
-    assert _row_of(out, 60)["best"] == 3
+    assert _ids(tmp_path, events) == {9200}
 
 
 def test_a_row_without_a_start_date_is_not_judged() -> None:
@@ -731,9 +732,9 @@ def test_the_ledger_counts_withdrawn_and_outranked_rows_apart(
     out, entry = _build(tmp_path, _mixed_store())
     withdrawn = entry["n_withdrawn_by_newer_dot9"]
     outranked = entry["n_outranked_by_newer_dot9"]
-    # Withdrawn: candidate 55 and the 26.9.10 rows of 55 and 57. The older
-    # .9 rows of 50 are held by their judge, 26.9.11, in another month.
-    assert withdrawn == 3
+    # Withdrawn events 55 (candidate and 26.9.10 rows) and 57 (26.9.9 and
+    # 26.9.10 rows): four rows. Event 50's latest version is 26.9.11's.
+    assert withdrawn == 4
     assert outranked > 0
     assert withdrawn + outranked <= entry["n_stale_filtered"]
 
@@ -764,7 +765,7 @@ def test_a_strategy_not_marked_as_preferring_the_newest_dot9_skips_step_d(
         build_ucdp_v1(config)
         entry = json.loads(config.ledger_path.read_text().strip())
         assert entry["n_outranked_by_newer_dot9"] == 0
-        assert entry["n_withdrawn_by_newer_dot9"] == 3
+        assert entry["n_withdrawn_by_newer_dot9"] == 4
     finally:
         survivorship._registry.entries.pop("test_unmarked_870")
 
@@ -786,10 +787,10 @@ def test_odd_dates_and_ids_outside_what_can_be_judged_do_not_stop_the_build(
     months = _dot9_release_months(
         holdings.column("_source_version").unique().to_pylist(),
     )
-    judgement = _judge_by_newer_dot9(
+    withdrawn = _withdrawn_by_a_newer_dot9(
         pa.Table.from_pylist(events), holdings, months,
     )
-    assert not any(judgement.withdrawn.to_pylist())
+    assert not any(withdrawn.to_pylist())
 
 
 def test_a_null_id_in_the_dot9_download_inside_the_annual_period_refuses(
@@ -834,13 +835,16 @@ def test_a_same_month_candidate_with_few_missing_events_builds(
     assert out.num_rows == held
 
 
-def test_an_older_dot9_row_that_nothing_judges_is_dropped(
+def test_an_older_dot9_event_that_nothing_judges_is_kept(
     tmp_path: Path,
 ) -> None:
     """26.9.9 holds a stray from June 2025, before its own window
-    (September 2025 on); no .9 release covers June 2025. The rule before
-    #870 dropped every row of an older .9 release; this one still goes.
-    The newest release's own stray stays (see the stray test above)."""
+    (September 2025 on); no .9 release covers June 2025, so no release
+    newer than 26.9.9 has spoken about it, and 26.9.9 is the best evidence
+    there is.
+
+    Changed with the event rule (fourth gate): the third gate dropped such
+    a row as an unjudged older .9 row, as the rule before #870 did."""
     events = [
         *_filler(),
         _event(82, "dot9", "26.9.9", "2025-06-15"),
@@ -848,8 +852,8 @@ def test_an_older_dot9_row_that_nothing_judges_is_dropped(
         _event(9500, "dot9", "26.9.9", "2025-09-15"),
     ]
     out, entry = _build(tmp_path, events)
-    assert set(out.column("id").to_pylist()) == set(FILLER_IDS) | {83, 9500}
-    assert entry["n_unjudged_older_dot9"] == 1
+    assert set(out.column("id").to_pylist()) == set(FILLER_IDS) | {82, 83, 9500}
+    assert "n_unjudged_older_dot9" not in entry
 
 
 def test_the_share_counts_events_not_rows(tmp_path: Path) -> None:
@@ -889,3 +893,120 @@ def test_each_judge_is_charged_with_its_own_withdrawals_mirror(
     )
     with pytest.raises(ValueError, match=r"26\.9\.10 would withdraw 50 of the 100"):
         _build(tmp_path, events)
+
+
+# ---- Fourth review (2026-12-25): the rule decides per event ----
+
+
+def test_a_newer_dot9_stray_saves_an_event_an_older_dot9_lacks(
+    tmp_path: Path,
+) -> None:
+    """Case (a). 26.9.10 covers October 2025 and lacks event 90; 26.9.11
+    holds it as a stray in October 2025, before its own window. The latest
+    version is 26.9.11's row; nothing newer judges it, so the event stays
+    with 26.9.11's values. Judged row by row, the candidate row went to
+    26.9.10 and the stray was dropped: the event vanished."""
+    events = [
+        *_filler(),
+        _event(90, "candidate", "25.0.10", "2025-10-08", best=2),
+        _event(90, "dot9", NEWEST, "2025-10-08", best=7),
+        _event(9600, "dot9", "26.9.10", "2025-10-01"),
+    ]
+    out, _ = _build(tmp_path, events)
+    assert _row_of(out, 90)["best"] == 7
+
+
+def test_a_chain_of_redated_rows_is_judged_by_its_latest_version(
+    tmp_path: Path,
+) -> None:
+    """Case (b). 26.9.9 had event 91 in September 2025; 26.9.10 re-dated
+    it to March 2026; 26.9.11 covers March 2026 and does not hold it. The
+    latest version is 26.9.10's March row, so the event is withdrawn, the
+    26.9.9 row too. Judged row by row, the 26.9.9 row survived: its judge
+    26.9.9 held the id."""
+    events = [
+        *_filler(),
+        _event(91, "dot9", "26.9.9", "2025-09-25", best=3),
+        _event(91, "dot9", "26.9.10", "2026-03-25", best=4),
+    ]
+    assert _ids(tmp_path, events) == set()
+
+
+def test_refuses_an_odd_date_in_the_first_covered_year(tmp_path: Path) -> None:
+    """26.9.11's window starts November 2025; "2025-11-5" lies in 2025."""
+    events = [*_filler(), _event(92, "candidate", "26.0.1", "2025-11-5")]
+    with pytest.raises(ValueError, match="2025 to 2026"):
+        _build(tmp_path, events)
+
+
+@pytest.mark.parametrize("bad_id", [-1, 2**40])
+def test_refuses_ids_it_cannot_pack(tmp_path: Path, bad_id: int) -> None:
+    events = [*_filler(), _event(bad_id, "candidate", "26.0.3", "2026-03-04")]
+    with pytest.raises(ValueError, match="cannot pack"):
+        _build(tmp_path, events)
+
+
+def test_refuses_a_same_month_candidate_just_above_five_percent(
+    tmp_path: Path,
+) -> None:
+    """21 of 400 events (5.25%) are missing."""
+    with pytest.raises(ValueError, match="21 of the 400 events of candidate"):
+        _build(tmp_path, _same_month(379, 21))
+
+
+def test_the_same_month_check_counts_distinct_events(tmp_path: Path) -> None:
+    """19 missing events, each in two rows of 26.0.11, are 19 events, under
+    the minimum of 20; counted as rows they would be 38 and refuse."""
+    events = _same_month(281, 19)
+    events += [
+        _event(2000 + k, "candidate", "26.0.11", "2026-11-03")
+        for k in range(281, 300)
+    ]
+    out, _ = _build(tmp_path, events)
+    assert out.num_rows == 281
+
+
+def test_a_judges_own_dot9_only_events_do_not_dilute_its_share(
+    tmp_path: Path,
+) -> None:
+    """26.9.11 lacks 40 of the 100 events older releases place in its
+    window (40%). It also holds 5,000 events of its own that no older
+    release has; counted in, the share would be 0.8%."""
+    events = _judged(1000, 60, 40)
+    events += [
+        _event(20000 + k, "dot9", NEWEST, "2026-07-01") for k in range(5000)
+    ]
+    with pytest.raises(ValueError, match=r"26\.9\.11 would withdraw 40 of the 100"):
+        _build(tmp_path, events)
+
+
+def test_the_newest_judge_decides_not_an_older_one_that_held_the_event(
+    tmp_path: Path,
+) -> None:
+    """Event 93's latest row is candidate 26.0.1 in January 2026. 26.9.10
+    and 26.9.11 both cover January 2026 and are newer. 26.9.10 held the
+    event (re-dated to October 2025, a row the annual steps removed);
+    26.9.11 does not. The newest judge, 26.9.11, decides: withdrawn."""
+    events = [
+        *_filler(),
+        _event(9400, "annual", "26.1", "2025-12-31"),
+        _event(93, "candidate", "26.0.1", "2026-01-15"),
+        _event(93, "dot9", "26.9.10", "2025-10-20"),
+    ]
+    assert _ids(tmp_path, events) - {9400} == set()
+
+
+def test_a_newer_candidate_release_outside_the_span_is_the_latest_version(
+    tmp_path: Path,
+) -> None:
+    """Event 94 is in candidate 26.0.11 (November 2026, inside the span)
+    and in candidate 26.0.12 (December 2026, after every window). 26.0.12
+    is the latest version, newer than every .9 release: no judge, kept,
+    although 26.9.11 lacks the event."""
+    events = [
+        *_filler(),
+        _event(94, "candidate", "26.0.11", "2026-11-25", best=2),
+        _event(94, "candidate", "26.0.12", "2026-12-02", best=3),
+    ]
+    out, _ = _build(tmp_path, events)
+    assert _row_of(out, 94)["best"] == 3
