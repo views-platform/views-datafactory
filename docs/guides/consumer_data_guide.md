@@ -346,7 +346,7 @@ The assembled grid contains 80 features across eight groups. The store attribute
 | `ged_os_count` | One-sided violence events (count) |
 | `ged_os_best` | One-sided violence fatalities (best estimate) |
 
-These are monthly counts and deaths (best estimate) from UCDP's Georeferenced Event Dataset (GED). The rules that made them are recorded in the store's `.zattrs` under `ucdp_viewpoint`. The server builds with the profile `kgi_kti_activity` (`ucdp_viewpoint["profile"]`). Each rule below names the entry of `ucdp_viewpoint` it describes.
+These are monthly counts and deaths (best estimate) from UCDP's Georeferenced Event Dataset (GED). The rules that made them are recorded in the store's `.zattrs` under `ucdp_viewpoint`. The server builds with the profile `kgi_kti_activity`. The store holds that profile's values, not its name. Where a rule below is an entry of `ucdp_viewpoint`, it names the entry.
 
 **Which events are kept.**
 - An event is kept if it has a grid cell (`min_priogrid_gid` is 1) and its type of violence is 1, 2 or 3 (`max_type_of_violence` is 3).
@@ -355,11 +355,11 @@ These are monthly counts and deaths (best estimate) from UCDP's Georeferenced Ev
 - Each build counts the rows and deaths dropped by each filter in its viewpoint ledger, under `filtered_by_reason`. The ledger is a provenance file of the build, not part of the served store; the [UCDP data card](../sources/ucdp.md) has the details.
 
 **Where an imprecisely located event goes** (`spatial_distribution_strategy` is `"proportional"`).
-- An event that UCDP locates only to an admin 1 unit (`where_prec` 4 or 5) or only to a country (`where_prec` 6 or higher) is spread over grid cells.
-- The event's own unit decides: the admin 1 unit or country its coordinates lie in, not the label of its cell.
+- An event that UCDP locates only to an admin 1 unit (`where_prec` 4), to a larger area (`where_prec` 5), or only to a country (`where_prec` 6 or higher) is spread over grid cells.
+- The event's own unit decides: the admin 1 unit or country its coordinates lie in, or the nearest one within 0.25 degrees, not the label of its cell. Events with `where_prec` 4 and 5 are both spread over that admin 1 unit.
 - The shares follow where that unit's precisely located deaths (`where_prec` 1 to 3) fell, from all years together. A cell that holds a fifth of those deaths gets a fifth of the event.
 - A unit with no precisely located death spreads the event in equal shares over the cells labelled with it. Population is never used.
-- An event that lies in no unit stays in its own cell.
+- An event with no GAUL unit within 0.25 degrees stays in its own cell.
 
 **Which month an event goes to** (`distribution_strategy` is `"activity_weighted"`).
 - An event that UCDP dates only to a month or a longer period (`date_prec` 4 or higher), and whose dates cross a month end, is spread over its own months, from its start month to its end month.
@@ -382,7 +382,7 @@ These are monthly counts and deaths (best estimate) from UCDP's Georeferenced Ev
 - UCDP publishes three kinds of release. The annual release (`YY.1`) holds final data up to December of the year before. The candidate release (`YY.0.M`) and the .9 release (`YY.9.M`) come each month.
 - A .9 release republishes, with UCDP's corrections, the events that start in the 13 months up to its month M (`DOT9_WINDOW_MONTHS`).
 - For each event, the newest version wins. An annual release outranks every other release for its years. Otherwise the release of the later month wins, and a .9 release outranks the candidate release of its own month.
-- An event is dropped as withdrawn when a newer .9 release that covers its start month no longer holds it, and no annual release holds it (ADR-023 amendment of 2026-12-24, #870).
+- An event is dropped as withdrawn when a newer .9 release that covers its start month no longer holds it, and no annual release holds it (ADR-023 amendment of 2026-12-24, #870). An event also goes when its newest version starts inside the years of the annual release and the annual release does not hold it.
 - So the months after the last annual release come from the .9 releases. The exception is a month whose candidate release has arrived and whose .9 release has not: its events come from the candidate release until the .9 release arrives.
 - These months are provisional. The next annual release can change their events or withdraw them.
 
@@ -390,7 +390,7 @@ These are monthly counts and deaths (best estimate) from UCDP's Georeferenced Ev
 - UCDP marks each event in its field `code_status` as "Clear" or with a flag such as "Check deaths" or "Check dyad". The served store does not carry this field.
 - About a third of the newest year's deaths are in events not yet Clear: 33.0% of the deaths of 2026 in release 26.9.11.
 - Final annual data hold none: every event of 2023 to 2025 in annual release 26.1 is Clear.
-- Most of these events become Clear at the annual release, not between .9 releases; the rest are withdrawn. Of the deaths not yet Clear, 62% (2025, in 26.1) and 90% (2024, in 25.1) became Clear.
+- Most of these deaths become Clear at the annual release, not between .9 releases; the rest are withdrawn. Of the deaths not yet Clear, 62% (2025, in 26.1) and 90% (2024, in 25.1) became Clear.
 - The share varies a lot by month: from 13% to 67% within one release. One large event still under review can push a month to 60–80%, as in January 2026.
 - 2026 is not unusual: in each November .9 release from 2018 to 2025, between 17% and 46% of that year's deaths were not yet Clear.
 
